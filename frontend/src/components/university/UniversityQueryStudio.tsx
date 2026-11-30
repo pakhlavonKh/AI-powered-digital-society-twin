@@ -183,6 +183,10 @@ export function UniversityQueryStudio({
       });
       setPlan(res);
       setEditableSpec(res.query_spec);
+      const resolvedUid = res.query_spec.focus_university_id;
+      if (resolvedUid && universityOptions.some((u) => u.university_id === resolvedUid)) {
+        setContextUniversityId(resolvedUid);
+      }
       onApplyLeversToNumericStudio(res.query_spec);
     } catch (e) {
       setErrorMsg(formatApiError(e));
@@ -201,7 +205,7 @@ export function UniversityQueryStudio({
         body: {
           prompt: editableSpec.original_prompt,
           query_spec: editableSpec,
-          context_university_id: contextUniversityId || editableSpec.focus_university_id || null,
+          context_university_id: editableSpec.focus_university_id || contextUniversityId || null,
           snapshot_id: snapshotId || editableSpec.snapshot_id || null,
           admission_year: admissionYear ? Number(admissionYear) : editableSpec.admission_year,
           population_id: usePopulationCohort && populationId ? populationId : null,

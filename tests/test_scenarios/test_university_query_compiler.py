@@ -259,3 +259,77 @@ def test_sqlite_long_sha_keys_and_real_scale_run(make_settings, tmp_path):
         body = run_res.json()
         assert body["focus_university_id"] == long_uid
         assert body["manifest"]["catalog_source"] == "sqlite_snapshot"
+
+
+def test_bilingual_department_matching_and_explicit_target_preservation(make_settings):
+    from scenarios.placement.models import ProgramOffering
+
+    tr_catalog = [
+        ProgramOffering(
+            program_id="202110001",
+            university_id="uni_bilkent",
+            university_name="İhsan Doğramacı Bilkent Üniversitesi",
+            university_type="foundation",
+            province_code="06",
+            department_name="Bilgisayar Mühendisliği (İngilizce) (Burslu)",
+            degree_level="bachelor",
+            score_type="SAY",
+            capacity=30,
+            prestige_score=0.92,
+            tuition_annual=600_000.0,
+            scholarship_pct=100.0,
+        ),
+        ProgramOffering(
+            program_id="104810001",
+            university_id="uni_hacettepe",
+            university_name="Hacettepe Üniversitesi",
+            university_type="state",
+            province_code="06",
+            department_name="Tıp",
+            degree_level="bachelor",
+            score_type="SAY",
+            capacity=100,
+            prestige_score=0.94,
+            tuition_annual=0.0,
+        ),
+    ]
+    spec_cs = compile_university_query(
+        "How many students apply to Bilkent Computer Engineering if tuition rises 20%?",
+        catalog=tr_catalog,
+        force_heuristic=True,
+    )
+    assert spec_cs.focus_university_id == "uni_bilkent"
+    assert spec_cs.focus_department_names == ["Bilgisayar Mühendisliği"]
+
+    spec_med = compile_university_query(
+        "What happens to Hacettepe Medicine applications if quotas rise 15%?",
+        catalog=tr_catalog,
+        force_heuristic=True,
+    )
+    assert spec_med.focus_university_id == "uni_hacettepe"
+    assert spec_med.focus_department_names == ["Tıp"]
+
+    # Explicit prompt-named university in compiled query_spec must not be overwritten by a stale dropdown context
+    demo = build_standalone_demo_programs()
+    compiled = compile_university_query(
+        "How many students would apply to Istanbul Foundation University if tuition increased by 20%?",
+        catalog=demo,
+        context_university_id="UNI_ANK_FOUND",
+        force_heuristic=True,
+    )
+    assert compiled.focus_university_id == "UNI_IST_FOUND"
+    with make_client(make_settings()) as c:
+        run_res = c.post(
+            "/api/v2/university/query/runs",
+            json={
+                "prompt": compiled.original_prompt,
+                "query_spec": compiled.model_dump(mode="json"),
+                "context_university_id": "UNI_ANK_FOUND",
+                "cohort_size": 80,
+                "seed": 42,
+            },
+        )
+        assert run_res.status_code == 201, run_res.text
+        body = run_res.json()
+        assert body["focus_university_id"] == "UNI_IST_FOUND"
+        assert body["query_spec"]["levers"]["target_university_ids"] == ["UNI_IST_FOUND"]

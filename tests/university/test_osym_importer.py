@@ -223,21 +223,26 @@ def test_import_validated_osym_csvs_filters_protects_codes_and_uses_prior_rank(t
 
     with closing(connect(db_path)) as conn:
         cities = {
-            r[0]: r[1]
+            r[0]: (r[1], r[2])
             for r in conn.execute(
-                "SELECT name_normalized, city FROM universities WHERE snapshot_id=?",
+                "SELECT name_normalized, city, official_university_code FROM universities WHERE snapshot_id=?",
                 (report["snapshot_id"],),
             )
         }
         assert cities == {
-            "Başkent Üniversitesi": "Ankara",
-            "Orta Doğu Teknik Üniversitesi": "Ankara",
+            "Başkent Üniversitesi": ("Ankara", "1001"),
+            "Orta Doğu Teknik Üniversitesi": ("Ankara", "1002"),
         }
         ver_status = conn.execute(
             "SELECT verification_status FROM source_snapshots WHERE snapshot_id=?",
             (report["snapshot_id"],),
         ).fetchone()[0]
         assert ver_status == "verified"
+
+    from societytwin.university.service import list_snapshot_universities
+
+    snap_unis = list_snapshot_universities(db_path, report["snapshot_id"])["items"]
+    assert {u["official_university_code"] for u in snap_unis} == {"1001", "1002"}
 
     loaded, load_report = load_programs_from_sqlite_snapshot(db_path, report["snapshot_id"], admission_year=2026)
     assert load_report["programs_loaded"] == 2

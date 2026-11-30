@@ -165,14 +165,16 @@ def import_validated_osym_csvs(
 
             if raw_uni not in university_ids:
                 uni_key = "name-sha256:" + hashlib.sha256(uni_display.encode("utf-8")).hexdigest()
+                official_uni_code = code[:4] if len(code) >= 4 and code[:4].isdigit() else None
                 city_display = "Ankara" if campus_city.upper() == "ANKARA" else _tr_title(campus_city)
                 university_ids[raw_uni] = conn.execute(
                     """
                     INSERT INTO universities (
-                        snapshot_id, university_key, name_original, name_normalized, university_type, city
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                        snapshot_id, university_key, name_original, name_normalized,
+                        official_university_code, university_type, city
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (snapshot_id, uni_key, uni_display, uni_display, uni_type, city_display),
+                    (snapshot_id, uni_key, uni_display, uni_display, official_uni_code, uni_type, city_display),
                 ).lastrowid
 
             regime = (rec.get("program_regime") or "").strip()

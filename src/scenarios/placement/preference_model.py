@@ -12,7 +12,10 @@ import math
 import re
 from typing import Any
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - optional fallback for minimal environments without numpy
+    np = None  # type: ignore[assignment]
 
 from societytwin.national.rng import Stream
 
@@ -239,6 +242,32 @@ def apply_behavioral_preferences(
     pre_dropped_cids: dict[str, set[str]] = {p.program_id: set() for p in programs}
     if n == 0 or m == 0:
         return [c.model_copy(update={"preferences": []}, deep=True) for c in candidates], pre_drop_counts, pre_dropped_cids
+
+    if np is None:
+        updated_fallback: list[CandidateRecord] = []
+        for cand in candidates:
+            scored: list[tuple[float, str]] = []
+            for prog in programs:
+                b_rank = baseline_ranks.get(prog.program_id) if baseline_ranks else None
+                u, drop_reason = score_candidate_program_utility(
+                    cand,
+                    prog,
+                    intervention=intervention,
+                    ruleset=ruleset,
+                    config=config,
+                    seed=seed,
+                    cost_unit=eff_cost_unit,
+                    baseline_rank=b_rank,
+                    multi_major_catalog=is_multi_major,
+                )
+                if drop_reason == "DROPPED_AFFORDABILITY":
+                    pre_drop_counts[prog.program_id] += 1
+                    pre_dropped_cids[prog.program_id].add(cand.candidate_id)
+                elif u is not None:
+                    scored.append((u, prog.program_id))
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            updated_fallback.append(cand.model_copy(update={"preferences": [pid for _, pid in scored[:cap]]}))
+        return updated_fallback, pre_drop_counts, pre_dropped_cids
 
     eps_mat, dept_mat = _get_crn_matrices(candidates, programs, seed, is_multi_major, preference_cache)
 

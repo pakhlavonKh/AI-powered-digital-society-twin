@@ -273,13 +273,14 @@ def _sync_edited_query_spec(
 ) -> UniversityQuerySpec:
     """Keep target university scoping and cohort parameters consistent if user edited the plan."""
     levers = spec.levers
-    focus_uid = req.context_university_id or spec.focus_university_id
+    # Respect the university already resolved/set in the compiled query_spec; fall back to request context only if missing.
+    focus_uid = spec.focus_university_id or req.context_university_id
     focus_uname = spec.focus_university_name
     if focus_uid:
         uni_names = {p.university_id: p.university_name for p in programs}
         if focus_uid in uni_names:
             focus_uname = uni_names[focus_uid]
-        if not levers.target_university_ids or (req.context_university_id and levers.target_university_ids != [focus_uid]):
+        if not levers.target_university_ids:
             levers = levers.model_copy(update={"target_university_ids": [focus_uid]})
 
     synced_variants = []

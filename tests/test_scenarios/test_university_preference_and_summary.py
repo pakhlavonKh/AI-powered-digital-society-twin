@@ -342,3 +342,28 @@ def test_empirical_priors_quota_scaling_vectorized_crn_and_acronym_resolution():
     bilk_spec = compile_university_query("What happens if Bilkent University raises tuition by 20%?", catalog=tr_catalog, force_heuristic=True)
     assert odtu_spec.levers.target_university_ids == ["UNI_ODTU"]
     assert bilk_spec.levers.target_university_ids == ["UNI_BILKENT"]
+
+
+def test_behavioral_preferences_pure_python_fallback_matches_numpy(monkeypatch):
+    import scenarios.placement.preference_model as pm
+
+    programs = build_standalone_demo_programs()
+    cohort = build_standalone_test_cohort(programs, size=80, seed=42)
+    cfg = preset_preference_config("medium")
+    ruleset = PlacementRuleset(max_preferences=6)
+    intervention = UniversityPolicyIntervention(
+        target_university_ids=["UNI_ANK_FOUND"],
+        tuition_change_pct=30.0,
+    )
+
+    vec_cands, vec_counts, vec_cids = apply_behavioral_preferences(
+        cohort.candidates, programs, ruleset, intervention, cfg, seed=42
+    )
+    monkeypatch.setattr(pm, "np", None)
+    py_cands, py_counts, py_cids = apply_behavioral_preferences(
+        cohort.candidates, programs, ruleset, intervention, cfg, seed=42
+    )
+
+    assert [c.preferences for c in py_cands] == [c.preferences for c in vec_cands]
+    assert py_counts == vec_counts
+    assert py_cids == vec_cids

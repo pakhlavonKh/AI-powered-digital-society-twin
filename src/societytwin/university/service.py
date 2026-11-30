@@ -152,7 +152,8 @@ def query_university_programs(
             f"""
             SELECT p.program_id, p.program_code, p.name_original AS program_name, p.faculty, p.degree_level,
                    p.score_type, p.scholarship_original, p.teaching_language, p.source_sheet, p.source_row,
-                   u.university_key, u.name_original AS university_name, u.university_type, u.city
+                   u.university_key, u.name_original AS university_name, u.official_university_code,
+                   u.university_type, u.city
             FROM programs p
             JOIN universities u ON p.university_id = u.university_id AND p.snapshot_id = u.snapshot_id
             WHERE {clause}
@@ -192,6 +193,7 @@ def query_university_programs(
                 "teaching_language": r["teaching_language"],
                 "university_key": r["university_key"],
                 "university_name": r["university_name"],
+                "official_university_code": r["official_university_code"],
                 "university_type": r["university_type"],
                 "city": r["city"],
                 "source_sheet": r["source_sheet"],
@@ -383,8 +385,8 @@ def list_snapshot_universities(db_path: Path, snapshot_id: str) -> dict:
         _require_snapshot(conn, snapshot_id)
         rows = conn.execute(
             """
-            SELECT u.university_key, u.name_original AS university_name, u.university_type, u.city,
-                   COUNT(p.program_id) AS program_count
+            SELECT u.university_key, u.name_original AS university_name, u.official_university_code,
+                   u.university_type, u.city, COUNT(p.program_id) AS program_count
             FROM universities u
             LEFT JOIN programs p ON p.university_id = u.university_id AND p.snapshot_id = u.snapshot_id
             WHERE u.snapshot_id = ?
@@ -400,6 +402,7 @@ def list_snapshot_universities(db_path: Path, snapshot_id: str) -> dict:
                 "university_id": r["university_key"],
                 "university_key": r["university_key"],
                 "university_name": r["university_name"],
+                "official_university_code": r["official_university_code"],
                 "university_type": _map_university_type(r["university_type"]),
                 "university_type_raw": r["university_type"],
                 "city": r["city"],
@@ -540,6 +543,10 @@ def load_programs_from_sqlite_snapshot(
         schol_pct = _parse_scholarship_pct(r["scholarship_original"])
         tuition_annual = 0.0
         currency = "TL"
+        schol_raw_lower = (r["scholarship_original"] or "").lower()
+        is_paid_program = _map_university_type(r["university_type"]) == "foundation" or (
+            "ücretli" in schol_raw_lower or "indirimli" in schol_raw_lower
+        )
         if tuit is not None:
             currency = "TL" if tuit["currency"] == "TRY" else str(tuit["currency"] or "TL")
             full_minor = tuit["full_amount_minor"]
@@ -552,9 +559,9 @@ def load_programs_from_sqlite_snapshot(
                 # Net fee is already post-discount; keep scholarship_pct=0 so published_net_tuition_before_aid stays exact.
                 tuition_annual = round(net_minor / 100.0, 2)
                 schol_pct = 0.0
-            elif _map_university_type(r["university_type"]) == "foundation":
+            elif is_paid_program:
                 missing_tuition_count += 1
-        elif _map_university_type(r["university_type"]) == "foundation":
+        elif is_paid_program:
             missing_tuition_count += 1
 
         dept_label = str(r["program_name"])

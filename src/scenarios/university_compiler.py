@@ -231,23 +231,43 @@ def _resolve_entities(
                 focus_uid = context_university_id
                 focus_uname = unis[context_university_id]
 
-    # 3. Department / program matching
-    dept_aliases: dict[str, tuple[str, ...]] = {
-        "Computer Engineering": ("computer engineering", "bilgisayar mühendisliği", "bilgisayar"),
-        "Medicine": ("medicine", "tıp", "tip"),
-        "Law": ("law", "hukuk"),
-        "Economics": ("economics", "işletme", "iktisat", "econ"),
-        "Psychology": ("psychology", "psikoloji"),
-        "Architecture": ("architecture", "mimarlık"),
-        "Turkish Language Teaching": ("teaching", "öğretmenlik", "turkish language teaching"),
-        "English Translation": ("translation", "mütercim", "tercümanlık"),
-    }
+    # 3. Department / program matching (bidirectional EN/TR aliases for both Demo & SQLite catalogs)
+    dept_alias_groups: tuple[tuple[str, ...], ...] = (
+        ("computer engineering", "bilgisayar muhendisligi", "bilgisayar"),
+        ("software engineering", "yazilim muhendisligi"),
+        ("electrical and electronics engineering", "elektrik-elektronik muhendisligi", "elektrik elektronik muhendisligi"),
+        ("mechanical engineering", "makine muhendisligi"),
+        ("civil engineering", "insaat muhendisligi"),
+        ("industrial engineering", "endustri muhendisligi"),
+        ("medicine", "tip"),
+        ("dentistry", "dis hekimligi"),
+        ("pharmacy", "eczacilik"),
+        ("nursing", "hemsirelik"),
+        ("law", "hukuk"),
+        ("economics", "iktisat", "ekonomi"),
+        ("business administration", "isletme"),
+        ("psychology", "psikoloji"),
+        ("architecture", "mimarlik"),
+        ("turkish language teaching", "teaching", "ogretmenlik", "ogretmenligi"),
+        ("english translation", "mutercim ve tercumanlik", "mutercim", "tercumanlik"),
+        ("political science", "siyaset bilimi"),
+        ("international relations", "uluslararasi iliskiler"),
+    )
+    norm_groups = [tuple(_norm(a) for a in grp if a) for grp in dept_alias_groups]
     matched_depts: list[str] = []
     catalog_depts = {p.department_name for p in catalog}
     for dept in sorted(catalog_depts):
         base_dept = re.sub(r"\s*\([^)]*\)", "", dept).strip()
-        aliases = dept_aliases.get(base_dept, (base_dept.lower(),))
-        if any(re.search(rf"\b{re.escape(a)}\b", norm_prompt) for a in (_norm(x) for x in aliases) if a):
+        norm_base = _norm(base_dept)
+        if not norm_base:
+            continue
+        aliases: list[str] = [norm_base]
+        for grp in norm_groups:
+            if norm_base in grp or any(
+                len(term) >= 5 and re.search(rf"\b{re.escape(term)}\b", norm_base) for term in grp
+            ):
+                aliases.extend(grp)
+        if any(re.search(rf"\b{re.escape(a)}\b", norm_prompt) for a in dict.fromkeys(aliases)):
             if base_dept not in matched_depts:
                 matched_depts.append(base_dept)
 

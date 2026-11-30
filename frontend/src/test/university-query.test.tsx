@@ -538,4 +538,85 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
     await userEvent.selectOptions(screen.getByLabelText(/Catalog source/i), "");
     expect(screen.getByLabelText(/Query cohort size/i)).toHaveValue(200);
   });
+
+  it("syncs the Target University dropdown when Compile Query Plan resolves another university", async () => {
+    v2Mock.mockImplementation(async (path: string) => {
+      if (path === "/placement/programs") return BASE_CATALOG;
+      if (path === "/university-registry/status") {
+        return { available: false, db_path: "none", schema_version: null, snapshots: [], note: "none" };
+      }
+      if (path === "/university/query/plan") {
+        return {
+          plan_hash: "plan_sync_1",
+          query_spec: {
+            original_prompt: "How many apply to Marmara Technical if quotas rise 10%?",
+            language: "en",
+            intent: "quota_capacity",
+            focus_university_id: "UNI_STATE_B",
+            focus_university_name: "Marmara Technical (State)",
+            focus_program_ids: [],
+            focus_department_names: [],
+            snapshot_id: null,
+            admission_year: 2025,
+            levers: { target_university_ids: ["UNI_STATE_B"], capacity_change_pct: 10 },
+            comparison_variants: [],
+            sweep_tuition_pcts: [],
+            metrics_requested: ["listed_anywhere"],
+            subgroup_dimensions_requested: ["income_band"],
+            simulation_mode: "placement",
+            cohort_size: 200,
+            seed: 42,
+            assumptions: [],
+            disclaimers: [],
+            confidence: 0.9,
+            unresolved_entities: [],
+            out_of_scope_reasons: [],
+          },
+          preference_config: {
+            enabled: true,
+            elasticity_preset: "medium",
+            beta_rank: 1.0,
+            beta_cost_by_income: { low: 1.45, middle: 0.72, high: 0.42 },
+            beta_home: 0.5,
+            beta_fit: 0.7,
+            outside_option_threshold: 0.72,
+            top_k_definition: 3,
+            coefficients_calibrated: false,
+            calibration_note: "Synthetic",
+          },
+          elasticity_presets: ["low", "medium", "high"],
+          catalog: {
+            catalog_source: "standalone_demo_catalog",
+            snapshot_id: null,
+            admission_year: 2025,
+            total_programs: 2,
+            targeted_programs: 1,
+            rivals_fixed: true,
+            universities: [],
+          },
+          population_id: null,
+          osym_verified: false,
+          coefficients_calibrated: false,
+          blockers: [],
+          warnings: [],
+          executable: true,
+          disclaimers: [],
+        };
+      }
+      return { items: [], total: 0 };
+    });
+
+    render(<UniversityPage />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Target university/i)).toHaveValue("UNI_FND_A");
+    });
+
+    await userEvent.clear(screen.getByLabelText("Policy question"));
+    await userEvent.type(screen.getByLabelText("Policy question"), "How many apply to Marmara Technical if quotas rise 10%?");
+    await userEvent.click(screen.getByRole("button", { name: "Compile Query Plan" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Target university/i)).toHaveValue("UNI_STATE_B");
+    });
+  });
 });
