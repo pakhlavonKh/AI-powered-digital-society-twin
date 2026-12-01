@@ -1,0 +1,54 @@
+{
+  "version": "academic-config-v1",
+  "reference_cycle": 2026,
+  "target_universe": "experimental_synthetic_university_applicants",
+  "score_kind": "placement_score_obp_adjusted",
+  "availability_model": "independent_experimental",
+  "availability": {
+    "TYT": 0.95,
+    "SAY": 0.5,
+    "EA": 0.55,
+    "SOZ": 0.45,
+    "DIL": 0.08
+  },
+  "dependency_version": "experimental-correlated-v1",
+  "correlation": [
+    [
+      1.0,
+      0.45,
+      0.45,
+      0.45,
+      0.45
+    ],
+    [
+      0.45,
+      1.0,
+      0.45,
+      0.45,
+      0.45
+    ],
+    [
+      0.45,
+      0.45,
+      1.0,
+      0.45,
+      0.45
+    ],
+    [
+      0.45,
+      0.45,
+      0.45,
+      1.0,
+      0.45
+    ],
+    [
+      0.45,
+      0.45,
+      0.45,
+      0.45,
+      1.0
+    ]
+  ],
+  "tail_policy": "conditional_observed_intervals",
+  "within_bin": "uniform_experimental"
+}

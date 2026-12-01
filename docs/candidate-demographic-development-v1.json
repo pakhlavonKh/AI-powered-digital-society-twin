@@ -1,0 +1,13 @@
+{
+  "version": "demographic-transfer-v1",
+  "reference_cycle": 2026,
+  "mode": "statistical_transfer",
+  "allow_transfer": true,
+  "entrant_year": "2025-2026",
+  "graduate_year": "2024-2025",
+  "degree_levels": ["OnLisans", "Lisans"],
+  "modality": "Orgun",
+  "origin_scope": [],
+  "education_strategy": "graduation_status_preference_applicants",
+  "missing_policy": "error"
+}
