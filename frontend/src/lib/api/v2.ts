@@ -869,3 +869,231 @@ export type UniversityQueryRunListItem = {
   created_at: string;
 };
 
+export type CandidateV2EvidenceFile = {
+  evidence_id: string;
+  filename: string;
+  present: boolean;
+  verified: boolean;
+  eol?: string;
+  required: boolean;
+};
+
+export type CandidateV2Status = {
+  available: boolean;
+  reasons: string[];
+  evidence_root: string | null;
+  evidence_files: CandidateV2EvidenceFile[];
+  guide_path: string | null;
+  default_snapshot_id: string | null;
+  snapshots: {
+    snapshot_id: string;
+    source_filename: string;
+    imported_at: string;
+    verification_status: string;
+  }[];
+  method_b_llm: { available: boolean; reasons: string[] };
+  presets: {
+    academic: string[];
+    economic: string[];
+    intelligence: string[];
+    method_a: string[];
+    scenario: string[];
+  };
+  disclosure: string;
+};
+
+export type CandidateV2RunListItem = {
+  run_id: string;
+  cohort_id: string;
+  size: number;
+  seed: number;
+  scenario_preset?: string | null;
+  academic_preset?: string | null;
+  economic_preset?: string | null;
+  intelligence_preset?: string | null;
+  method_a_preset?: string | null;
+  run_method_b: boolean;
+  method_b_mode?: string | null;
+  generated_count?: number | null;
+  mean_list_length?: number | null;
+  created_at: string;
+};
+
+export type CandidateV2ChoiceItem = {
+  position: number;
+  program_code: string;
+  program_name: string;
+  university_name: string | null;
+  university_type: string | null;
+  score_type: string | null;
+  subject: string | null;
+  tuition: number | null;
+  utility?: number | null;
+  coverage?: number | null;
+  utility_lower?: number | null;
+  utility_upper?: number | null;
+  restriction_status?: string | null;
+};
+
+export type CandidateV2Record = {
+  candidate_id: string;
+  demographics: {
+    age: number | null;
+    age_source_bin: string | null;
+    sex: string | null;
+    home_province: string | null;
+    educational_background: string | null;
+    applicant_status: string | null;
+  };
+  academic: {
+    availability: Record<string, string>;
+    results: {
+      score_type: string;
+      raw_score_type: string;
+      score: number | null;
+      score_kind: string;
+      estimated_rank_lower_bound: number | null;
+      estimated_rank_upper_bound: number | null;
+      cohort_rank: number | null;
+    }[];
+    diploma_eligible: boolean | null;
+  };
+  circumstances: {
+    household_resource_category: string | null;
+    annual_education_budget: number | null;
+    currency: string;
+    need_aid_grant: number | null;
+  };
+  behavior: {
+    financial_response_sensitivity: number | null;
+    relocation_flexibility: number | null;
+    subject_flexibility: number | null;
+    admission_uncertainty_tolerance: number | null;
+  } | null;
+  priorities: {
+    interests: string[];
+    interest_affinities: Record<string, number>;
+    weights: Record<string, number>;
+    complete: boolean;
+  } | null;
+  method_a: {
+    status: string;
+    choice_count: number;
+    choices: CandidateV2ChoiceItem[];
+    diagnostics: string[];
+  };
+  method_b: {
+    status: string;
+    method: string;
+    choice_count: number;
+    choices: CandidateV2ChoiceItem[];
+    diagnostics: string[];
+    meta?: Record<string, unknown> | null;
+  } | null;
+  compatibility: {
+    approved: boolean;
+    critical: string[];
+  };
+};
+
+export type CandidateV2RunResponse = {
+  run_id: string;
+  cohort_id: string;
+  size: number;
+  seed: number;
+  created_at: string;
+  request: Record<string, unknown>;
+  manifest: Record<string, unknown>;
+  summary: {
+    cohort: {
+      size: number;
+      age_known_count: number;
+      age_mean: number | null;
+      sex_counts: Record<string, number>;
+      top_provinces: { province_code: string; count: number }[];
+      distinct_provinces: number;
+      education_counts: Record<string, number>;
+      evidence: {
+        key: string;
+        attribute: string;
+        classification: string;
+        kind: string;
+        source: string | null;
+        reference_period: string | null;
+        method: string | null;
+        validation_status: string;
+        assumptions: string[];
+      }[];
+      experimental_assumptions: string[];
+      missing_evidence: string[];
+    };
+    method_a: {
+      method_version: string;
+      stabilized: boolean;
+      scenario: Record<string, unknown>;
+      candidate_count: number;
+      program_count: number;
+      generated: number;
+      submitted_empty: number;
+      no_feasible_alternatives: number;
+      failed: number;
+      mean_length: number | null;
+      median_length: number | null;
+      top_interval_robust: number;
+      mean_first_tuition_known: number | null;
+      mean_retained_weighted_coverage: number | null;
+      first_choice_subject: Record<string, number>;
+      first_choice_university: Record<string, number>;
+      first_choice_scholarship: Record<string, number>;
+      feature_coverage: Record<string, number>;
+      examples: Record<string, unknown>[];
+    };
+    baseline_comparison: {
+      baseline_generated: number;
+      policy_generated: number;
+      generated_delta: number;
+      baseline_no_feasible: number;
+      policy_no_feasible: number;
+      no_feasible_delta: number;
+      baseline_mean_length: number | null;
+      policy_mean_length: number | null;
+      mean_length_delta: number | null;
+      baseline_mean_first_tuition: number | null;
+      policy_mean_first_tuition: number | null;
+      pair_agreement: Record<string, unknown>;
+    } | null;
+    method_b: {
+      transport: string;
+      model: string | null;
+      actual_model_calls: number;
+      requested: number;
+      completed: number;
+      failed: number;
+      shortlist_size: number;
+      usage?: { input_tokens: number; output_tokens: number; total_tokens: number };
+      elapsed_seconds?: number;
+      shortlist_retention: Record<string, unknown>;
+      method_a_vs_method_b: Record<string, unknown>;
+    } | null;
+    compatibility: {
+      strict_ready_count: number;
+      non_strict_projected_count: number;
+      approved_count: number;
+      critical_reason_counts: Record<string, number>;
+      limitations: string[];
+    };
+  };
+  diagnostics: Record<string, unknown>;
+  candidates_preview: CandidateV2Record[];
+  candidates_total: number;
+};
+
+export type CandidateV2CandidatesPage = {
+  run_id: string;
+  total: number;
+  all_total: number;
+  offset: number;
+  limit: number;
+  items: CandidateV2Record[];
+};
+

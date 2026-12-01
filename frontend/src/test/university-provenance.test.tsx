@@ -113,7 +113,7 @@ describe("app shell integration", () => {
     nav.pathname = "/university/results";
     render(<UniversitySourceProvider source={createFixtureSource({ persist: false })}><AppShell><h1>Body</h1></AppShell></UniversitySourceProvider>);
     const links = within(screen.getByRole("navigation", { name: "Workbench" })).getAllByRole("link").map((l) => l.textContent);
-    expect(links).toEqual(["Dashboard", "Population", "Cohorts", "Personas", "New Experiment", "University Sim", "Experiments", "Results", "Historical Run3 Recorded proof of concept",
+    expect(links).toEqual(["Dashboard", "Population", "Cohorts", "Personas", "New Experiment", "University Sim", "Candidates v2", "Experiments", "Results", "Historical Run3 Recorded proof of concept",
       "Programs", "Candidates", "Scenario Setup", "Placement Results", "Compare Scenarios", "Validation", "Data Sources", "Settings"]);
     expect(screen.getByRole("link", { name: /Placement Results/ })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("link", { name: /University Sim/ })).not.toHaveAttribute("aria-current", "page");

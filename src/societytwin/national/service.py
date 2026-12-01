@@ -1091,6 +1091,53 @@ class NationalService:
 
         return preview_candidates(self.settings.university_db_path, seed=seed, size=size, snapshot_id=snapshot_id)
 
+    # ================================================================ Candidate Population v2 pipeline
+    def get_candidates_v2_status(self) -> dict:
+        from societytwin.national.candidates_v2_service import get_v2_pipeline_status
+
+        return get_v2_pipeline_status(self)
+
+    def run_candidates_v2_pipeline(self, req) -> dict:
+        from societytwin.national.candidates_v2_service import run_v2_pipeline_workbench
+
+        return run_v2_pipeline_workbench(self, req)
+
+    def list_candidates_v2_runs(self) -> dict:
+        from societytwin.national.candidates_v2_service import list_v2_runs_workbench
+
+        return list_v2_runs_workbench(self)
+
+    def get_candidates_v2_run(self, run_id: str) -> dict:
+        from societytwin.national.candidates_v2_service import get_v2_run_workbench
+
+        return get_v2_run_workbench(self, run_id)
+
+    def query_candidates_v2_run_candidates(
+        self,
+        run_id: str,
+        *,
+        score_type: str | None = None,
+        resource_category: str | None = None,
+        status: str | None = None,
+        has_method_b: bool = False,
+        q: str | None = None,
+        offset: int = 0,
+        limit: int = 25,
+    ) -> dict:
+        from societytwin.national.candidates_v2_service import query_v2_run_candidates_workbench
+
+        return query_v2_run_candidates_workbench(
+            self,
+            run_id,
+            score_type=score_type,
+            resource_category=resource_category,
+            status=status,
+            has_method_b=has_method_b,
+            q=q,
+            offset=offset,
+            limit=limit,
+        )
+
 
 def _sum(values) -> float | None:
     values = list(values)

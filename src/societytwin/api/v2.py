@@ -19,6 +19,7 @@ from societytwin.national.generator import MAX_SIZE, GenerationConfig
 from societytwin.national.rng import MAX_SEED
 from societytwin.national.service import NationalService
 from societytwin.national.store import MAX_PAGE, SORTABLE, PopulationFilter
+from societytwin.national.candidates_v2_service import CandidateV2RunRequest
 from societytwin.national.university_service import (
     PlacementCompareRequest,
     PlacementRunRequest,
@@ -463,5 +464,50 @@ def build_router() -> APIRouter:
         snapshot_id: str | None = None,
     ):
         return s.preview_university_candidates(seed=seed, size=size, snapshot_id=snapshot_id)
+
+    # ------------------------------------------------------------------ Candidate Population v2 pipeline
+    @r.get("/candidates-v2/status", tags=["candidates-v2"],
+           description="Readiness, verified evidence hashes, registry snapshots, and LLM availability for Candidate Population v2.")
+    def candidates_v2_status(s: S):
+        return s.get_candidates_v2_status()
+
+    @r.post("/candidates-v2/runs", status_code=201, tags=["candidates-v2"],
+            description="Execute the staged Candidate Population v2 pipeline (demographics -> academic -> economic -> intelligence -> Method A/B).")
+    def candidates_v2_run_create(body: CandidateV2RunRequest, s: S):
+        return s.run_candidates_v2_pipeline(body)
+
+    @r.get("/candidates-v2/runs", tags=["candidates-v2"],
+           description="List persisted Candidate Population v2 runs.")
+    def candidates_v2_runs_list(s: S):
+        return s.list_candidates_v2_runs()
+
+    @r.get("/candidates-v2/runs/{run_id}", tags=["candidates-v2"],
+           description="Retrieve diagnostics, summary, Method A/B comparisons, and candidate preview for one Candidate Population v2 run.")
+    def candidates_v2_run_get(run_id: str, s: S):
+        return s.get_candidates_v2_run(run_id)
+
+    @r.get("/candidates-v2/runs/{run_id}/candidates", tags=["candidates-v2"],
+           description="Query paginated and filtered v2 synthetic candidates from a persisted Candidate Population v2 run.")
+    def candidates_v2_run_candidates(
+        run_id: str,
+        s: S,
+        score_type: str | None = None,
+        resource_category: str | None = None,
+        status: str | None = None,
+        has_method_b: bool = False,
+        q: str | None = None,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 25,
+    ):
+        return s.query_candidates_v2_run_candidates(
+            run_id,
+            score_type=score_type,
+            resource_category=resource_category,
+            status=status,
+            has_method_b=has_method_b,
+            q=q,
+            offset=offset,
+            limit=limit,
+        )
 
     return r

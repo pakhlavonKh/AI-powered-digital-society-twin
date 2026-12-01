@@ -1467,6 +1467,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/candidates-v2/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Candidates V2 Status
+         * @description Readiness, verified evidence hashes, registry snapshots, and LLM availability for Candidate Population v2.
+         */
+        get: operations["candidates_v2_status_api_v2_candidates_v2_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/candidates-v2/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Candidates V2 Runs List
+         * @description List persisted Candidate Population v2 runs.
+         */
+        get: operations["candidates_v2_runs_list_api_v2_candidates_v2_runs_get"];
+        put?: never;
+        /**
+         * Candidates V2 Run Create
+         * @description Execute the staged Candidate Population v2 pipeline (demographics -> academic -> economic -> intelligence -> Method A/B).
+         */
+        post: operations["candidates_v2_run_create_api_v2_candidates_v2_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/candidates-v2/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Candidates V2 Run Get
+         * @description Retrieve diagnostics, summary, Method A/B comparisons, and candidate preview for one Candidate Population v2 run.
+         */
+        get: operations["candidates_v2_run_get_api_v2_candidates_v2_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/candidates-v2/runs/{run_id}/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Candidates V2 Run Candidates
+         * @description Query paginated and filtered v2 synthetic candidates from a persisted Candidate Population v2 run.
+         */
+        get: operations["candidates_v2_run_candidates_api_v2_candidates_v2_runs__run_id__candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1617,6 +1701,94 @@ export interface components {
             job: components["schemas"]["Job"];
             /** Cancelled */
             cancelled: boolean;
+        };
+        /** CandidateV2RunRequest */
+        CandidateV2RunRequest: {
+            /**
+             * Size
+             * @default 200
+             */
+            size: number;
+            /**
+             * Seed
+             * @default 42
+             */
+            seed: number;
+            /** Origin Scope */
+            origin_scope?: string[];
+            /**
+             * Academic Preset
+             * @default correlated
+             * @enum {string}
+             */
+            academic_preset: "correlated" | "independent";
+            /**
+             * Score Kind
+             * @default placement_score_obp_adjusted
+             * @enum {string}
+             */
+            score_kind: "placement_score_obp_adjusted" | "raw_exam_score";
+            /**
+             * Economic Preset
+             * @default reference
+             * @enum {string}
+             */
+            economic_preset: "reference" | "low_resource" | "high_resource";
+            /** Budget Min */
+            budget_min?: number | null;
+            /** Budget Max */
+            budget_max?: number | null;
+            /**
+             * Intelligence Preset
+             * @default reference
+             * @enum {string}
+             */
+            intelligence_preset: "reference" | "high_response" | "low_response" | "unconditional";
+            /**
+             * Method A Preset
+             * @default stabilized
+             * @enum {string}
+             */
+            method_a_preset: "stabilized" | "reference" | "stabilized_gap" | "missing_low";
+            /**
+             * Scenario Preset
+             * @default baseline
+             * @enum {string}
+             */
+            scenario_preset: "baseline" | "tuition_increase" | "grant" | "budget_cut_only" | "budget_cut_response";
+            /** Tuition Change Pct */
+            tuition_change_pct?: number | null;
+            /** Budget Change Pct */
+            budget_change_pct?: number | null;
+            /** Additional Grant */
+            additional_grant?: number | null;
+            /** Response Mode */
+            response_mode?: ("circumstances_only" | "behavioral_response") | null;
+            /**
+             * Run Method B
+             * @default false
+             */
+            run_method_b: boolean;
+            /**
+             * Method B Mode
+             * @default offline
+             * @enum {string}
+             */
+            method_b_mode: "offline" | "llm";
+            /**
+             * Method B Count
+             * @default 10
+             */
+            method_b_count: number;
+            /**
+             * Method B Shortlist Size
+             * @default 30
+             */
+            method_b_shortlist_size: number;
+            /** Method B Model */
+            method_b_model?: string | null;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
         };
         /** Capabilities */
         Capabilities: {
@@ -8198,6 +8370,149 @@ export interface operations {
             };
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    candidates_v2_status_api_v2_candidates_v2_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    candidates_v2_runs_list_api_v2_candidates_v2_runs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    candidates_v2_run_create_api_v2_candidates_v2_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateV2RunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    candidates_v2_run_get_api_v2_candidates_v2_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    candidates_v2_run_candidates_api_v2_candidates_v2_runs__run_id__candidates_get: {
+        parameters: {
+            query?: {
+                score_type?: string | null;
+                resource_category?: string | null;
+                status?: string | null;
+                has_method_b?: boolean;
+                q?: string | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

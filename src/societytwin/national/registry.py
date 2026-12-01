@@ -350,3 +350,69 @@ class NationalRegistry:
             (run_id,),
         ).fetchone()
         return self._university_query_row(row, include_payload=True) if row else None
+
+    # candidate population v2 runs (migration 5) ----------------------------
+    def insert_candidate_v2_run(self, record: dict) -> None:
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO candidate_v2_runs "
+                "(run_id, cohort_id, size, seed, request_hash, request_json, manifest_json, "
+                "summary_json, diagnostics_json, candidates_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record["run_id"],
+                    record["cohort_id"],
+                    int(record["size"]),
+                    int(record["seed"]),
+                    record["request_hash"],
+                    json.dumps(record["request"], ensure_ascii=False),
+                    json.dumps(record["manifest"], ensure_ascii=False),
+                    json.dumps(record["summary"], ensure_ascii=False),
+                    json.dumps(record["diagnostics"], ensure_ascii=False),
+                    json.dumps(record["candidates"], ensure_ascii=False),
+                    record["created_at"],
+                ),
+            )
+
+    def _candidate_v2_row(self, row, *, include_payload: bool, include_candidates: bool = False) -> dict:
+        summary = json.loads(row["summary_json"])
+        manifest = json.loads(row["manifest_json"])
+        req = json.loads(row["request_json"])
+        out: dict = {
+            "run_id": row["run_id"],
+            "cohort_id": row["cohort_id"],
+            "size": int(row["size"]),
+            "seed": int(row["seed"]),
+            "scenario_preset": req.get("scenario_preset"),
+            "academic_preset": req.get("academic_preset"),
+            "economic_preset": req.get("economic_preset"),
+            "intelligence_preset": req.get("intelligence_preset"),
+            "method_a_preset": req.get("method_a_preset"),
+            "run_method_b": bool(req.get("run_method_b")),
+            "method_b_mode": req.get("method_b_mode"),
+            "generated_count": summary.get("method_a", {}).get("generated"),
+            "mean_list_length": summary.get("method_a", {}).get("mean_length"),
+            "created_at": row["created_at"],
+        }
+        if include_payload:
+            out["request"] = req
+            out["manifest"] = manifest
+            out["summary"] = summary
+            out["diagnostics"] = json.loads(row["diagnostics_json"])
+        if include_candidates:
+            out["candidates"] = json.loads(row["candidates_json"])
+        return out
+
+    def candidate_v2_runs(self, limit: int = 50) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM candidate_v2_runs ORDER BY created_at DESC, run_id DESC LIMIT ?",
+            (limit,),
+        )
+        return [self._candidate_v2_row(r, include_payload=False) for r in rows]
+
+    def candidate_v2_run(self, run_id: str, *, include_candidates: bool = False) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM candidate_v2_runs WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return self._candidate_v2_row(row, include_payload=True, include_candidates=include_candidates) if row else None

@@ -184,6 +184,22 @@ MIGRATIONS: list[tuple[int, str, str]] = [
         );
         CREATE INDEX university_query_runs_created ON university_query_runs(created_at DESC);
     """),
+    (5, "candidate v2 pipeline runs", """
+        CREATE TABLE candidate_v2_runs (
+            run_id TEXT PRIMARY KEY,
+            cohort_id TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            seed INTEGER NOT NULL,
+            request_hash TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            manifest_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            diagnostics_json TEXT NOT NULL,
+            candidates_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX candidate_v2_runs_created ON candidate_v2_runs(created_at DESC);
+    """),
 ]
 
 

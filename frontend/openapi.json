@@ -5577,6 +5577,263 @@
           }
         }
       }
+    },
+    "/api/v2/candidates-v2/status": {
+      "get": {
+        "tags": [
+          "candidates-v2"
+        ],
+        "summary": "Candidates V2 Status",
+        "description": "Readiness, verified evidence hashes, registry snapshots, and LLM availability for Candidate Population v2.",
+        "operationId": "candidates_v2_status_api_v2_candidates_v2_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/candidates-v2/runs": {
+      "get": {
+        "tags": [
+          "candidates-v2"
+        ],
+        "summary": "Candidates V2 Runs List",
+        "description": "List persisted Candidate Population v2 runs.",
+        "operationId": "candidates_v2_runs_list_api_v2_candidates_v2_runs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "candidates-v2"
+        ],
+        "summary": "Candidates V2 Run Create",
+        "description": "Execute the staged Candidate Population v2 pipeline (demographics -> academic -> economic -> intelligence -> Method A/B).",
+        "operationId": "candidates_v2_run_create_api_v2_candidates_v2_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateV2RunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/candidates-v2/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "candidates-v2"
+        ],
+        "summary": "Candidates V2 Run Get",
+        "description": "Retrieve diagnostics, summary, Method A/B comparisons, and candidate preview for one Candidate Population v2 run.",
+        "operationId": "candidates_v2_run_get_api_v2_candidates_v2_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/candidates-v2/runs/{run_id}/candidates": {
+      "get": {
+        "tags": [
+          "candidates-v2"
+        ],
+        "summary": "Candidates V2 Run Candidates",
+        "description": "Query paginated and filtered v2 synthetic candidates from a persisted Candidate Population v2 run.",
+        "operationId": "candidates_v2_run_candidates_api_v2_candidates_v2_runs__run_id__candidates_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "score_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Score Type"
+            }
+          },
+          {
+            "name": "resource_category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resource Category"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "has_method_b",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Has Method B"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6030,6 +6287,229 @@
           "cancelled"
         ],
         "title": "CancelResponse"
+      },
+      "CandidateV2RunRequest": {
+        "properties": {
+          "size": {
+            "type": "integer",
+            "maximum": 2000.0,
+            "minimum": 20.0,
+            "title": "Size",
+            "default": 200
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "origin_scope": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 81,
+            "title": "Origin Scope"
+          },
+          "academic_preset": {
+            "type": "string",
+            "enum": [
+              "correlated",
+              "independent"
+            ],
+            "title": "Academic Preset",
+            "default": "correlated"
+          },
+          "score_kind": {
+            "type": "string",
+            "enum": [
+              "placement_score_obp_adjusted",
+              "raw_exam_score"
+            ],
+            "title": "Score Kind",
+            "default": "placement_score_obp_adjusted"
+          },
+          "economic_preset": {
+            "type": "string",
+            "enum": [
+              "reference",
+              "low_resource",
+              "high_resource"
+            ],
+            "title": "Economic Preset",
+            "default": "reference"
+          },
+          "budget_min": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Min"
+          },
+          "budget_max": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Max"
+          },
+          "intelligence_preset": {
+            "type": "string",
+            "enum": [
+              "reference",
+              "high_response",
+              "low_response",
+              "unconditional"
+            ],
+            "title": "Intelligence Preset",
+            "default": "reference"
+          },
+          "method_a_preset": {
+            "type": "string",
+            "enum": [
+              "stabilized",
+              "reference",
+              "stabilized_gap",
+              "missing_low"
+            ],
+            "title": "Method A Preset",
+            "default": "stabilized"
+          },
+          "scenario_preset": {
+            "type": "string",
+            "enum": [
+              "baseline",
+              "tuition_increase",
+              "grant",
+              "budget_cut_only",
+              "budget_cut_response"
+            ],
+            "title": "Scenario Preset",
+            "default": "baseline"
+          },
+          "tuition_change_pct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000.0,
+                "minimum": -100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tuition Change Pct"
+          },
+          "budget_change_pct": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000.0,
+                "minimum": -100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Change Pct"
+          },
+          "additional_grant": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 5000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Additional Grant"
+          },
+          "response_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "circumstances_only",
+                  "behavioral_response"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Mode"
+          },
+          "run_method_b": {
+            "type": "boolean",
+            "title": "Run Method B",
+            "default": false
+          },
+          "method_b_mode": {
+            "type": "string",
+            "enum": [
+              "offline",
+              "llm"
+            ],
+            "title": "Method B Mode",
+            "default": "offline"
+          },
+          "method_b_count": {
+            "type": "integer",
+            "maximum": 25.0,
+            "minimum": 1.0,
+            "title": "Method B Count",
+            "default": 10
+          },
+          "method_b_shortlist_size": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 5.0,
+            "title": "Method B Shortlist Size",
+            "default": 30
+          },
+          "method_b_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method B Model"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CandidateV2RunRequest"
       },
       "Capabilities": {
         "properties": {
