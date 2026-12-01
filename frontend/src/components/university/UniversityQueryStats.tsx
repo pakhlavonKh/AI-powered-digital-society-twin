@@ -360,6 +360,164 @@ function renderSection(sec: UniversityQueryStatisticsSection) {
     );
   }
 
+  if (sec.type === "agent_panel") {
+    type AgentPanelRow = {
+      candidate_id: string;
+      province_code?: string | null;
+      income_band?: string | null;
+      primary_score_type?: string | null;
+      primary_score?: number | null;
+      baseline_action?: string | null;
+      policy_action?: string | null;
+      chosen_program?: string | null;
+      rationale?: string | null;
+      error?: string | null;
+    };
+    const modelLabel = String(data.model ?? "LLM");
+    const modeLabel = String(data.mode ?? "placement");
+    const sampleSize = Number(data.sample_size ?? 0);
+    const completedAgents = Number(data.completed_agents ?? 0);
+    const failedAgents = Number(data.failed_agents ?? 0);
+    const baseSupport = Number(data.target_support_baseline ?? 0);
+    const polSupport = Number(data.target_support_policy ?? 0);
+    const deltaSupport = Number(data.target_support_delta ?? 0);
+    const switchedAway = Number(data.switched_away_count ?? 0);
+    const newlyAttracted = Number(data.newly_attracted_count ?? 0);
+    const usage = (data.usage ?? {}) as {
+      input_tokens?: number;
+      output_tokens?: number;
+      total_tokens?: number;
+      elapsed_seconds?: number;
+    };
+    const allowedActions = (Array.isArray(data.allowed_actions) ? data.allowed_actions : []) as string[];
+    const baseCounts = (data.baseline_counts ?? {}) as Record<string, number>;
+    const polCounts = (data.policy_counts ?? {}) as Record<string, number>;
+    const agents = (Array.isArray(data.agents) ? data.agents : []) as AgentPanelRow[];
+    const formatAction = (act: string | null | undefined) => (act ? act.replace(/_/g, " ") : "—");
+
+    return (
+      <section key={sec.id} className="card stack" aria-labelledby={`${sec.id}-h`}>
+        <div className="card-head">
+          <div>
+            <h3 id={`${sec.id}-h`}>{sec.title}</h3>
+            <p className="small muted" style={{ margin: 0 }}>
+              Individual LLM evaluations for sampled synthetic personas ({modeLabel} framing)
+            </p>
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+            <Badge tone="info">{modelLabel}</Badge>
+            {usage.elapsed_seconds !== undefined ? (
+              <Badge tone="neutral">{usage.elapsed_seconds}s</Badge>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="tiles">
+          <StatTile
+            label="AI Sample Evaluated"
+            value={`${fmtInt(completedAgents)} / ${fmtInt(sampleSize)}`}
+            sub={failedAgents > 0 ? `${fmtInt(failedAgents)} failed` : `${modeLabel} mode`}
+          />
+          <StatTile
+            label="Target Support (Base → Policy)"
+            value={`${fmtInt(baseSupport)} → ${fmtInt(polSupport)}`}
+            sub={`Delta: ${deltaSupport >= 0 ? `+${deltaSupport}` : String(deltaSupport)} personas`}
+          />
+          <StatTile
+            label="Switched Away / Attracted"
+            value={`${fmtInt(switchedAway)} / +${fmtInt(newlyAttracted)}`}
+            sub="Sampled persona shifts"
+          />
+          <StatTile
+            label="LLM Tokens"
+            value={fmtInt(Number(usage.total_tokens ?? 0))}
+            sub={`${fmtInt(Number(usage.input_tokens ?? 0))} in · ${fmtInt(Number(usage.output_tokens ?? 0))} out`}
+          />
+        </div>
+
+        {allowedActions.length > 0 ? (
+          <div style={{ overflowX: "auto" }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th className="num">Baseline personas</th>
+                  <th className="num">Policy personas</th>
+                  <th className="num">Shift</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allowedActions.map((act) => {
+                  const b = Number(baseCounts[act] ?? 0);
+                  const p = Number(polCounts[act] ?? 0);
+                  const d = p - b;
+                  return (
+                    <tr key={act}>
+                      <td>{formatAction(act)}</td>
+                      <td className="num">{fmtInt(b)}</td>
+                      <td className="num">{fmtInt(p)}</td>
+                      <td className="num">{d >= 0 ? `+${d}` : String(d)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+
+        {agents.length > 0 ? (
+          <div style={{ maxHeight: 380, overflowY: "auto", overflowX: "auto" }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Persona</th>
+                  <th>Baseline → Policy</th>
+                  <th>Program</th>
+                  <th>LLM Rationale</th>
+                </tr>
+              </thead>
+              <tbody>
+                {agents.map((ag) => (
+                  <tr key={ag.candidate_id}>
+                    <td className="small">
+                      <strong>{ag.candidate_id}</strong>
+                      <div className="muted">
+                        {[
+                          ag.income_band ? `${ag.income_band} inc.` : null,
+                          ag.province_code ? `Prov ${ag.province_code}` : null,
+                          ag.primary_score_type && ag.primary_score !== null && ag.primary_score !== undefined
+                            ? `${ag.primary_score_type} ${formatNumberOrDash(ag.primary_score, 1)}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </td>
+                    <td className="small">
+                      {ag.error ? (
+                        <Badge tone="crit">Error</Badge>
+                      ) : (
+                        <>
+                          <span>{formatAction(ag.baseline_action)}</span>
+                          {" → "}
+                          <strong>{formatAction(ag.policy_action)}</strong>
+                        </>
+                      )}
+                    </td>
+                    <td className="small">{ag.chosen_program ?? "—"}</td>
+                    <td className="small">{ag.error ? ag.error : ag.rationale ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+
+        {sec.caveat ? <p className="small muted">{sec.caveat}</p> : null}
+      </section>
+    );
+  }
+
   return (
     <Notice key={sec.id} tone="info" title={sec.title}>
       {String(data.text ?? JSON.stringify(data))}
@@ -400,6 +558,11 @@ export function ExecutiveAnswerCard({ run }: { run: UniversityQueryRunResponse }
           <Badge tone="warn">osym_verified: {String(run.osym_verified)}</Badge>
           <Badge tone="warn">coefficients_calibrated: {String(run.coefficients_calibrated)}</Badge>
           <Badge tone="neutral">Rivals fixed</Badge>
+          {run.manifest?.execution_mode === "llm" ? (
+            <Badge tone="info">Engine: Live LLM ({String(run.manifest?.model ?? "llm")})</Badge>
+          ) : (
+            <Badge tone="neutral">Engine: CRN</Badge>
+          )}
           <Badge tone="good">Source: {summary.generated_by}</Badge>
         </div>
       </div>

@@ -685,6 +685,7 @@ def _build_query_sections(
     variant_summaries: list[dict[str, Any]] | None = None,
     sweep_rows: list[dict[str, Any]] | None = None,
     university_comparison: Any | None = None,
+    llm_panel: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     from .university_analytics import StatisticsSection
 
@@ -1000,6 +1001,38 @@ def _build_query_sections(
                 )
             )
 
+    if llm_panel and llm_panel.get("enabled"):
+        sections.append(
+            StatisticsSection(
+                id="llm_applicant_panel",
+                title="AI Applicant Panel Decisions & Rationales",
+                type="agent_panel",
+                data={
+                    "mode": llm_panel.get("mode"),
+                    "provider": llm_panel.get("provider"),
+                    "model": llm_panel.get("model"),
+                    "sample_size": llm_panel.get("sample_size", 0),
+                    "completed_agents": llm_panel.get("completed_agents", 0),
+                    "failed_agents": llm_panel.get("failed_agents", 0),
+                    "allowed_actions": llm_panel.get("allowed_actions", []),
+                    "baseline_counts": llm_panel.get("baseline_counts", {}),
+                    "policy_counts": llm_panel.get("policy_counts", {}),
+                    "target_support_baseline": llm_panel.get("target_support_baseline", 0),
+                    "target_support_policy": llm_panel.get("target_support_policy", 0),
+                    "target_support_delta": llm_panel.get("target_support_delta", 0),
+                    "switched_away_count": llm_panel.get("switched_away_count", 0),
+                    "newly_attracted_count": llm_panel.get("newly_attracted_count", 0),
+                    "usage": llm_panel.get("usage", {}),
+                    "agents": llm_panel.get("agents", []),
+                },
+                unit="agents",
+                caveat=(
+                    f"AI applicant panel simulated {llm_panel.get('completed_agents', 0)}/{llm_panel.get('sample_size', 0)} "
+                    f"sampled personas individually via {llm_panel.get('model')}; decisions are exploratory synthetic rationales."
+                ),
+            )
+        )
+
     return [s.model_dump(mode="json") for s in sections]
 
 
@@ -1011,7 +1044,9 @@ def summarize_university_query(
     variant_summaries: list[dict[str, Any]] | None = None,
     sweep_rows: list[dict[str, Any]] | None = None,
     university_comparison: Any | None = None,
+    llm_panel: dict[str, Any] | None = None,
     allow_llm: bool = False,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """Build a question-aware executive answer and generic typed detailed statistics."""
     intent = query_spec.intent
@@ -1231,6 +1266,13 @@ def summarize_university_query(
     key_findings.append(
         f"Migration: {mig['shifted_to_rival_uni']} shifted to fixed rivals, {mig['dropped_out_of_applying']} dropped out, {mig['newly_attracted']} newly attracted."
     )
+    if llm_panel and llm_panel.get("enabled"):
+        key_findings.append(
+            f"AI Applicant Panel ({llm_panel.get('model')}): {llm_panel.get('completed_agents', 0)}/{llm_panel.get('sample_size', 0)} agents responded; "
+            f"target support shifted {llm_panel.get('target_support_baseline', 0)} -> {llm_panel.get('target_support_policy', 0)} "
+            f"({llm_panel.get('target_support_delta', 0):+d}), {llm_panel.get('switched_away_count', 0)} switched away, "
+            f"{llm_panel.get('newly_attracted_count', 0)} newly attracted."
+        )
 
     caveats = [
         "Uncalibrated behavioral elasticities (coefficients_calibrated=false): price and prestige responses are synthetic assumptions, not fitted to empirical applicant microdata.",
@@ -1254,6 +1296,7 @@ def summarize_university_query(
         variant_summaries=variant_summaries,
         sweep_rows=sweep_rows,
         university_comparison=university_comparison,
+        llm_panel=llm_panel,
     )
 
     md_lines = [
@@ -1276,9 +1319,41 @@ def summarize_university_query(
     generated_by = "deterministic"
 
     # Optional gated LLM narrative enhancement strictly verified against computed numbers
-    if allow_llm and os.environ.get("OPENAI_API_KEY"):
+    if allow_llm:
         try:
             from openai import OpenAI  # type: ignore
+
+            from .university_llm import resolve_university_llm_client_spec
+
+            _, model_name, api_key, base_url = resolve_university_llm_client_spec(
+                model or os.environ.get("SOCIETYTWIN_SUMMARY_MODEL")
+            )
+            llm_panel_summary: dict[str, Any] | None = None
+            if llm_panel and llm_panel.get("enabled"):
+                llm_panel_summary = {
+                    "model": llm_panel.get("model"),
+                    "sample_size": llm_panel.get("sample_size"),
+                    "completed_agents": llm_panel.get("completed_agents"),
+                    "failed_agents": llm_panel.get("failed_agents"),
+                    "target_support_baseline": llm_panel.get("target_support_baseline"),
+                    "target_support_policy": llm_panel.get("target_support_policy"),
+                    "target_support_delta": llm_panel.get("target_support_delta"),
+                    "switched_away_count": llm_panel.get("switched_away_count"),
+                    "newly_attracted_count": llm_panel.get("newly_attracted_count"),
+                    "baseline_counts": llm_panel.get("baseline_counts"),
+                    "policy_counts": llm_panel.get("policy_counts"),
+                    "sample_rationales": [
+                        {
+                            "candidate_id": a.get("candidate_id"),
+                            "income_band": a.get("income_band"),
+                            "baseline_action": a.get("baseline_action"),
+                            "policy_action": a.get("policy_action"),
+                            "rationale": a.get("rationale"),
+                        }
+                        for a in (llm_panel.get("agents") or [])[:8]
+                        if a.get("rationale")
+                    ],
+                }
 
             grounding_payload = {
                 "question": query_spec.original_prompt,
@@ -1290,6 +1365,7 @@ def summarize_university_query(
                 "target_revenue": rev,
                 "migration": mig,
                 "cohort_metadata": cohort_meta,
+                "llm_panel": llm_panel_summary,
             }
             allowed_nums: set[float] = {1.0, float(top_k_n)}
             _collect_grounding_numbers(grounding_payload, allowed_nums)
@@ -1298,9 +1374,9 @@ def summarize_university_query(
                     allowed_nums.add(float(pm))
                 except ValueError:
                     pass
-            client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+            client = OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
             resp = client.chat.completions.create(
-                model=os.environ.get("SOCIETYTWIN_SUMMARY_MODEL", "gpt-4o-mini").split("/")[-1],
+                model=model_name,
                 messages=[
                     {
                         "role": "system",

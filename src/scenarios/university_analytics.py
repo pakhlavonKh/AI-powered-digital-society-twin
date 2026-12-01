@@ -18,6 +18,7 @@ SectionType = Literal[
     "comparison_set",
     "flow_summary",
     "text_note",
+    "agent_panel",
 ]
 
 

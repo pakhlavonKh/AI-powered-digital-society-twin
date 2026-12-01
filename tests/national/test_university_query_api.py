@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import sys
+import types
+
 from tests.conftest import make_client
 
 
@@ -312,3 +316,168 @@ def test_retention_handoff_uses_baseline_enrollees_and_fee_scaling(make_settings
         ret_effect = ucmp["policy_effects"]["cumulative_retention_rate"]
         assert ret_effect["mean"] < 0.0
         assert ret_effect["baseline_mean"] > ret_effect["policy_mean"]
+
+
+def test_university_query_llm_fails_closed_when_unavailable(national_client):
+    c = national_client
+
+    plan_resp = c.post(
+        "/api/v2/university/query/plan",
+        json={
+            "prompt": "How many students would apply to this uni if tuition increased by 30%?",
+            "context_university_id": "UNI_ANK_FOUND",
+            "cohort_size": 80,
+            "seed": 42,
+            "execution_mode": "llm",
+            "model": "openai/gpt-4o-mini",
+            "llm_sample_size": 10,
+        },
+    )
+    assert plan_resp.status_code == 200, plan_resp.text
+    p = plan_resp.json()
+    assert p["executable"] is False
+    assert any(b["code"] == "university_llm_unavailable" for b in p["blockers"])
+    assert p["compiler_source"] == "heuristic"
+
+    run_resp = c.post(
+        "/api/v2/university/query/runs",
+        json={
+            "prompt": "How many students would apply to this uni if tuition increased by 30%?",
+            "context_university_id": "UNI_ANK_FOUND",
+            "cohort_size": 80,
+            "seed": 42,
+            "execution_mode": "llm",
+            "model": "openai/gpt-4o-mini",
+            "llm_sample_size": 10,
+        },
+    )
+    assert run_resp.status_code == 503, run_resp.text
+    err = run_resp.json()
+    assert err["error"]["code"] == "university_llm_unavailable"
+
+
+def test_university_query_llm_execution_end_to_end_mocked(make_settings, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    calls = {"compiler": 0, "panel": 0, "summary": 0}
+
+    class _FakeMsg:
+        def __init__(self, content: str):
+            self.content = content
+
+    class _FakeChoice:
+        def __init__(self, content: str):
+            self.message = _FakeMsg(content)
+
+    class _FakeUsage:
+        prompt_tokens = 120
+        completion_tokens = 45
+
+    class _FakeResp:
+        def __init__(self, content: str):
+            self.choices = [_FakeChoice(content)]
+            self.usage = _FakeUsage()
+
+    class _FakeCompletions:
+        def create(self, *, model, messages, **kwargs):
+            sys_txt = messages[0]["content"]
+            if "UniversityQuerySpec JSON" in sys_txt:
+                calls["compiler"] += 1
+                payload = {
+                    "original_prompt": "How many students would apply to this uni if tuition increased by 30%?",
+                    "language": "en",
+                    "intent": "application_demand",
+                    "focus_university_id": "UNI_ANK_FOUND",
+                    "focus_university_name": "Ankara Foundation University",
+                    "levers": {
+                        "target_university_ids": ["UNI_ANK_FOUND"],
+                        "tuition_change_pct": 30.0,
+                    },
+                    "simulation_mode": "placement",
+                    "cohort_size": 80,
+                    "seed": 42,
+                    "confidence": 0.92,
+                }
+                return _FakeResp(json.dumps(payload))
+            if "Turkish university applicant/student persona" in sys_txt:
+                calls["panel"] += 1
+                payload = {
+                    "baseline_action": "list_target_as_option",
+                    "policy_action": "prefer_rival_university",
+                    "chosen_program": "Computer Engineering",
+                    "rationale": "A 30% tuition hike pushes annual cost past my affordable budget.",
+                }
+                return _FakeResp(json.dumps(payload))
+            calls["summary"] += 1
+            payload = {
+                "headline": "30% tuition hike reduces target applications in CRN and AI panel",
+                "direct_answer": "Under a 30% tuition increase, fewer candidates list Ankara Foundation University and sampled AI personas shift to fixed rivals.",
+                "key_findings": [
+                    "Sampled AI personas cite tuition exceeding affordable household budgets after the 30% increase.",
+                ],
+            }
+            return _FakeResp(json.dumps(payload))
+
+    class _FakeChat:
+        def __init__(self):
+            self.completions = _FakeCompletions()
+
+    class _FakeOpenAI:
+        def __init__(self, api_key=None, base_url=None):
+            self.api_key = api_key
+            self.base_url = base_url
+            self.chat = _FakeChat()
+
+    fake_openai = types.ModuleType("openai")
+    fake_openai.OpenAI = _FakeOpenAI  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "openai", fake_openai)
+
+    settings = make_settings(live_execution_enabled=True)
+    with make_client(settings) as client:
+        caps = client.get("/api/v2/capabilities").json()
+        assert caps["university_llm"]["available"] is True
+
+        plan_resp = client.post(
+            "/api/v2/university/query/plan",
+            json={
+                "prompt": "How many students would apply to this uni if tuition increased by 30%?",
+                "context_university_id": "UNI_ANK_FOUND",
+                "cohort_size": 80,
+                "seed": 42,
+                "execution_mode": "llm",
+                "model": "openai/gpt-4o-mini",
+                "llm_sample_size": 6,
+            },
+        )
+        assert plan_resp.status_code == 200, plan_resp.text
+        plan = plan_resp.json()
+        assert plan["executable"] is True
+        assert plan["execution_mode"] == "llm"
+        assert plan["compiler_source"] == "llm"
+        assert calls["compiler"] >= 1
+
+        run_resp = client.post(
+            "/api/v2/university/query/runs",
+            json={
+                "prompt": plan["query_spec"]["original_prompt"],
+                "query_spec": plan["query_spec"],
+                "cohort_size": 80,
+                "seed": 42,
+                "execution_mode": "llm",
+                "model": "openai/gpt-4o-mini",
+                "llm_sample_size": 6,
+            },
+        )
+        assert run_resp.status_code == 201, run_resp.text
+        run = run_resp.json()
+        assert calls["panel"] == 6
+        assert calls["summary"] == 1
+        assert run["manifest"]["execution_mode"] == "llm"
+        assert run["manifest"]["model"] == "openai/gpt-4o-mini"
+        assert run["manifest"]["llm_sample_size"] == 6
+        assert run["summary"]["generated_by"] == "llm_grounded"
+        panel = run["result"]["llm_panel"]
+        assert panel["completed_agents"] == 6
+        assert panel["switched_away_count"] == 6
+        panel_sections = [s for s in run["detailed_statistics"] if s["type"] == "agent_panel"]
+        assert len(panel_sections) == 1
+        assert len(panel_sections[0]["data"]["agents"]) == 6

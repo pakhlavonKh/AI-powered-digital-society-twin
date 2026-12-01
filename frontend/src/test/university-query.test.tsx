@@ -619,4 +619,195 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
       expect(screen.getByLabelText(/Target university/i)).toHaveValue("UNI_STATE_B");
     });
   });
+
+  it("supports switching to Live LLM mode, sending llm options, and rendering agent_panel results", async () => {
+    const llmPlanPayload = {
+      plan_hash: "plan_llm_1",
+      query_spec: {
+        original_prompt: "How many students would apply to this uni if tuition increased by 30%?",
+        language: "en",
+        intent: "application_demand",
+        focus_university_id: "UNI_FND_A",
+        focus_university_name: "Anatolia Foundation University",
+        focus_program_ids: [],
+        focus_department_names: [],
+        snapshot_id: null,
+        admission_year: 2025,
+        levers: { target_university_ids: ["UNI_FND_A"], tuition_change_pct: 30 },
+        comparison_variants: [],
+        sweep_tuition_pcts: [],
+        metrics_requested: ["listed_anywhere"],
+        subgroup_dimensions_requested: ["income_band"],
+        simulation_mode: "placement",
+        cohort_size: 200,
+        seed: 42,
+        assumptions: [],
+        disclaimers: [],
+        confidence: 0.9,
+        unresolved_entities: [],
+        out_of_scope_reasons: [],
+      },
+      preference_config: {
+        enabled: true,
+        elasticity_preset: "medium",
+        beta_rank: 1.0,
+        beta_cost_by_income: { low: 1.45, middle: 0.72, high: 0.42 },
+        beta_home: 0.5,
+        beta_fit: 0.7,
+        outside_option_threshold: 0.72,
+        top_k_definition: 3,
+        coefficients_calibrated: false,
+        calibration_note: "Synthetic",
+      },
+      elasticity_presets: ["low", "medium", "high"],
+      execution_mode: "llm",
+      model: "openai/gpt-4o-mini",
+      llm_sample_size: 10,
+      compiler_source: "llm",
+      catalog: {
+        catalog_source: "standalone_demo_catalog",
+        snapshot_id: null,
+        admission_year: 2025,
+        total_programs: 2,
+        targeted_programs: 1,
+        rivals_fixed: true,
+        universities: [],
+      },
+      population_id: null,
+      osym_verified: false,
+      coefficients_calibrated: false,
+      blockers: [],
+      warnings: [],
+      executable: true,
+      disclaimers: [],
+    };
+
+    const llmRunPayload = {
+      run_id: "uquery_llm_1",
+      prompt: llmPlanPayload.query_spec.original_prompt,
+      intent: "application_demand",
+      snapshot_id: null,
+      focus_university_id: "UNI_FND_A",
+      focus_university_name: "Anatolia Foundation University",
+      osym_verified: false,
+      coefficients_calibrated: false,
+      result_sha256: "deadbeef_llm",
+      created_at: "2026-04-12T00:00:00Z",
+      query_spec: llmPlanPayload.query_spec,
+      summary: {
+        title: "University Simulation: Anatolia Foundation University",
+        headline: "Live LLM panel and CRN simulation completed",
+        direct_answer: "30% tuition hike reduces target support.",
+        key_findings: ["AI panel evaluated 10 sampled applicants."],
+        summary_markdown: "# LLM Summary",
+        assumptions: [],
+        caveats: [],
+        generated_by: "llm_grounded",
+        detailed_statistics: [
+          {
+            id: "llm_applicant_panel",
+            title: "AI Applicant Panel Decisions & Rationales",
+            type: "agent_panel",
+            data: {
+              mode: "placement",
+              provider: "openai",
+              model: "openai/gpt-4o-mini",
+              sample_size: 10,
+              completed_agents: 10,
+              failed_agents: 0,
+              allowed_actions: ["list_target_as_option", "prefer_rival_university"],
+              baseline_counts: { list_target_as_option: 8, prefer_rival_university: 2 },
+              policy_counts: { list_target_as_option: 3, prefer_rival_university: 7 },
+              target_support_baseline: 8,
+              target_support_policy: 3,
+              target_support_delta: -5,
+              switched_away_count: 5,
+              newly_attracted_count: 0,
+              usage: { input_tokens: 1200, output_tokens: 450, total_tokens: 1650, elapsed_seconds: 1.4 },
+              agents: [
+                {
+                  candidate_id: "cand_001",
+                  province_code: "06",
+                  income_band: "low",
+                  primary_score_type: "SAY",
+                  primary_score: 410.5,
+                  baseline_action: "list_target_as_option",
+                  policy_action: "prefer_rival_university",
+                  chosen_program: "Computer Engineering",
+                  rationale: "30% higher tuition exceeds my family budget.",
+                  error: null,
+                },
+              ],
+            },
+            unit: "agents",
+            caveat: "Exploratory synthetic panel rationales.",
+          },
+        ],
+      },
+      detailed_statistics: [] as never[],
+      result: {},
+      manifest: {
+        execution_mode: "llm",
+        model: "openai/gpt-4o-mini",
+        llm_sample_size: 10,
+        rivals_fixed: true,
+        osym_verified: false,
+        coefficients_calibrated: false,
+      },
+    };
+    llmRunPayload.detailed_statistics = llmRunPayload.summary.detailed_statistics as never[];
+
+    v2Mock.mockImplementation(async (path: string) => {
+      if (path === "/capabilities") {
+        return {
+          backends: {
+            stub: { available: true, reasons: [] },
+            matraix_fake: { available: true, reasons: [] },
+            matraix_live: { available: true, reasons: [] },
+          },
+          university_llm: { available: true, reasons: [] },
+          provider_key_present: { openai: true, anthropic: false, gemini: false },
+        };
+      }
+      if (path === "/placement/programs") return BASE_CATALOG;
+      if (path === "/university/query/plan") return llmPlanPayload;
+      if (path === "/university/query/runs") return llmRunPayload;
+      if (path === "/university-registry/status") {
+        return { available: false, db_path: "", schema_version: null, snapshots: [], note: "none" };
+      }
+      return { items: [], total: 0 };
+    });
+
+    render(<UniversityPage />);
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /Live LLM \+ AI Applicant Panel/i })).not.toBeDisabled();
+    });
+
+    await userEvent.selectOptions(screen.getByLabelText(/Execution engine:/i), "llm");
+    await waitFor(() => {
+      expect(screen.getByLabelText(/AI sample:/i)).toBeInTheDocument();
+    });
+    await userEvent.selectOptions(screen.getByLabelText(/AI sample:/i), "10");
+
+    await userEvent.click(screen.getByRole("button", { name: /Compile Query Plan/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Engine: Live LLM \(openai\/gpt-4o-mini\)/i)).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: /Run Counterfactual Simulation/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/AI Applicant Panel Decisions & Rationales/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/30% higher tuition exceeds my family budget\./i)).toBeInTheDocument();
+
+    const planCall = v2Mock.mock.calls.find((c) => c[0] === "/university/query/plan" && c[1]?.method === "POST");
+    expect(planCall![1].body.execution_mode).toBe("llm");
+    expect(planCall![1].body.model).toBe("openai/gpt-4o-mini");
+    expect(planCall![1].body.llm_sample_size).toBe(10);
+
+    const runCall = v2Mock.mock.calls.find((c) => c[0] === "/university/query/runs" && c[1]?.method === "POST");
+    expect(runCall![1].body.execution_mode).toBe("llm");
+    expect(runCall![1].body.model).toBe("openai/gpt-4o-mini");
+    expect(runCall![1].body.llm_sample_size).toBe(10);
+  });
 });

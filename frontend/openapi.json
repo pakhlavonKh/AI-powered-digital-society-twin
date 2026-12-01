@@ -13415,6 +13415,22 @@
             "title": "Elasticity Preset",
             "default": "medium"
           },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "crn",
+              "llm"
+            ],
+            "title": "Execution Mode",
+            "default": "crn"
+          },
+          "llm_sample_size": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 5.0,
+            "title": "Llm Sample Size",
+            "default": 15
+          },
           "model": {
             "anyOf": [
               {
@@ -13535,6 +13551,22 @@
                 "type": "null"
               }
             ]
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "crn",
+              "llm"
+            ],
+            "title": "Execution Mode",
+            "default": "crn"
+          },
+          "llm_sample_size": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 5.0,
+            "title": "Llm Sample Size",
+            "default": 15
           },
           "model": {
             "anyOf": [

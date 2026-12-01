@@ -38,7 +38,11 @@ export async function v2<T>(path: string, opts: { query?: Query; body?: unknown;
       data = JSON.parse(text);
     } catch {
       if (!response.ok) {
-        throw new ApiError(response.status, `http_${response.status}`, text.slice(0, 200) || `Request failed (${response.status})`);
+        const clean = text.trim();
+        const msg = clean === "Internal Server Error"
+          ? "Backend request failed or timed out (HTTP 500). Check the local API server logs."
+          : clean.slice(0, 200) || `Request failed (${response.status})`;
+        throw new ApiError(response.status, `http_${response.status}`, msg);
       }
       throw new ApiError(response.status, "invalid_json", "The server returned a non-JSON response.");
     }
@@ -354,6 +358,7 @@ export type Overview = {
 };
 export type Capabilities = {
   backends: Record<"stub" | "matraix_fake" | "matraix_live", { available: boolean; reasons: string[]; note?: string }>;
+  university_llm?: { available: boolean; reasons: string[] };
   provider_key_present: Record<string, boolean>; max_agents_per_run: number; price_table_configured: boolean; generator_version: string;
   constraint_rules: PopulationDetail["constraint_rules"]; dependency_model: PopulationDetail["dependency_model"];
   tolerances: Record<string, number>; tolerance_justification: Record<string, string>;
@@ -782,11 +787,17 @@ export type SnapshotUniversityItem = {
   program_count: number;
 };
 
+export type UniversityExecutionMode = "crn" | "llm";
+
 export type UniversityQueryPlanResponse = {
   plan_hash: string;
   query_spec: UniversityQuerySpec;
   preference_config: PreferenceModelConfig;
   elasticity_presets: Record<ElasticityPreset, PreferenceModelConfig>;
+  execution_mode?: UniversityExecutionMode;
+  model?: string | null;
+  llm_sample_size?: number;
+  compiler_source?: string;
   catalog: {
     catalog_source: string;
     snapshot_id: string | null;
@@ -808,7 +819,7 @@ export type UniversityQueryPlanResponse = {
 export type UniversityQueryStatisticsSection = {
   id: string;
   title: string;
-  type: "tiles" | "table" | "bar_series" | "line_series" | "comparison_set" | "flow_summary" | "text_note";
+  type: "tiles" | "table" | "bar_series" | "line_series" | "comparison_set" | "flow_summary" | "agent_panel" | "text_note";
   data: Record<string, unknown>;
   unit?: string | null;
   caveat?: string | null;

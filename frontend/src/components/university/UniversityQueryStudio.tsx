@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { describeDetails, toApiError } from "@/lib/api/client";
+import { useCapabilities } from "@/components/national/common";
 import { Notice } from "@/components/Notices";
 import { Badge } from "@/components/StatusBadge";
 import {
@@ -10,9 +11,11 @@ import {
 } from "@/components/university/UniversityQueryStats";
 import {
   v2,
+  type Capabilities,
   type ElasticityPreset,
   type PlacementProgramsCatalog,
   type SnapshotUniversityItem,
+  type UniversityExecutionMode,
   type UniversityQueryPlanResponse,
   type UniversityQueryRunListItem,
   type UniversityQueryRunResponse,
@@ -20,6 +23,19 @@ import {
   type UniversityRegistryStatus,
 } from "@/lib/api/v2";
 import { fmtInt } from "@/lib/format";
+
+const UNI_LLM_MODEL_PRESETS = [
+  "openai/gpt-4o-mini",
+  "openai/gpt-4o",
+  "gemini/gemini-2.5-flash",
+];
+
+function defaultUniLiveModel(caps?: Capabilities): string {
+  const keys = caps?.provider_key_present ?? {};
+  if (keys.openai) return "openai/gpt-4o-mini";
+  if (keys.gemini || keys.google) return "gemini/gemini-2.5-flash";
+  return "openai/gpt-4o-mini";
+}
 
 const EXAMPLE_PROMPTS = [
   "How many students would apply to this uni if tuition increased by 30%?",
@@ -32,7 +48,7 @@ const EXAMPLE_PROMPTS = [
 function formatApiError(err: unknown): string {
   const apiErr = toApiError(err);
   const details = describeDetails(apiErr.details);
-  return `${apiErr.message}${details ? ` (${details})` : ""}`;
+  return `${apiErr.message}${details.length > 0 ? ` (${details.join("; ")})` : ""}`;
 }
 
 type Props = {
@@ -66,6 +82,23 @@ export function UniversityQueryStudio({
   const userEditedCohortSize = useRef(false);
   const [seed, setSeed] = useState<number>(42);
   const [elasticityPreset, setElasticityPreset] = useState<ElasticityPreset>("medium");
+  const caps = useCapabilities();
+  const [executionMode, setExecutionMode] = useState<UniversityExecutionMode>("crn");
+  const [llmModel, setLlmModel] = useState<string>("openai/gpt-4o-mini");
+  const [llmSampleSize, setLlmSampleSize] = useState<number>(15);
+  const modelTouched = useRef(false);
+
+  useEffect(() => {
+    if (!modelTouched.current && caps.data) {
+      setLlmModel(defaultUniLiveModel(caps.data));
+    }
+  }, [caps.data]);
+
+  const llmAvailability = caps.data?.university_llm ?? caps.data?.backends?.matraix_live;
+  const uniLlmReason =
+    llmAvailability && !llmAvailability.available
+      ? llmAvailability.reasons?.[0] ?? "Live LLM execution is unavailable on the server."
+      : null;
 
   const [plan, setPlan] = useState<UniversityQueryPlanResponse | null>(null);
   const [editableSpec, setEditableSpec] = useState<UniversityQuerySpec | null>(null);
@@ -179,6 +212,9 @@ export function UniversityQueryStudio({
           cohort_size: cohortSize,
           seed,
           elasticity_preset: elasticityPreset,
+          execution_mode: executionMode,
+          llm_sample_size: llmSampleSize,
+          model: executionMode === "llm" ? llmModel.trim() || "openai/gpt-4o-mini" : null,
         },
       });
       setPlan(res);
@@ -212,6 +248,9 @@ export function UniversityQueryStudio({
           cohort_size: cohortSize,
           seed,
           elasticity_preset: elasticityPreset,
+          execution_mode: executionMode,
+          llm_sample_size: llmSampleSize,
+          model: executionMode === "llm" ? llmModel.trim() || "openai/gpt-4o-mini" : null,
         },
       });
       setActiveRun(res);
@@ -245,6 +284,16 @@ export function UniversityQueryStudio({
       setActiveRun(run);
       setEditableSpec(run.query_spec);
       setPrompt(run.prompt);
+      if (run.manifest?.execution_mode === "llm") {
+        setExecutionMode("llm");
+        if (typeof run.manifest.model === "string" && run.manifest.model) {
+          modelTouched.current = true;
+          setLlmModel(run.manifest.model);
+        }
+        if (typeof run.manifest.llm_sample_size === "number") {
+          setLlmSampleSize(run.manifest.llm_sample_size);
+        }
+      }
     } catch (e) {
       setErrorMsg(formatApiError(e));
     }
@@ -355,9 +404,97 @@ export function UniversityQueryStudio({
           />
         </div>
 
+        {/* Execution Engine & LLM Options (matching Experiments studio pattern) */}
+        <div className="panel row" style={{ gap: 12, padding: "10px 12px", flexWrap: "wrap", alignItems: "center" }}>
+          <div className="row" style={{ gap: 6, alignItems: "center" }}>
+            <label htmlFor="uq-execution-mode" className="small muted">
+              Execution engine:
+            </label>
+            <select
+              id="uq-execution-mode"
+              className="small"
+              value={executionMode}
+              onChange={(e) => setExecutionMode(e.target.value as UniversityExecutionMode)}
+            >
+              <option value="crn">Deterministic CRN (Zero API cost · Fast)</option>
+              <option
+                value="llm"
+                disabled={uniLlmReason !== null}
+                title={uniLlmReason ?? undefined}
+              >
+                Live LLM + AI Applicant Panel{uniLlmReason ? " — unavailable" : ""}
+              </option>
+            </select>
+          </div>
+
+          {executionMode === "llm" ? (
+            <>
+              <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                <label htmlFor="uq-llm-model" className="small muted">
+                  Model:
+                </label>
+                <select
+                  id="uq-llm-model"
+                  className="small"
+                  value={UNI_LLM_MODEL_PRESETS.includes(llmModel) ? llmModel : "__custom__"}
+                  onChange={(e) => {
+                    modelTouched.current = true;
+                    if (e.target.value !== "__custom__") {
+                      setLlmModel(e.target.value);
+                    }
+                  }}
+                >
+                  {UNI_LLM_MODEL_PRESETS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                  <option value="__custom__">Custom provider/model…</option>
+                </select>
+                <input
+                  id="uq-llm-model-input"
+                  aria-label="University live model identifier"
+                  className="small"
+                  style={{ width: 170 }}
+                  value={llmModel}
+                  onChange={(e) => {
+                    modelTouched.current = true;
+                    setLlmModel(e.target.value);
+                  }}
+                  placeholder="openai/gpt-4o-mini"
+                />
+              </div>
+
+              <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                <label htmlFor="uq-llm-sample-size" className="small muted">
+                  AI sample:
+                </label>
+                <select
+                  id="uq-llm-sample-size"
+                  className="small"
+                  value={String(llmSampleSize)}
+                  onChange={(e) => setLlmSampleSize(Number(e.target.value) || 15)}
+                >
+                  <option value="10">10 applicants (fast)</option>
+                  <option value="15">15 applicants (standard)</option>
+                  <option value="20">20 applicants (balanced)</option>
+                  <option value="30">30 applicants (deep)</option>
+                  <option value="50">50 applicants (broad)</option>
+                </select>
+              </div>
+            </>
+          ) : (
+            <span className="small muted">
+              Switch to <strong>Live LLM + AI Applicant Panel</strong> to compile with LLM, evaluate sampled applicant
+              personas individually, and generate an LLM-grounded synthesis.
+            </span>
+          )}
+        </div>
+
         <details>
           <summary className="small">
-            Advanced query options (Catalog: {snapshotId ? "SQLite snapshot" : "Demo"} · Cohort:{" "}
+            Advanced query options (Engine: {executionMode === "llm" ? `${llmModel} (${llmSampleSize} AI)` : "CRN"} ·
+            Catalog: {snapshotId ? "SQLite snapshot" : "Demo"} · Cohort:{" "}
             {usePopulationCohort && populationId ? "TÜİK" : `Standalone ${cohortSize}`} · Elasticity: {elasticityPreset})
           </summary>
           <div className="details-body">
@@ -478,7 +615,9 @@ export function UniversityQueryStudio({
             {compiling ? "Compiling query plan…" : "Compile Query Plan"}
           </button>
           <span className="small muted">
-            Zero simulation cost · Compiles question into editable assumptions before running CRN engine
+            {executionMode === "llm"
+              ? `Zero simulation cost for plan · Running executes full CRN cohort + ${llmSampleSize} live LLM applicants (${llmModel})`
+              : "Zero simulation cost · Compiles question into editable assumptions before running CRN engine"}
           </span>
         </div>
       </section>
@@ -495,6 +634,12 @@ export function UniversityQueryStudio({
             </div>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
               <Badge tone="info">Mode: {editableSpec.simulation_mode}</Badge>
+              <Badge tone={executionMode === "llm" ? "info" : "neutral"}>
+                Engine: {executionMode === "llm" ? `Live LLM (${llmModel})` : "Deterministic CRN"}
+              </Badge>
+              {plan.compiler_source ? (
+                <Badge tone="neutral">Compiler: {plan.compiler_source}</Badge>
+              ) : null}
               <Badge tone="neutral">
                 Programs: {plan.catalog.targeted_programs}/{plan.catalog.total_programs}
               </Badge>

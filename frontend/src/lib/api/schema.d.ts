@@ -4115,6 +4115,17 @@ export interface components {
              * @enum {string}
              */
             elasticity_preset: "low" | "medium" | "high";
+            /**
+             * Execution Mode
+             * @default crn
+             * @enum {string}
+             */
+            execution_mode: "crn" | "llm";
+            /**
+             * Llm Sample Size
+             * @default 15
+             */
+            llm_sample_size: number;
             /** Model */
             model?: string | null;
         };
@@ -4148,6 +4159,17 @@ export interface components {
              */
             elasticity_preset: "low" | "medium" | "high";
             preference_config?: components["schemas"]["PreferenceModelConfig"] | null;
+            /**
+             * Execution Mode
+             * @default crn
+             * @enum {string}
+             */
+            execution_mode: "crn" | "llm";
+            /**
+             * Llm Sample Size
+             * @default 15
+             */
+            llm_sample_size: number;
             /** Model */
             model?: string | null;
         };

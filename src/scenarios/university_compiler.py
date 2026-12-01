@@ -834,12 +834,18 @@ def compile_university_query_with_llm(
     cohort_size: int = 200,
     seed: int = 42,
     model: str | None = None,
+    force_enable: bool = False,
 ) -> UniversityQuerySpec | None:
     """Optional gated LLM query compiler; validates strictly via Pydantic and falls back on failure."""
-    if os.environ.get("SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM", "").lower() not in ("1", "true", "yes"):
+    env_enabled = os.environ.get("SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM", "").lower() in ("1", "true", "yes")
+    if not force_enable and not env_enabled:
         return None
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
+
+    from .university_llm import resolve_university_llm_client_spec
+
+    try:
+        _, model_name, api_key, base_url = resolve_university_llm_client_spec(model)
+    except ValueError:
         return None
 
     unis = sorted({(p.university_id, p.university_name) for p in catalog})
@@ -854,15 +860,18 @@ def compile_university_query_with_llm(
     try:
         from openai import OpenAI  # type: ignore
 
-        client = OpenAI(api_key=api_key)
+        client = OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
         sys_msg = (
             "You convert natural-language questions about a university in Türkiye into a strict UniversityQuerySpec JSON. "
             "Never fabricate simulation numbers or results. Only extract intent, target university/program IDs from the "
             "provided catalog (resolving 'this uni' to context_university_id if given, else record unresolved_entities), "
-            "and policy levers. Return ONLY valid JSON matching UniversityQuerySpec."
+            "and policy levers. Allowed intents: application_demand, ranking_sensitivity, cutoff_impact, placement_fill, "
+            "affordability_equity, scholarship_aid, quota_capacity, revenue_tradeoff, retention_impact, competitor_flow, "
+            "multi_scenario_compare, composite. Allowed simulation_mode: placement, retention, both. "
+            "Return ONLY valid JSON matching UniversityQuerySpec."
         )
         resp = client.chat.completions.create(
-            model=model or "gpt-4o-mini",
+            model=model_name,
             messages=[
                 {"role": "system", "content": sys_msg},
                 {
@@ -876,7 +885,16 @@ def compile_university_query_with_llm(
         content = resp.choices[0].message.content
         if not content:
             return None
-        parsed = UniversityQuerySpec.model_validate(json.loads(content))
+        raw_obj = json.loads(content)
+        if isinstance(raw_obj, dict):
+            raw_obj.setdefault("original_prompt", prompt)
+            raw_obj.setdefault("cohort_size", cohort_size)
+            raw_obj.setdefault("seed", seed)
+            if snapshot_id is not None and raw_obj.get("snapshot_id") is None:
+                raw_obj["snapshot_id"] = snapshot_id
+            if admission_year is not None and raw_obj.get("admission_year") is None:
+                raw_obj["admission_year"] = admission_year
+        parsed = UniversityQuerySpec.model_validate(raw_obj)
         # Ensure target IDs exist in catalog
         valid_uids = {p.university_id for p in catalog}
         if parsed.focus_university_id and parsed.focus_university_id not in valid_uids:
@@ -887,7 +905,7 @@ def compile_university_query_with_llm(
         return None
 
 
-def compile_university_query(
+def compile_university_query_with_source(
     prompt: str,
     *,
     catalog: list[ProgramOffering],
@@ -898,8 +916,9 @@ def compile_university_query(
     seed: int = 42,
     model: str | None = None,
     force_heuristic: bool = False,
-) -> UniversityQuerySpec:
-    """Compile a university prompt into UniversityQuerySpec (LLM if enabled, deterministic otherwise)."""
+    force_llm: bool = False,
+) -> tuple[UniversityQuerySpec, str]:
+    """Compile a university prompt and return (spec, 'llm' | 'heuristic')."""
     clean = (prompt or "").strip()
     if len(clean) < 3:
         raise ValueError("Prompt must be at least 3 characters long.")
@@ -913,15 +932,48 @@ def compile_university_query(
             cohort_size=cohort_size,
             seed=seed,
             model=model,
+            force_enable=force_llm,
         )
         if llm_spec is not None:
-            return llm_spec
-    return compile_university_query_heuristic(
-        clean,
+            return llm_spec, "llm"
+    return (
+        compile_university_query_heuristic(
+            clean,
+            catalog=catalog,
+            context_university_id=context_university_id,
+            snapshot_id=snapshot_id,
+            admission_year=admission_year,
+            cohort_size=cohort_size,
+            seed=seed,
+        ),
+        "heuristic",
+    )
+
+
+def compile_university_query(
+    prompt: str,
+    *,
+    catalog: list[ProgramOffering],
+    context_university_id: str | None = None,
+    snapshot_id: str | None = None,
+    admission_year: int | None = None,
+    cohort_size: int = 200,
+    seed: int = 42,
+    model: str | None = None,
+    force_heuristic: bool = False,
+    force_llm: bool = False,
+) -> UniversityQuerySpec:
+    """Compile a university prompt into UniversityQuerySpec (LLM if enabled, deterministic otherwise)."""
+    spec, _ = compile_university_query_with_source(
+        prompt,
         catalog=catalog,
         context_university_id=context_university_id,
         snapshot_id=snapshot_id,
         admission_year=admission_year,
         cohort_size=cohort_size,
         seed=seed,
+        model=model,
+        force_heuristic=force_heuristic,
+        force_llm=force_llm,
     )
+    return spec

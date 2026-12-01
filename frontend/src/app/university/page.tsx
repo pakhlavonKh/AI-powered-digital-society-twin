@@ -34,7 +34,7 @@ function fmtSigned(value: number | null | undefined, digits = 2, suffix = ""): s
 function formatErr(err: unknown): string {
   const apiErr = toApiError(err);
   const details = describeDetails(apiErr.details);
-  return `${apiErr.message}${details ? ` (${details})` : ""}`;
+  return `${apiErr.message}${details.length > 0 ? ` (${details.join("; ")})` : ""}`;
 }
 
 function NumField({

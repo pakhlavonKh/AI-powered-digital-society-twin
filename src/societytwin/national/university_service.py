@@ -7,7 +7,7 @@ hypothetical/uncalibrated disclosures (`osym_verified=False`, `coefficients_cali
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -41,7 +41,8 @@ from scenarios.university.experiments import (
 from scenarios.university.models import UniversityRuleset, UtilityWeights
 from scenarios.university.semester_engine import run_university_simulation
 from scenarios.university_analytics import compute_target_university_analytics
-from scenarios.compiler import compile_university_query
+from scenarios.university_compiler import compile_university_query_with_source
+from scenarios.university_llm import check_university_llm_availability, run_llm_applicant_panel
 from scenarios.university_query import (
     ElasticityPreset,
     PreferenceModelConfig,
@@ -49,7 +50,7 @@ from scenarios.university_query import (
     preset_preference_config,
 )
 from societytwin.common import canonical_hash, new_id, utc_now
-from societytwin.errors import conflict, invalid, not_found
+from societytwin.errors import conflict, invalid, not_found, unavailable
 from societytwin.national.rng import MAX_SEED
 from societytwin.university.service import (
     list_snapshot_universities,
@@ -117,6 +118,8 @@ class UniversityQueryPlanRequest(BaseModel):
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
+    execution_mode: Literal["crn", "llm"] = "crn"
+    llm_sample_size: int = Field(default=15, ge=5, le=50)
     model: str | None = Field(default=None, max_length=128)
 
 
@@ -133,6 +136,8 @@ class UniversityQueryRunRequest(BaseModel):
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
     preference_config: PreferenceModelConfig | None = None
+    execution_mode: Literal["crn", "llm"] = "crn"
+    llm_sample_size: int = Field(default=15, ge=5, le=50)
     model: str | None = Field(default=None, max_length=128)
 
 
@@ -164,7 +169,15 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
         snapshot_id=req.snapshot_id,
         admission_year=req.admission_year,
     )
-    query_spec = compile_university_query(
+    llm_ok, llm_reason = (
+        check_university_llm_availability(
+            live_execution_enabled=bool(service.settings.live_execution_enabled),
+            model=req.model,
+        )
+        if req.execution_mode == "llm"
+        else (False, None)
+    )
+    query_spec, compiler_source = compile_university_query_with_source(
         req.prompt,
         catalog=programs,
         context_university_id=req.context_university_id,
@@ -173,6 +186,8 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
         cohort_size=req.cohort_size,
         seed=req.seed,
         model=req.model,
+        force_heuristic=(req.execution_mode == "crn" or not llm_ok),
+        force_llm=(req.execution_mode == "llm" and llm_ok),
     )
     pref_cfg = preset_preference_config(req.elasticity_preset)
     ruleset = PlacementRuleset()
@@ -222,6 +237,18 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             "All targeted programs currently have 0 TL annual tuition (state or 100% scholarship); "
             "percentage tuition scaling leaves net tuition at 0 TL."
         )
+    if req.execution_mode == "llm" and not llm_ok:
+        blockers.append(
+            {
+                "code": "university_llm_unavailable",
+                "message": llm_reason or "Live LLM execution is unavailable in this environment.",
+            }
+        )
+    if req.execution_mode == "llm" and llm_ok:
+        warnings.append(
+            f"Live LLM mode ({req.model or 'openai/gpt-4o-mini'}): evaluates a stratified sample of {req.llm_sample_size} synthetic applicants "
+            "individually and synthesizes a number-grounded narrative over exact CRN placement statistics."
+        )
     if not ruleset.osym_verified:
         warnings.append(ruleset.disclosure_banner())
 
@@ -231,17 +258,25 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             for p in programs
         }
     )
+    eff_model = (req.model or "openai/gpt-4o-mini") if req.execution_mode == "llm" else None
     plan_payload = {
         "query_spec": query_spec.model_dump(mode="json"),
         "preference_config": pref_cfg.model_dump(mode="json"),
         "population_id": req.population_id,
         "catalog_meta": catalog_meta,
+        "execution_mode": req.execution_mode,
+        "model": eff_model,
+        "llm_sample_size": req.llm_sample_size,
     }
     return {
         "plan_hash": canonical_hash(plan_payload),
         "query_spec": query_spec.model_dump(mode="json"),
         "preference_config": pref_cfg.model_dump(mode="json"),
         "elasticity_presets": ["low", "medium", "high"],
+        "execution_mode": req.execution_mode,
+        "model": eff_model,
+        "llm_sample_size": req.llm_sample_size,
+        "compiler_source": compiler_source,
         "catalog": {
             **catalog_meta,
             "total_programs": len(programs),
@@ -352,6 +387,17 @@ def _scale_quotas_to_cohort(
 
 def execute_university_query_workbench(service: NationalService, req: UniversityQueryRunRequest) -> dict[str, Any]:
     """Execute a compiled/edited university query plan, compute question-aware stats & summary, and persist."""
+    if req.execution_mode == "llm":
+        llm_ok, llm_reason = check_university_llm_availability(
+            live_execution_enabled=bool(service.settings.live_execution_enabled),
+            model=req.model,
+        )
+        if not llm_ok:
+            raise unavailable(
+                "university_llm_unavailable",
+                llm_reason or "Live LLM execution is unavailable in this environment.",
+            )
+
     eff_snapshot = req.snapshot_id or (req.query_spec.snapshot_id if req.query_spec else None)
     eff_year = req.admission_year or (req.query_spec.admission_year if req.query_spec else None)
     raw_programs, catalog_meta = resolve_university_catalog(
@@ -362,8 +408,9 @@ def execute_university_query_workbench(service: NationalService, req: University
 
     if req.query_spec is not None:
         query_spec = _sync_edited_query_spec(req.query_spec, raw_programs, req)
+        compiler_source = "user_edited"
     else:
-        query_spec = compile_university_query(
+        query_spec, compiler_source = compile_university_query_with_source(
             req.prompt,
             catalog=raw_programs,
             context_university_id=req.context_university_id,
@@ -372,6 +419,8 @@ def execute_university_query_workbench(service: NationalService, req: University
             cohort_size=req.cohort_size,
             seed=req.seed,
             model=req.model,
+            force_heuristic=(req.execution_mode == "crn"),
+            force_llm=(req.execution_mode == "llm"),
         )
 
     if query_spec.unresolved_entities:
@@ -575,9 +624,11 @@ def execute_university_query_workbench(service: NationalService, req: University
 
     elasticity_range = None
     if not pref_cfg.coefficients_calibrated:
-        preset_cache_map: dict[ElasticityPreset, tuple[PlacementResult, PlacementResult]] | None = None
-        if not query_spec.comparison_variants and not (query_spec.sweep_tuition_pcts or query_spec.intent == "revenue_tradeoff"):
-            preset_cache_map = {pref_cfg.elasticity_preset: (baseline_result, policy_result)}
+        preset_cache_map: dict[ElasticityPreset, tuple[PlacementResult, PlacementResult]] | None = (
+            {pref_cfg.elasticity_preset: (baseline_result, policy_result)}
+            if req.preference_config is None
+            else None
+        )
         elasticity_range = compute_elasticity_sensitivity_range(
             candidates=cohort.candidates,
             programs=programs,
@@ -636,6 +687,26 @@ def execute_university_query_workbench(service: NationalService, req: University
             program_university_map=prog_uni_map,
         )
 
+    llm_panel: dict[str, Any] | None = None
+    if req.execution_mode == "llm":
+        llm_panel = run_llm_applicant_panel(
+            query_spec=query_spec,
+            candidates=cohort.candidates,
+            programs=programs,
+            target_program_ids=set(analytics["target_program_ids"]),
+            intervention=active_policy_int,
+            sample_size=req.llm_sample_size,
+            seed=query_spec.seed,
+            model=req.model,
+            max_agents_per_run=service.settings.max_agents_per_run,
+        )
+        if llm_panel.get("completed_agents", 0) == 0:
+            errors = [a.get("error") for a in (llm_panel.get("agents") or []) if a.get("error")]
+            raise unavailable(
+                "university_llm_failed",
+                errors[0] if errors else "Live LLM applicant panel failed to produce any valid responses.",
+            )
+
     summary = summarize_university_query(
         query_spec,
         analytics,
@@ -643,9 +714,12 @@ def execute_university_query_workbench(service: NationalService, req: University
         variant_summaries=variant_summaries,
         sweep_rows=sweep_rows,
         university_comparison=university_comparison,
-        allow_llm=bool(service.settings.live_execution_enabled),
+        llm_panel=llm_panel,
+        allow_llm=(req.execution_mode == "llm"),
+        model=req.model,
     )
 
+    eff_model = (req.model or "openai/gpt-4o-mini") if req.execution_mode == "llm" else None
     req_payload = req.model_dump(mode="json")
     result_payload = {
         "analytics": analytics,
@@ -654,6 +728,7 @@ def execute_university_query_workbench(service: NationalService, req: University
         "sweep_rows": sweep_rows,
         "comparison": comparison.model_dump(mode="json"),
         "university_comparison": university_comparison.model_dump(mode="json") if university_comparison is not None else None,
+        "llm_panel": llm_panel,
         "catalog_meta": catalog_meta,
     }
     result_sha256 = canonical_hash({
@@ -661,9 +736,14 @@ def execute_university_query_workbench(service: NationalService, req: University
         "policy_result_sha256": policy_result.manifest.result_sha256,
         "baseline_result_sha256": baseline_result.manifest.result_sha256,
         "analytics": analytics,
+        "llm_panel": llm_panel,
     })
     manifest = {
         "engine_version": policy_result.manifest.engine_version,
+        "execution_mode": req.execution_mode,
+        "model": eff_model,
+        "llm_sample_size": req.llm_sample_size if req.execution_mode == "llm" else None,
+        "compiler_source": compiler_source,
         "catalog_source": catalog_meta["catalog_source"],
         "snapshot_id": catalog_meta.get("snapshot_id"),
         "admission_year": catalog_meta.get("admission_year"),

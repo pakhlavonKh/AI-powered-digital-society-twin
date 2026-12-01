@@ -947,6 +947,8 @@ class NationalService:
                 "latest_run": latest[0] if latest else None}
 
     def capabilities(self) -> dict:
+        from scenarios.university_llm import check_university_llm_availability
+
         status = self.runtime.national_status()
         live_reasons = []
         if not self.settings.live_execution_enabled:
@@ -954,10 +956,15 @@ class NationalService:
         if not status["available"]:
             live_reasons.extend(status["reasons"])
         keys = {p: any(os.environ.get(n) for n in provider_env_names(f"{p}/x")) for p in ("anthropic", "openai", "gemini")}
+        uni_llm_ok, uni_llm_reason = check_university_llm_availability(
+            live_execution_enabled=self.settings.live_execution_enabled,
+            model="gemini/gemini-2.5-flash" if (keys.get("gemini") and not keys.get("openai")) else "openai/gpt-4o-mini",
+        )
         return {"backends": {"stub": {"available": True, "reasons": [], "note": STUB_NOTICE},
                              "matraix_fake": {"available": status["available"], "reasons": status["reasons"]},
                              "matraix_live": {"available": not live_reasons and any(keys.values()), "reasons": live_reasons
                                               + ([] if any(keys.values()) else ["No provider key in the server environment."])}},
+                "university_llm": {"available": uni_llm_ok, "reasons": [uni_llm_reason] if uni_llm_reason else []},
                 "provider_key_present": keys, "max_agents_per_run": self.settings.max_agents_per_run,
                 "price_table_configured": bool(load_prices(self.settings.model_price_table)),
                 "generator_version": GENERATOR_VERSION, "constraint_rules": [r.as_dict() for r in RULES],
