@@ -1,0 +1,16 @@
+{
+  "version": "economic-config-v1",
+  "reference_cycle": 2026,
+  "currency": "TRY",
+  "reference_period": "2026-2027",
+  "household_mode": "experimental",
+  "household_weights": {
+    "low": 0.3,
+    "middle": 0.5,
+    "high": 0.2
+  },
+  "budget_mode": "experimental_uniform",
+  "budget_min": 40000,
+  "budget_max": 300000,
+  "model_description": "Experimental categories and independent annual education budget; not observed income or applicant calibration"
+}

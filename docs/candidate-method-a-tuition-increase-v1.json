@@ -1,0 +1,5 @@
+{
+  "scenario_ref": "tuition-increase",
+  "tuition_change_pct": 20,
+  "tuition_target": "foundation"
+}

@@ -1,0 +1,5 @@
+{
+  "scenario_ref": "budget-cut-response",
+  "budget_change_pct": -30,
+  "response_mode": "behavioral_response"
+}
