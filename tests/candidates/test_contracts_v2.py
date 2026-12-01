@@ -124,6 +124,21 @@ def test_legacy_roundtrip_and_strict_projection():
     assert all(r.observed_national_rank is None for r in typed.candidate.academic.results)
 
 
+def test_legacy_roundtrip_handles_soz_and_dil_score_types():
+    from societytwin.candidates.compatibility_v2 import from_placement
+    from scenarios.placement.models import CandidateRecord
+    old = CandidateRecord(candidate_id='x-tr', age=19, province_code='06',
+        scores={'SÖZ': 380, 'DİL': 360}, raw_scores={'SÖZ': 340, 'DİL': 325},
+        ranks={'SÖZ': 10, 'DİL': 5}, preferences=['001'], diploma_eligible=True, need_aid_grant=0.0)
+    imported = from_placement(old, cohort_id='b', cycle=2026, snapshot_id='s', rank_semantics='cohort')
+    by_type = {r.score_type: r for r in imported.candidate.academic.results}
+    assert set(by_type) == {'SOZ', 'DIL'}
+    assert by_type['SOZ'].placement_score == 380 and by_type['SOZ'].exam_score == 340 and by_type['SOZ'].cohort_rank == 10
+    assert by_type['DIL'].placement_score == 360 and by_type['DIL'].exam_score == 325 and by_type['DIL'].cohort_rank == 5
+    out = to_placement(imported.candidate, imported.preferences, cycle=2026, strict=False)
+    assert out.record.scores == old.scores and out.record.raw_scores == old.raw_scores
+
+
 def test_artificial_offline_contract_smoke():
     from societytwin.candidates.contracts_v2 import (Academic, Behavior, Circumstances, Demographics, DecisionContext,
         ProgramFeature, CandidateV2, CohortManifest, CohortV2, EvidenceRef, ExamResult, Money, Priorities, PreferenceChoice, PreferenceList, validate_preference_list)

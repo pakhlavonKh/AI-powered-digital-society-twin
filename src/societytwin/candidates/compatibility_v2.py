@@ -104,7 +104,7 @@ def from_placement(record, *, cohort_id: str, cycle: int, snapshot_id: str,
     if rank_semantics not in ('unknown', 'cohort', 'observed_national', 'estimated_national'):
         raise ValueError('invalid rank semantics')
     keys = set(record.scores) | set(record.raw_scores) | set(record.ranks)
-    names = {'S?Z': 'SOZ', 'D?L': 'DIL'}
+    names = {'SÖZ': 'SOZ', 'DİL': 'DIL'}
     results = []
     for key in sorted(keys):
         rank = record.ranks.get(key)
