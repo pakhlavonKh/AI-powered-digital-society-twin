@@ -71,6 +71,13 @@ class PlacementRunRequest(BaseModel):
     compare_baseline: bool = True
     intervention: UniversityPolicyIntervention | None = None
     ruleset: PlacementRuleset | None = None
+    # Optional registry catalogue (additive): without snapshot_id the built-in demo catalogue is used as before.
+    snapshot_id: str | None = Field(default=None, max_length=128)
+    admission_year: int | None = Field(default=None, ge=1990, le=2100)
+    university_keys: list[str] | None = Field(default=None, max_length=500)
+    scale_quotas_to_cohort: bool = False
+    label: str | None = Field(default=None, max_length=120)
+    preset: str | None = Field(default=None, pattern=r"^[a-z][a-z_]{1,39}$")
 
 
 class PlacementCompareRequest(BaseModel):
@@ -876,10 +883,75 @@ def _resolve_candidate_cohort(
     )
 
 
+def _placement_catalog(service: NationalService, req: PlacementRunRequest) -> tuple[list[ProgramOffering], dict[str, Any]]:
+    """Programs for a placement run: a registry snapshot (optionally limited to some universities) or the demo catalogue."""
+    if not req.snapshot_id:
+        if req.university_keys is not None or req.admission_year is not None:
+            raise invalid("snapshot_required", "admission_year and university_keys need a registry snapshot_id.")
+        programs = build_standalone_demo_programs()
+        return programs, {"catalog_source": "standalone_demo_catalog", "snapshot_id": None, "programs_loaded": len(programs)}
+    programs, meta = resolve_university_catalog(service, req.snapshot_id, req.admission_year)
+    meta = {k: v for k, v in meta.items() if k != "programs"}
+    if req.university_keys is not None:
+        wanted = set(req.university_keys)
+        known = {p.university_id for p in programs}
+        unknown = sorted(wanted - known)
+        if unknown:
+            raise invalid("unknown_university", f"University keys not in snapshot '{req.snapshot_id}': {unknown[:5]}")
+        programs = [p for p in programs if p.university_id in wanted]
+        meta["university_keys"] = sorted(wanted)
+        meta["programs_after_university_filter"] = len(programs)
+    if not any(p.status == "open" and p.capacity > 0 for p in programs):
+        raise invalid("no_open_programs", "No selected program has a reported quota for this admission year.")
+    meta["quota_scale_factor"] = 1.0
+    if req.scale_quotas_to_cohort:
+        overrides = (req.intervention.program_capacity_overrides if req.intervention else None) or None
+        programs, factor = _scale_quotas_to_cohort(programs, req.cohort_size, overrides)
+        meta["quota_scale_factor"] = factor
+    return programs, meta
+
+
+def _cohort_payload(cohort) -> dict[str, Any]:
+    """The synthetic applicants a run used, so explorers can show profiles and preferences next to outcomes."""
+    from societytwin.national.geography import UnknownProvince, province
+
+    def _province_name(code: str | None) -> str | None:
+        if not code:
+            return None
+        try:
+            return province(code).name
+        except UnknownProvince:
+            return None
+
+    return {
+        "cohort_id": cohort.cohort_id,
+        "demographic_source": cohort.demographic_source,
+        "source_population_id": cohort.source_population_id,
+        "seed": cohort.seed,
+        "field_provenance": cohort.field_provenance,
+        "data_kind": "synthetic",
+        "candidates": [
+            {
+                "candidate_id": c.candidate_id,
+                "age": c.age,
+                "sex": c.sex,
+                "province_code": c.province_code,
+                "province_name": _province_name(c.province_code),
+                "scores": c.scores,
+                "obp_contribution": c.obp_contribution,
+                "income_band": c.income_band,
+                "max_affordable_tuition": c.max_affordable_tuition,
+                "preferences": list(c.preferences),
+            }
+            for c in cohort.candidates
+        ],
+    }
+
+
 def run_placement_workbench(service: NationalService, req: PlacementRunRequest) -> dict[str, Any]:
     """Execute Milestone 1 central placement (with optional baseline comparison) and persist it."""
     scenario, intervention = _resolve_scenario_and_intervention(req.scenario_id, req.intervention)
-    programs = build_standalone_demo_programs()
+    programs, catalog_meta = _placement_catalog(service, req)
     ruleset = req.ruleset or PlacementRuleset()
     cohort = _resolve_candidate_cohort(service, req.population_id, programs, req.cohort_size, req.seed)
 
@@ -915,6 +987,8 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         "handoff": handoff,
         "demographic_source": cohort.demographic_source,
         "admitted_count": handoff["student_count"],
+        "catalog": catalog_meta,
+        "cohort": _cohort_payload(cohort),
     }
 
     req_payload = req.model_dump(mode="json")

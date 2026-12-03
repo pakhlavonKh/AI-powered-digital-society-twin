@@ -5360,6 +5360,47 @@
         }
       }
     },
+    "/api/v2/university-registry/snapshots/{snapshot_id}/catalogue": {
+      "get": {
+        "tags": [
+          "university-registry"
+        ],
+        "summary": "University Registry Catalogue",
+        "description": "Every registry table (universities, programs, admissions, tuition, issues) of one snapshot.",
+        "operationId": "university_registry_catalogue_api_v2_university_registry_snapshots__snapshot_id__catalogue_get",
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Snapshot Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/university-registry/snapshots/{snapshot_id}/programs/{program_code}": {
       "get": {
         "tags": [
@@ -10264,6 +10305,75 @@
                 "type": "null"
               }
             ]
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "admission_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1990.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admission Year"
+          },
+          "university_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "University Keys"
+          },
+          "scale_quotas_to_cohort": {
+            "type": "boolean",
+            "title": "Scale Quotas To Cohort",
+            "default": false
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z_]{1,39}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           }
         },
         "additionalProperties": false,

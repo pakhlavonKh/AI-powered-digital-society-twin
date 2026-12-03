@@ -1,7 +1,8 @@
 "use client";
 
+import { universityName } from "@/lib/university/labels";
 import { useEffect, useRef } from "react";
-import { OUTCOME_LABELS, preferenceViews, type PreferenceView } from "@/lib/university/candidates";
+import { ENGINE_REASON_LABELS, OUTCOME_LABELS, preferenceViews, type PreferenceView } from "@/lib/university/candidates";
 import { useUniversitySource } from "@/lib/university/context";
 import type { Assignment, CandidateDetail, CohortManifest, RegistryCatalogue } from "@/lib/university/types";
 import { fmtInt } from "@/lib/format";
@@ -48,7 +49,8 @@ export function CandidatePreferenceList({ views, runSelected }: { views: Prefere
                     : <Badge tone="neutral" glyph="≠" title="Program score type differs from the candidate's. Eligibility itself is decided by the simulation.">Score type differs</Badge>}
                 </td>
                 <td>
-                  {outcome ? <Badge tone={outcome.tone}>{outcome.label}</Badge>
+                  {outcome ? <Badge tone={outcome.tone} title={v.outcome_reason ?? undefined}>
+                    {outcome.label}{v.outcome === "ineligible_other" && v.outcome_reason ? `: ${ENGINE_REASON_LABELS[v.outcome_reason] ?? v.outcome_reason}` : ""}</Badge>
                     : <span className="missing small">{runSelected ? "No outcome supplied by the run" : "Select a run for outcomes"}</span>}
                 </td>
               </tr>
@@ -106,7 +108,7 @@ function PlacementOutcome({ a, catalogue, runSelected }: { a: Assignment | null;
   return (
     <KeyValues items={[
       ["Placement status", <PlacementBadge key="s" status={a.status} />],
-      ["Assigned university", a.status === "placed" ? (u ? u.name_original : <Missing key="u" reason="not_available" />) : <Missing key="u" reason="not_applicable" />],
+      ["Assigned university", a.status === "placed" ? (u ? universityName(u) : <Missing key="u" reason="not_available" />) : <Missing key="u" reason="not_applicable" />],
       ["Assigned program", a.status === "placed"
         ? (p ? <span key="p">{p.name_original} · <SourceTerm value={p.scholarship_original} /> <span className="muted small">(<code>{p.program_code}</code>)</span></span> : <code key="p">{a.program_code}</code>)
         : <Missing key="p" reason="not_applicable" />],
@@ -121,6 +123,7 @@ function Body({ d, catalogue, runSelected }: { d: CandidateDetail; catalogue: Re
   const c = d.row.candidate;
   const a = d.row.assignment;
   const views = preferenceViews(d, catalogue, a);
+  const scoreLabel = d.manifest.score_label ?? "Achievement proxy";
   return (
     <>
       <div className="row small"><DataKindBadge kind="synthetic" />{runSelected ? <DataKindBadge kind="simulation" /> : null}<span>ID <CopyId value={c.candidate_id} label="candidate ID" /></span></div>
@@ -140,9 +143,9 @@ function Body({ d, catalogue, runSelected }: { d: CandidateDetail; catalogue: Re
           <h3 id="cand-performance-h">Admission performance</h3>
           <KeyValues items={[
             ["Score type", <ScoreChip key="s" value={c.score_type} />],
-            ["Achievement proxy", c.achievement ? <span key="a">{fmtInt(c.achievement.value)} <span className="muted small">({c.achievement.scale})</span></span> : <Missing key="a" reason="missing_from_source" />],
-            ["Cohort rank (derived)", d.row.cohort_rank === null ? <Missing key="r" reason="not_calculated" /> : <span key="r">{fmtInt(d.row.cohort_rank)} of {fmtInt(d.manifest.configuration.size)} <span className="muted small">by achievement proxy; not a YKS rank</span></span>],
-            ["YKS score / official rank", <Missing key="y" reason="not_in_schema" />],
+            [scoreLabel, c.achievement ? <span key="a">{fmtInt(c.achievement.value)} <span className="muted small">({c.achievement.scale})</span></span> : <Missing key="a" reason="missing_from_source" />],
+            ["Cohort rank (derived)", d.row.cohort_rank === null ? <Missing key="r" reason="not_calculated" /> : <span key="r">{fmtInt(d.row.cohort_rank)} of {fmtInt(d.manifest.configuration.size)} <span className="muted small">by {scoreLabel.toLowerCase()}; not a YKS rank</span></span>],
+            ["Official YKS score / rank", <span key="y" className="missing small">None: synthetic applicant with no official YKS record</span>],
           ]} />
         </section>
         <section className="detail-section" aria-labelledby="cand-placement-h">

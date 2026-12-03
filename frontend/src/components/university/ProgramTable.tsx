@@ -1,7 +1,7 @@
 "use client";
 
 import { fmtInt } from "@/lib/format";
-import { englishLabelOrNull } from "@/lib/university/labels";
+import { englishLabelOrNull, universityName } from "@/lib/university/labels";
 import { missingFields } from "@/lib/university/quality";
 import type { ProgramSortKey, ProgramYearRow, SortDirection } from "@/lib/university/types";
 import { Icon } from "../Icon";
@@ -37,7 +37,7 @@ export function ProgramTable({ rows, sort, direction, onSort, onSelect, selected
             const isSelected = selected === r.program.program_code;
             return (
               <tr key={r.key} className={isSelected ? "is-selected" : undefined}>
-                <td className="cell-name"><span className="uni-cell"><UniversityLogo code={r.university.official_university_code} name={r.university.name_original} /><span>{r.university.name_original}</span></span></td>
+                <td className="cell-name"><span className="uni-cell"><UniversityLogo code={r.university.official_university_code} name={universityName(r.university)} /><span title={r.university.name_original}>{universityName(r.university)}</span></span></td>
                 <th scope="row" className="cell-name">
                   <span className="cell-primary" title={r.program.faculty ?? undefined}>{r.program.name_original}</span>
                   <span className="cell-secondary"><code>{r.program.program_code}</code>

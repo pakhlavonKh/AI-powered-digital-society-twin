@@ -68,12 +68,18 @@ def _snapshot_rows(conn: sqlite3.Connection) -> list[dict]:
                 (sid,),
             ).fetchall()
         ]
+        adm_count = conn.execute("SELECT COUNT(*) FROM annual_admissions WHERE snapshot_id=?", (sid,)).fetchone()[0]
+        tuit_count = conn.execute("SELECT COUNT(*) FROM annual_tuition WHERE snapshot_id=?", (sid,)).fetchone()[0]
+        all_issue_count = conn.execute("SELECT COUNT(*) FROM data_quality_issues WHERE snapshot_id=?", (sid,)).fetchone()[0]
         out.append({
             **dict(row),
             "counts": {
                 "universities": uni_count,
                 "programs": prog_count,
                 "open_quality_issues": issue_count,
+                "annual_admissions": adm_count,
+                "annual_tuition": tuit_count,
+                "data_quality_issues": all_issue_count,
             },
             "admission_years": years,
         })
@@ -202,6 +208,45 @@ def query_university_programs(
                 "latest_tuition": dict(latest_tuit) if latest_tuit else None,
             })
     return {"snapshot_id": snapshot_id, "total": total, "offset": offset, "limit": limit, "items": items}
+
+
+def get_university_catalogue(db_path: Path, snapshot_id: str) -> dict:
+    """Every registry table of one snapshot, for explorers that filter, facet and configure scenarios client-side.
+
+    Rows omit their (constant) snapshot_id to keep the payload small; the snapshot is returned once.
+    """
+    with _open_existing(db_path) as conn:
+        _require_snapshot(conn, snapshot_id)
+        snapshot = next(s for s in _snapshot_rows(conn) if s["snapshot_id"] == snapshot_id)
+
+        def rows(sql: str) -> list[dict]:
+            return [dict(r) for r in conn.execute(sql, (snapshot_id,)).fetchall()]
+
+        return {
+            "snapshot": snapshot,
+            "universities": rows(
+                "SELECT university_id, university_key, name_original, name_normalized, official_university_code, "
+                "university_type, city FROM universities WHERE snapshot_id=? ORDER BY university_id"
+            ),
+            "programs": rows(
+                "SELECT program_id, university_id, program_code, name_original, faculty, degree_level, score_type, "
+                "scholarship_original, teaching_language, source_sheet, source_row FROM programs WHERE snapshot_id=? "
+                "ORDER BY program_id"
+            ),
+            "admissions": rows(
+                "SELECT admission_id, program_id, admission_year, quota, placed_students, success_rank, source_sheet, "
+                "source_row FROM annual_admissions WHERE snapshot_id=? ORDER BY admission_id"
+            ),
+            "tuition": rows(
+                "SELECT tuition_id, program_id, academic_year_start, full_amount_minor, net_amount_minor, currency, "
+                "fee_basis, source_sheet, source_row FROM annual_tuition WHERE snapshot_id=? ORDER BY tuition_id"
+            ),
+            "issues": rows(
+                "SELECT issue_id, issue_key, severity, issue_code, message, source_sheet, source_row, source_column, "
+                "raw_value, program_id, related_year, review_status, resolution FROM data_quality_issues "
+                "WHERE snapshot_id=? ORDER BY issue_id"
+            ),
+        }
 
 
 def get_university_program(db_path: Path, snapshot_id: str, program_code: str) -> dict:

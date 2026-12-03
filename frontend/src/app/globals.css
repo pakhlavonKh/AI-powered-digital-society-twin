@@ -584,7 +584,9 @@ tbody tr.is-selected { background:#1d3a5a66; box-shadow:inset 3px 0 0 var(--acce
 .preset-card span.small { color:var(--text-secondary); }
 .field-error { color:var(--crit-ink); font-size:11px; }
 input[aria-invalid="true"], select[aria-invalid="true"] { border-color:var(--crit-ink); }
-.institution-checks { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:2px 12px; }
+.institution-checks { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:2px 12px; max-height:320px; overflow-y:auto; padding-right:4px; }
+.institution-tools { flex-wrap:wrap; gap:8px; margin-bottom:8px; }
+.institution-tools input[type="search"] { flex:1 1 220px; min-width:0; }
 .override-row { display:grid; grid-template-columns:minmax(0,1fr) 110px auto; gap:8px; align-items:center; }
 .run-status { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; }
 .pref-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; counter-reset:none; }

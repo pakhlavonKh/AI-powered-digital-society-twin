@@ -1,5 +1,6 @@
 "use client";
 
+import { universityName } from "@/lib/university/labels";
 import { useEffect, useRef } from "react";
 import { fmtInt, fmtPct } from "@/lib/format";
 import { useUniversitySource } from "@/lib/university/context";
@@ -60,7 +61,7 @@ export function ProgramDetails({ snapshotId, programCode, catalogue, onClose }: 
     <section className="card stack program-detail detail-panel" aria-labelledby="program-detail-h">
       <div className="card-head">
         <div className="detail-title">
-          {d ? <UniversityLogo code={d.university.official_university_code} name={d.university.name_original} size={40} /> : null}
+          {d ? <UniversityLogo code={d.university.official_university_code} name={universityName(d.university)} size={40} /> : null}
           <h2 id="program-detail-h" tabIndex={-1} ref={heading}>{d ? `${d.program.name_original} · ${d.university.name_original}` : `Program ${programCode}`}</h2>
         </div>
         <button type="button" className="button small" onClick={onClose}>Close details</button>
@@ -88,7 +89,8 @@ function DetailBody({ d, catalogue }: { d: ProgramDetail; catalogue: RegistryCat
         <div className="stack">
           <h3>Program identity</h3>
           <KeyValues items={[
-            ["University", d.university.name_original],
+            ["University", universityName(d.university)],
+            ["Official institution name", d.university.name_original],
             ["Institution type", <SourceTerm key="t" value={d.university.university_type} showSource />],
             ["Faculty", <Value key="f" value={d.program.faculty} />],
             ["Degree level", <Value key="dl" value={d.program.degree_level} />],

@@ -1072,6 +1072,11 @@ class NationalService:
             self.settings.university_db_path, snapshot_id, university_key, score_type, degree_level, q, offset, limit
         )
 
+    def get_university_registry_catalogue(self, snapshot_id: str) -> dict:
+        from societytwin.university.service import get_university_catalogue
+
+        return get_university_catalogue(self.settings.university_db_path, snapshot_id)
+
     def get_university_registry_program(self, snapshot_id: str, program_code: str) -> dict:
         from societytwin.university.service import get_university_program
 

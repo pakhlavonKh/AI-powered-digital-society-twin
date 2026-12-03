@@ -142,7 +142,7 @@ Current limitations of this experiment:
 
 ## Research Workbench
 
-The local web UI and API. The main pages (Dashboard, Population, Cohorts, Personas, New Experiment, University Sim, Experiments, Results, Validation, Data Sources, Settings) serve the national pipeline and placement simulator through `/api/v2`, while the **University Simulation** explorer subpages (`/university/programs`, `/candidates`, `/scenarios`, `/results`, `/compare`) run on browser fixtures alongside read-only SQLite registry APIs (`/api/v2/university-registry/*`); the Dashboard is the Türkiye-wide overview (summary, province coverage map, population snapshot, university track card, pipeline status). The original Ankara workbench (fixture builds, two fixture personas, recorded MatrAIx runs including run3) is kept under **Historical Run3** through `/api/v1`, as an experiment detail and reproducibility page. Everything works offline; MatrAIx-backed runs need an external runtime; live provider runs require a configured key (and `SOCIETYTWIN_ENABLE_LIVE_EXECUTION` unset or `1`).
+The local web UI and API. The main pages (Dashboard, Population, Cohorts, Personas, New Experiment, University Sim, Experiments, Results, Validation, Data Sources, Settings) serve the national pipeline and placement simulator through `/api/v2`, while the **University Simulation** explorer subpages (`/university/programs`, `/candidates`, `/scenarios`, `/results`, `/compare`) run on the SQLite registry API (`/api/v2/university-registry/*`) and registry-backed placement runs, with the browser fixture kept as a labelled demo (`?source=fixture`); the Dashboard is the Türkiye-wide overview (summary, province coverage map, population snapshot, university track card, pipeline status). The original Ankara workbench (fixture builds, two fixture personas, recorded MatrAIx runs including run3) is kept under **Historical Run3** through `/api/v1`, as an experiment detail and reproducibility page. Everything works offline; MatrAIx-backed runs need an external runtime; live provider runs require a configured key (and `SOCIETYTWIN_ENABLE_LIVE_EXECUTION` unset or `1`).
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements-api.lock && .venv/bin/pip install -e . --no-deps
@@ -180,7 +180,8 @@ Details and justifications: [docs/architecture.md](docs/architecture.md).
 | [Data handling](data/README.md) | Rules for the data folder |
 | [National pipeline](docs/national-pipeline.md) | Türkiye-wide generator, data workflow, validation, cohorts, personas, experiments, API, limitations |
 | [Research workbench](docs/research-workbench.md) | Local UI and API setup, configuration, the historical Ankara workbench, gated execution |
-| [University simulation UI](docs/university-simulation-ui.md) | University program, candidate, scenario, results and comparison dashboard (UI fixtures alongside `/university` Placement Studio and read-only `/api/v2/university-registry/*`) |
+| [University simulation UI](docs/university-simulation-ui.md) | University program, candidate, scenario, results and comparison dashboard on the registry and placement APIs (fixture demo optional) |
+| [Nationwide ÖSYM 2025 registry](docs/university-national-dataset.md) | Local-only national import, startup, simulation workflow, data-quality analysis, licensing limits |
 | [MatrAIx simulation experiment](experiments/matraix_simulation/README.md) | Setup and running of the Ankara proof-of-concept experiment |
 | [Experiment results](experiments/matraix_simulation/EXPERIMENT_RESULTS.md) | Results of the two-persona A/B run (gpt-4o) |
 

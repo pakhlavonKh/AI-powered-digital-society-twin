@@ -7,6 +7,12 @@ The complete executable DDL is in `src/societytwin/university/db.py` (`SCHEMA`).
 See [Milestone 1 validation and research limitations](university-validation.md)
 for the shareable audit summary and readiness assessment.
 
+> **Nationwide ÖSYM 2025 data** is imported into a separate, git-ignored local database by
+> `python -m societytwin.university.national_importer` (reuse permission pending); see
+> [university-national-dataset.md](university-national-dataset.md). A backward-compatible schema extension for admission
+> scores and special quota tracks is proposed, not implemented, in
+> [university-registry-schema-v2-proposal.md](university-registry-schema-v2-proposal.md).
+
 ## Tables and relationships
 
 | Table | Primary key | Contents and identity constraints |

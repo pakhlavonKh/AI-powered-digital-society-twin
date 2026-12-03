@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { defaultCandidateState, type CandidateUrlState } from "@/lib/university/candidates";
 import { useCatalogue, useRun, useUniversitySource } from "@/lib/university/context";
-import { scoreTypeDisplay } from "@/lib/university/labels";
+import { scoreTypeDisplay, universityName } from "@/lib/university/labels";
 import { PAGE_SIZES } from "@/lib/university/programs";
 import { preferenceChecks } from "@/lib/university/quality";
 import type { CandidateEligibilityFilter, CandidateSortKey, CandidateStatusFilter, CohortManifest, Finding, RegistrySnapshot, RunListItem } from "@/lib/university/types";
@@ -57,8 +57,12 @@ export function CandidateExplorer({ snapshot, cohorts, runs, cohortId, runId, on
   const run = runs.find((r) => r.run_id === runId) ?? null;
   const cat = catalogue.data;
   const programNames = new Map((cat?.programs ?? []).map((x) => [x.program_code, x]));
-  const uniNames = new Map((cat?.universities ?? []).map((u) => [u.university_id, u.name_original]));
+  const uniNames = new Map((cat?.universities ?? []).map((u) => [u.university_id, universityName(u)]));
   const showProvince = (p?.provinces.length ?? 0) > 0;
+  // The fixture cohort carries an achievement proxy (0–10,000); placement-run cohorts carry a synthetic placement score.
+  const scoreLabel = manifest?.score_label ?? "Achievement proxy";
+  const scoreScale = manifest?.score_scale ?? "synthetic 0–10,000, higher is better";
+  const scoreMax = manifest?.score_label ? "" : "10,000";
 
   // Summary over the whole cohort and the selected run (not just the filtered page). Without a run, placement figures are unavailable, never zero.
   const total = manifest?.configuration.size ?? cohort.data?.candidates.length ?? null;
@@ -87,7 +91,7 @@ export function CandidateExplorer({ snapshot, cohorts, runs, cohortId, runId, on
   const chips: { key: string; label: string; onRemove: () => void }[] = [];
   if (state.search) chips.push({ key: "q", label: `ID: “${state.search}”`, onRemove: () => { setText(""); set({ search: "" }); } });
   for (const s of state.score_types) chips.push({ key: `s:${s}`, label: `Score type: ${scoreTypeDisplay(s)}`, onRemove: () => set({ score_types: state.score_types.filter((x) => x !== s) }) });
-  if (state.proxy_min !== null || state.proxy_max !== null) chips.push({ key: "proxy", label: `Achievement proxy: ${state.proxy_min ?? 0}–${state.proxy_max ?? "10,000"}`, onRemove: () => { setResetNonce((n) => n + 1); set({ proxy_min: null, proxy_max: null }); } });
+  if (state.proxy_min !== null || state.proxy_max !== null) chips.push({ key: "proxy", label: `${scoreLabel}: ${state.proxy_min ?? "any"}–${state.proxy_max ?? (scoreMax || "any")}`, onRemove: () => { setResetNonce((n) => n + 1); set({ proxy_min: null, proxy_max: null }); } });
   if (runId && state.eligibility) chips.push({ key: "elig", label: `Eligibility: ${state.eligibility === "eligible" ? "Eligible" : "Ineligible"}`, onRemove: () => set({ eligibility: null }) });
   if (runId && state.status) chips.push({ key: "status", label: `Placement: ${state.status === "placed" ? "Placed" : state.status === "unplaced" ? "Not placed" : "Ineligible"}`, onRemove: () => set({ status: null }) });
   for (const pr of state.provinces) chips.push({ key: `p:${pr}`, label: `Province: ${pr}`, onRemove: () => set({ provinces: state.provinces.filter((x) => x !== pr) }) });
@@ -100,7 +104,7 @@ export function CandidateExplorer({ snapshot, cohorts, runs, cohortId, runId, on
             <label className="toolbar-label" htmlFor="candidate-search">Search candidate ID</label>
             <div className="search-input">
               <Icon name="search" size={14} />
-              <input id="candidate-search" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. candidate-00000042, press Enter" />
+              <input id="candidate-search" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Candidate ID, then press Enter" />
             </div>
           </form>
           <div className="field toolbar-field toolbar-wide">
@@ -119,13 +123,13 @@ export function CandidateExplorer({ snapshot, cohorts, runs, cohortId, runId, on
           </div>
           <FilterMenu id="cand-score" label="Score type" options={p?.score_types ?? []} selected={state.score_types} display={scoreTypeDisplay}
             onToggle={(v) => set({ score_types: state.score_types.includes(v) ? state.score_types.filter((x) => x !== v) : [...state.score_types, v] })}
-            onClear={() => set({ score_types: [] })} hint="Shown with official ÖSYM spelling; the cohort writes SOZ and DIL." />
+            onClear={() => set({ score_types: [] })} hint="Shown with official ÖSYM spelling (SÖZ, DİL), whatever spelling the cohort uses." />
           <div className="field toolbar-field toolbar-wide">
-            <span className="toolbar-label" id="proxy-label">Achievement proxy range</span>
+            <span className="toolbar-label" id="proxy-label">{scoreLabel} range</span>
             <div className="range-row" role="group" aria-labelledby="proxy-label">
-              <NumberInput id="proxy-min" label="Proxy from" placeholder="From 0" value={state.proxy_min} resetKey={resetNonce} onCommit={(v) => set({ proxy_min: v })} />
+              <NumberInput id="proxy-min" label="Proxy from" placeholder={scoreMax ? "From 0" : "From"} value={state.proxy_min} resetKey={resetNonce} onCommit={(v) => set({ proxy_min: v })} />
               <span className="muted" aria-hidden="true">–</span>
-              <NumberInput id="proxy-max" label="Proxy to" placeholder="To 10,000" value={state.proxy_max} resetKey={resetNonce} onCommit={(v) => set({ proxy_max: v })} />
+              <NumberInput id="proxy-max" label="Proxy to" placeholder={scoreMax ? `To ${scoreMax}` : "To"} value={state.proxy_max} resetKey={resetNonce} onCommit={(v) => set({ proxy_max: v })} />
             </div>
           </div>
           <div className="field toolbar-field">
@@ -175,17 +179,17 @@ export function CandidateExplorer({ snapshot, cohorts, runs, cohortId, runId, on
             <h2 id="cand-h">Candidates <span className="count-pill">{fmtInt(p.total_matching)}</span></h2>
             <span className="row small"><DataKindBadge kind="synthetic" />{run ? <DataKindBadge kind="simulation" /> : null}<span className="muted">{run ? `Outcomes from ${run.name}` : "No run selected: outcomes pending"}</span></span>
           </div>
-          {p.total_matching === 0 ? <EmptyState title="No candidates match these filters.">Reset the filters or widen the achievement proxy range.</EmptyState> : (
+          {p.total_matching === 0 ? <EmptyState title="No candidates match these filters.">Reset the filters or widen the {scoreLabel.toLowerCase()} range.</EmptyState> : (
             <>
               <div className="table-wrap">
                 <table className="candidate-table data-table explorer-table">
-                  <caption>{fmtInt(p.total_matching)} matching synthetic candidates; cohort rank is derived from the achievement proxy (ties share a rank)</caption>
+                  <caption>{fmtInt(p.total_matching)} matching synthetic candidates; cohort rank is derived from the {scoreLabel.toLowerCase()} (ties share a rank)</caption>
                   <thead>
                     <tr>
                       <SortHeader label="Candidate ID" sortKey="id" current={state.sort} direction={state.direction} onSort={onSort} className="col-id" />
                       {showProvince ? <th scope="col">Province</th> : null}
                       <th scope="col">Score type</th>
-                      <SortHeader label="Achievement proxy" sortKey="proxy" current={state.sort} direction={state.direction} onSort={onSort} numeric />
+                      <SortHeader label={scoreLabel} sortKey="proxy" current={state.sort} direction={state.direction} onSort={onSort} numeric />
                       <SortHeader label="Cohort rank" sortKey="rank" current={state.sort} direction={state.direction} onSort={onSort} numeric />
                       <SortHeader label="Preferences" sortKey="preferences" current={state.sort} direction={state.direction} onSort={onSort} numeric />
                       <th scope="col">Placement</th><th scope="col" className="col-assigned">Assigned program</th>
@@ -233,7 +237,7 @@ export function CandidateExplorer({ snapshot, cohorts, runs, cohortId, runId, on
           <ProvenancePanel title="Data information" origin={manifest.origin} items={[
             ...cohortProvenance(manifest),
             { label: "Simulation run", value: run ? `${runLabel(run)} (${run.run_id})` : null, missing: "not_calculated" as const },
-            { label: "Scores and ranks", value: "Achievement proxy: synthetic 0–10,000, higher is better. Cohort rank is derived from it. Neither is a YKS score or rank." },
+            { label: "Scores and ranks", value: `${scoreLabel}: ${scoreScale}. Cohort rank is derived from it. Neither is an official YKS score or rank.` },
             { label: "Not in this cohort", value: showProvince ? "YKS scores and official ranks" : "Province (home location), YKS scores and official ranks: the cohort handoff records none, so no province column or filter is shown." },
           ]} />
         ) : null}

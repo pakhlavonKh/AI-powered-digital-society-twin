@@ -438,6 +438,11 @@ def build_router() -> APIRouter:
     ):
         return s.query_university_registry_programs(snapshot_id, university_key, score_type, degree_level, q, offset, limit)
 
+    @r.get("/university-registry/snapshots/{snapshot_id}/catalogue", tags=["university-registry"],
+           description="Every registry table (universities, programs, admissions, tuition, issues) of one snapshot.")
+    def university_registry_catalogue(snapshot_id: str, s: S):
+        return s.get_university_registry_catalogue(snapshot_id)
+
     @r.get("/university-registry/snapshots/{snapshot_id}/programs/{program_code}", tags=["university-registry"],
            description="Retrieve full multi-year admissions, tuition, and quality issues for one registry program.")
     def university_registry_program_detail(snapshot_id: str, program_code: str, s: S):

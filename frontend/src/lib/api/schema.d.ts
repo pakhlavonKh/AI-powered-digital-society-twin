@@ -1407,6 +1407,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/university-registry/snapshots/{snapshot_id}/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * University Registry Catalogue
+         * @description Every registry table (universities, programs, admissions, tuition, issues) of one snapshot.
+         */
+        get: operations["university_registry_catalogue_api_v2_university_registry_snapshots__snapshot_id__catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/university-registry/snapshots/{snapshot_id}/programs/{program_code}": {
         parameters: {
             query?: never;
@@ -3065,6 +3085,21 @@ export interface components {
             compare_baseline: boolean;
             intervention?: components["schemas"]["UniversityPolicyIntervention"] | null;
             ruleset?: components["schemas"]["PlacementRuleset"] | null;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Admission Year */
+            admission_year?: number | null;
+            /** University Keys */
+            university_keys?: string[] | null;
+            /**
+             * Scale Quotas To Cohort
+             * @default false
+             */
+            scale_quotas_to_cohort: boolean;
+            /** Label */
+            label?: string | null;
+            /** Preset */
+            preset?: string | null;
         };
         /**
          * PolicyConfig
@@ -8265,6 +8300,37 @@ export interface operations {
                 offset?: number;
                 limit?: number;
             };
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_registry_catalogue_api_v2_university_registry_snapshots__snapshot_id__catalogue_get: {
+        parameters: {
+            query?: never;
             header?: never;
             path: {
                 snapshot_id: string;
