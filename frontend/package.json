@@ -4,9 +4,9 @@
   "private": true,
   "description": "SocietyTwin research workbench UI (local development).",
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "dev": "node scripts/next-launch.mjs dev",
     "build": "next build",
-    "start": "next start --hostname 127.0.0.1 --port 3000",
+    "start": "node scripts/next-launch.mjs start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "e2e": "playwright test",

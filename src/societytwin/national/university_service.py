@@ -7,6 +7,7 @@ hypothetical/uncalibrated disclosures (`osym_verified=False`, `coefficients_cali
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +52,7 @@ from scenarios.university_query import (
 )
 from societytwin.common import canonical_hash, new_id, utc_now
 from societytwin.errors import conflict, invalid, not_found, unavailable
+from societytwin.national.fitting import largest_remainder
 from societytwin.national.rng import MAX_SEED
 from societytwin.university.service import (
     list_snapshot_universities,
@@ -65,6 +67,11 @@ class PlacementRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scenario_id: str | None = Field(default=None, max_length=128)
+    snapshot_id: str | None = Field(default=None, max_length=128)
+    admission_year: int | None = Field(default=None, ge=1990, le=2100)
+    as_of_year: int | None = Field(default=None, ge=1990, le=2100)
+    strict_temporal: bool = False
+    use_ankara_od_flows: bool = False
     population_id: str | None = Field(default=None, max_length=160)
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
@@ -107,6 +114,133 @@ class UniversitySweepRequest(BaseModel):
     aid_budget_pct: float | None = Field(default=None, ge=-100.0, le=500.0)
 
 
+class UniversityCalibrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1, max_length=128)
+    train_years: list[int] = Field(default_factory=lambda: [2019, 2020, 2022, 2023], min_length=1, max_length=15)
+    cohort_size: int = Field(default=240, ge=20, le=5000)
+    seed: int = Field(default=42, ge=0, le=MAX_SEED)
+    population_id: str | None = Field(default=None, max_length=160)
+    use_ankara_od_flows: bool = True
+    max_evals: int = Field(default=36, ge=5, le=300)
+
+
+class UniversityBacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1, max_length=128)
+    train_years: list[int] | None = Field(default=None, max_length=15)
+    calibration_year: int = Field(default=2024, ge=1990, le=2100)
+    test_year: int = Field(default=2025, ge=1990, le=2100)
+    cohort_size: int = Field(default=240, ge=20, le=5000)
+    seed: int = Field(default=42, ge=0, le=MAX_SEED)
+    alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
+    population_id: str | None = Field(default=None, max_length=160)
+    use_ankara_od_flows: bool = True
+    calibrate_if_missing: bool = True
+    max_evals: int = Field(default=32, ge=5, le=300)
+    preference_config: PreferenceModelConfig | None = None
+
+
+class DemographicForecastBacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    train_end_year: int = Field(default=2023, ge=1990, le=2100)
+    calibration_year: int = Field(default=2024, ge=1990, le=2100)
+    test_year: int = Field(default=2025, ge=1990, le=2100)
+    alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
+    ridge_alpha: float = Field(default=8.0, ge=0.0, le=1000.0)
+    model_backend: Literal["ridge", "lightgbm"] = "ridge"
+
+
+class BehavioralGatesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    adherence_records: list[dict[str, Any]] | None = None
+    paraphrase_distributions: list[dict[str, float] | list[float]] | None = None
+    baseline_distribution: dict[str, float] | list[float] | None = None
+    ablated_distribution: dict[str, float] | list[float] | None = None
+    option_ids: list[str] | None = None
+    predicted_probs: list[list[float]] | None = None
+    target_indices: list[int] | None = None
+    calibrated_declared: bool = True
+    conformal_y_true: list[float] | None = None
+    conformal_lower: list[float] | None = None
+    conformal_upper: list[float] | None = None
+    conformal_alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
+    three_engine_comparison: dict[str, Any] | None = None
+    baseline_members: list[dict[str, Any]] | None = None
+    baseline_primary_choices: list[str] | None = None
+    tariff_change_pct: float | None = None
+    require_all_gates: bool = True
+    min_law4736_adherence: float = Field(default=0.90, ge=0.0, le=1.0)
+    min_missing_field_abstention: float = Field(default=0.85, ge=0.0, le=1.0)
+    max_paraphrase_shift: float = Field(default=0.05, ge=0.0, le=1.0)
+    max_paraphrase_tvd: float = Field(default=0.05, ge=0.0, le=1.0)
+    max_district_ablation_tvd: float = Field(default=0.05, ge=0.0, le=1.0)
+    max_district_ablation_jsd: float = Field(default=0.03, ge=0.0, le=1.0)
+    max_ece: float = Field(default=0.08, ge=0.0, le=1.0)
+    max_brier: float = Field(default=0.25, ge=0.0, le=2.0)
+    conformal_tolerance: float = Field(default=0.0, ge=0.0, le=0.5)
+    max_baseline_jsd: float = Field(default=0.20, ge=0.0, le=1.0)
+    require_calibrated_declaration: bool = True
+
+
+class UniversityRetentionCalibrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str | None = Field(default=None, max_length=128)
+    cohort_size: int = Field(default=60, ge=20, le=1000)
+    semester_count: int = Field(default=3, ge=1, le=8)
+    max_evals: int = Field(default=60, ge=10, le=250)
+    alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
+    seed: int = Field(default=42, ge=0, le=MAX_SEED)
+    observed_targets: list[dict[str, Any]] | None = None
+
+
+class UniversityRetentionBacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str | None = Field(default=None, max_length=128)
+    cohort_size: int = Field(default=60, ge=20, le=1000)
+    semester_count: int = Field(default=3, ge=1, le=8)
+    max_evals: int = Field(default=50, ge=10, le=250)
+    alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
+    seed: int = Field(default=42, ge=0, le=MAX_SEED)
+    observed_targets: list[dict[str, Any]] | None = None
+
+
+class ProspectiveForecastMetricInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    metric_name: str = Field(min_length=1, max_length=128)
+    entity_id: str = Field(default="national", min_length=1, max_length=128)
+    point: float
+    lower: float | None = None
+    upper: float | None = None
+    alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
+
+
+class ProspectiveForecastRegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domain: Literal["demographics", "university_placement", "university_retention", "survey", "custom"] = "demographics"
+    as_of_year: int = Field(ge=1990, le=2100)
+    target_year: int = Field(ge=1990, le=2100)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_version: str = Field(default="1.0", min_length=1, max_length=64)
+    hypothesis: str = Field(default="", max_length=2000)
+    metrics: list[ProspectiveForecastMetricInput] = Field(min_length=1, max_length=500)
+
+
+class ProspectiveForecastScoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    actuals: list[dict[str, Any]] | dict[str, float]
+    actuals_source: str = Field(default="official_release", min_length=1, max_length=200)
+
+
 class UniversityQueryPlanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -114,6 +248,9 @@ class UniversityQueryPlanRequest(BaseModel):
     context_university_id: str | None = Field(default=None, max_length=128)
     snapshot_id: str | None = Field(default=None, max_length=128)
     admission_year: int | None = Field(default=None, ge=1990, le=2100)
+    as_of_year: int | None = Field(default=None, ge=1990, le=2100)
+    strict_temporal: bool = False
+    use_ankara_od_flows: bool = False
     population_id: str | None = Field(default=None, max_length=160)
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
@@ -131,6 +268,9 @@ class UniversityQueryRunRequest(BaseModel):
     context_university_id: str | None = Field(default=None, max_length=128)
     snapshot_id: str | None = Field(default=None, max_length=128)
     admission_year: int | None = Field(default=None, ge=1990, le=2100)
+    as_of_year: int | None = Field(default=None, ge=1990, le=2100)
+    strict_temporal: bool = False
+    use_ankara_od_flows: bool = False
     population_id: str | None = Field(default=None, max_length=160)
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
@@ -145,6 +285,9 @@ def resolve_university_catalog(
     service: NationalService,
     snapshot_id: str | None = None,
     admission_year: int | None = None,
+    *,
+    as_of_year: int | None = None,
+    strict_temporal: bool = False,
 ) -> tuple[list[ProgramOffering], dict[str, Any]]:
     """Load ProgramOffering catalog from a SQLite snapshot if given, else the built-in demo catalog."""
     if snapshot_id:
@@ -152,12 +295,28 @@ def resolve_university_catalog(
             service.settings.university_db_path,
             snapshot_id,
             admission_year=admission_year,
+            as_of_year=as_of_year,
+            strict_temporal=strict_temporal,
         )
     programs = build_standalone_demo_programs()
+    target_year = admission_year or 2025
+    if as_of_year is not None and as_of_year > target_year:
+        raise invalid(
+            "invalid_temporal_cutoff",
+            f"as_of_year ({as_of_year}) cannot exceed admission_year ({target_year}).",
+        )
+    ex_ante = bool(strict_temporal or (as_of_year is not None and as_of_year < target_year))
+    effective_as_of = as_of_year if as_of_year is not None else ((target_year - 1) if ex_ante else target_year)
     return programs, {
         "catalog_source": "standalone_demo_catalog",
         "snapshot_id": None,
-        "admission_year": admission_year or 2025,
+        "admission_year": target_year,
+        "temporal_mode": "ex_ante" if ex_ante else "ex_post_snapshot",
+        "as_of_year": effective_as_of,
+        "strict_temporal": strict_temporal,
+        "rank_cutoff_year": min(effective_as_of, target_year - 1) if ex_ante else effective_as_of,
+        "tuition_cutoff_year": as_of_year if as_of_year is not None else target_year,
+        "future_leakage_prevented": ex_ante,
         "programs_loaded": len(programs),
     }
 
@@ -168,6 +327,8 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
         service,
         snapshot_id=req.snapshot_id,
         admission_year=req.admission_year,
+        as_of_year=req.as_of_year,
+        strict_temporal=req.strict_temporal,
     )
     llm_ok, llm_reason = (
         check_university_llm_availability(
@@ -249,6 +410,19 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             f"Live LLM mode ({req.model or 'openai/gpt-4o-mini'}): evaluates a stratified sample of {req.llm_sample_size} synthetic applicants "
             "individually and synthesizes a number-grounded narrative over exact CRN placement statistics."
         )
+    _, preview_scale, preview_scale_stats = _scale_quotas_with_stats(
+        programs,
+        req.cohort_size,
+        overrides=query_spec.levers.program_capacity_overrides,
+        priority_program_ids={p.program_id for p in targeted},
+    )
+    if preview_scale_stats["unrepresented_open_programs"] > 0:
+        min_full_cohort = int(preview_scale_stats["raw_open_programs"] / 0.86) + 1
+        warnings.append(
+            f"Sample cohort_size={req.cohort_size} allocates {preview_scale_stats['target_total']} proportional seats across "
+            f"{preview_scale_stats['raw_open_programs']} open programs; {preview_scale_stats['unrepresented_open_programs']} smaller "
+            f"rival programs are temporarily closed to preserve applicant-to-seat competition (use cohort_size >= {min_full_cohort} to represent all programs)."
+        )
     if not ruleset.osym_verified:
         warnings.append(ruleset.disclosure_banner())
 
@@ -281,6 +455,9 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             **catalog_meta,
             "total_programs": len(programs),
             "targeted_programs": len(targeted),
+            "quota_scale_factor": preview_scale,
+            "unrepresented_open_programs": preview_scale_stats["unrepresented_open_programs"],
+            "seat_allocation_method": preview_scale_stats["seat_allocation_method"],
             "rivals_fixed": bool(
                 query_spec.levers.target_university_ids
                 or query_spec.levers.target_program_ids
@@ -348,40 +525,106 @@ def _sync_edited_query_spec(
     )
 
 
+def _allocate_group_seats(group: list[ProgramOffering], budget: int) -> dict[str, int]:
+    if not group or budget <= 0:
+        return {p.program_id: 0 for p in group}
+    shares = {p.program_id: float(max(1, p.capacity)) for p in group}
+    floor = {p.program_id: 1 for p in group} if len(group) <= budget else None
+    return largest_remainder(shares, budget, floor=floor)
+
+
+def _scale_quotas_with_stats(
+    programs: list[ProgramOffering],
+    cohort_size: int,
+    overrides: dict[str, int] | None = None,
+    *,
+    priority_program_ids: set[str] | None = None,
+) -> tuple[list[ProgramOffering], float, dict[str, Any]]:
+    """Scale oversized program seat totals to the sample cohort via Hamilton largest-remainder without 1-seat clamping."""
+    open_progs = [p for p in programs if p.status == "open" and p.capacity > 0]
+    total_open = sum(p.capacity for p in open_progs)
+    if len(open_progs) < 20 or total_open <= max(int(round(cohort_size * 1.1)), len(open_progs)):
+        return programs, 1.0, {
+            "raw_open_programs": len(open_progs),
+            "scaled_open_programs": len(open_progs),
+            "unrepresented_open_programs": 0,
+            "target_total": total_open,
+            "allocated_total": total_open,
+            "seat_allocation_method": "unscaled",
+        }
+
+    ov = overrides or {}
+    scalable = [p for p in open_progs if p.program_id not in ov]
+    target_total = max(1, int(round(cohort_size * 0.86)))
+
+    alloc: dict[str, int] = {}
+    if not scalable:
+        alloc = {}
+    elif len(scalable) <= target_total:
+        alloc = _allocate_group_seats(scalable, target_total)
+    else:
+        pri_ids = priority_program_ids or set()
+        pri = [p for p in scalable if p.program_id in pri_ids]
+        other = [p for p in scalable if p.program_id not in pri_ids]
+        if pri and other:
+            pri_cap = sum(p.capacity for p in pri)
+            all_cap = sum(p.capacity for p in scalable)
+            prop_pri = int(round(target_total * pri_cap / max(1, all_cap)))
+            max_pri_budget = max(1, int(round(target_total * 0.6)))
+            if len(pri) <= max_pri_budget:
+                pri_budget = min(target_total - 1, max(len(pri), prop_pri)) if target_total > 1 else target_total
+            else:
+                pri_budget = min(target_total - 1, max_pri_budget) if target_total > 1 else target_total
+            other_budget = max(0, target_total - pri_budget)
+            alloc.update(_allocate_group_seats(pri, pri_budget))
+            alloc.update(_allocate_group_seats(other, other_budget))
+        else:
+            alloc = _allocate_group_seats(scalable, target_total)
+
+    scaled: list[ProgramOffering] = []
+    new_total = 0
+    scaled_open_count = 0
+    unrepresented = 0
+    for p in programs:
+        if p.status == "open" and p.capacity > 0 and p.program_id not in ov:
+            new_cap = int(alloc.get(p.program_id, 0))
+            if new_cap <= 0:
+                unrepresented += 1
+                scaled.append(p.model_copy(update={"capacity": 0, "status": "closed"}))
+            else:
+                new_total += new_cap
+                scaled_open_count += 1
+                scaled.append(p.model_copy(update={"capacity": new_cap}))
+        else:
+            if p.status == "open" and p.capacity > 0:
+                new_total += p.capacity
+                scaled_open_count += 1
+            scaled.append(p)
+    eff_factor = round(new_total / total_open, 4) if total_open > 0 else 1.0
+    return scaled, eff_factor, {
+        "raw_open_programs": len(open_progs),
+        "scaled_open_programs": scaled_open_count,
+        "unrepresented_open_programs": unrepresented,
+        "target_total": target_total,
+        "allocated_total": new_total,
+        "seat_allocation_method": "largest_remainder_proportional",
+    }
+
+
 def _scale_quotas_to_cohort(
     programs: list[ProgramOffering],
     cohort_size: int,
     overrides: dict[str, int] | None = None,
+    *,
+    priority_program_ids: set[str] | None = None,
 ) -> tuple[list[ProgramOffering], float]:
-    """Scale oversized real program seat totals proportionally to the sample cohort while keeping >=1 seat/open program."""
-    open_progs = [p for p in programs if p.status == "open" and p.capacity > 0]
-    total_open = sum(p.capacity for p in open_progs)
-    if len(open_progs) < 20 or total_open <= max(int(round(cohort_size * 1.1)), len(open_progs)):
-        return programs, 1.0
-
-    target_total = max(len(open_progs), int(round(cohort_size * 0.86)))
-    lo, hi = 0.0, float(target_total) / float(max(1, total_open))
-    for _ in range(28):
-        mid = 0.5 * (lo + hi)
-        s = sum(max(1, int(round(p.capacity * mid))) for p in open_progs)
-        if s > target_total:
-            hi = mid
-        else:
-            lo = mid
-    factor = 0.5 * (lo + hi)
-    ov = overrides or {}
-    scaled: list[ProgramOffering] = []
-    new_total = 0
-    for p in programs:
-        if p.status == "open" and p.capacity > 0 and p.program_id not in ov:
-            new_cap = max(1, int(round(p.capacity * factor)))
-            new_total += new_cap
-            scaled.append(p.model_copy(update={"capacity": new_cap}))
-        else:
-            if p.status == "open" and p.capacity > 0:
-                new_total += p.capacity
-            scaled.append(p)
-    eff_factor = round(new_total / total_open, 4) if total_open > 0 else 1.0
+    """Scale oversized real program seat totals proportionally to the sample cohort."""
+    scaled, eff_factor, _ = _scale_quotas_with_stats(
+        programs,
+        cohort_size,
+        overrides=overrides,
+        priority_program_ids=priority_program_ids,
+    )
     return scaled, eff_factor
 
 
@@ -404,6 +647,8 @@ def execute_university_query_workbench(service: NationalService, req: University
         service,
         snapshot_id=eff_snapshot,
         admission_year=eff_year,
+        as_of_year=req.as_of_year,
+        strict_temporal=req.strict_temporal,
     )
 
     if req.query_spec is not None:
@@ -436,10 +681,26 @@ def execute_university_query_workbench(service: NationalService, req: University
             {"out_of_scope_reasons": query_spec.out_of_scope_reasons},
         )
 
-    programs, quota_scale_factor = _scale_quotas_to_cohort(
+    priority_program_ids = {
+        p.program_id
+        for p in raw_programs
+        if (
+            query_spec.levers.target_university_ids
+            or query_spec.levers.target_program_ids
+            or query_spec.levers.target_department_names
+        )
+        and (not query_spec.levers.target_university_ids or p.university_id in query_spec.levers.target_university_ids)
+        and (not query_spec.levers.target_program_ids or p.program_id in query_spec.levers.target_program_ids)
+        and (
+            not query_spec.levers.target_department_names
+            or any(d.lower() in p.department_name.lower() for d in query_spec.levers.target_department_names)
+        )
+    }
+    programs, quota_scale_factor, scaling_stats = _scale_quotas_with_stats(
         raw_programs,
         query_spec.cohort_size,
         overrides=query_spec.levers.program_capacity_overrides,
+        priority_program_ids=priority_program_ids or None,
     )
     if quota_scale_factor < 1.0 and query_spec.levers.base_aid_budget is not None:
         # Keep inferred baseline aid pools proportional when quotas are scaled to the sample cohort
@@ -459,6 +720,11 @@ def execute_university_query_workbench(service: NationalService, req: University
             )
 
     use_empirical_priors = bool(eff_snapshot or len(programs) > 30)
+    cohort_exam_year = (
+        catalog_meta.get("as_of_year")
+        if catalog_meta.get("future_leakage_prevented") or req.as_of_year is not None
+        else catalog_meta.get("admission_year")
+    )
     pref_cfg = req.preference_config or preset_preference_config(req.elasticity_preset)
     ruleset = PlacementRuleset()
     cohort = _resolve_candidate_cohort(
@@ -469,6 +735,8 @@ def execute_university_query_workbench(service: NationalService, req: University
         query_spec.seed,
         empirical_priors=use_empirical_priors,
         populate_initial_preferences=False,
+        exam_year=cohort_exam_year,
+        use_ankara_od_flows=req.use_ankara_od_flows,
     )
 
     preference_cache: dict[str, Any] = {}
@@ -738,6 +1006,7 @@ def execute_university_query_workbench(service: NationalService, req: University
         "analytics": analytics,
         "llm_panel": llm_panel,
     })
+    score_prov = (cohort.field_provenance.get("scores") or cohort.field_provenance.get("all_attributes") or {})
     manifest = {
         "engine_version": policy_result.manifest.engine_version,
         "execution_mode": req.execution_mode,
@@ -747,12 +1016,24 @@ def execute_university_query_workbench(service: NationalService, req: University
         "catalog_source": catalog_meta["catalog_source"],
         "snapshot_id": catalog_meta.get("snapshot_id"),
         "admission_year": catalog_meta.get("admission_year"),
+        "temporal_mode": catalog_meta.get("temporal_mode"),
+        "as_of_year": catalog_meta.get("as_of_year"),
+        "strict_temporal": catalog_meta.get("strict_temporal", req.strict_temporal),
+        "rank_cutoff_year": catalog_meta.get("rank_cutoff_year"),
+        "tuition_cutoff_year": catalog_meta.get("tuition_cutoff_year"),
+        "future_leakage_prevented": catalog_meta.get("future_leakage_prevented", False),
+        "quota_scale_factor": quota_scale_factor,
+        "unrepresented_open_programs": scaling_stats["unrepresented_open_programs"],
+        "seat_allocation_method": scaling_stats["seat_allocation_method"],
         "cohort_source": cohort.demographic_source,
+        "cohort_score_source": score_prov.get("source"),
+        "cohort_cdf_exam_year": score_prov.get("cdf_exam_year"),
         "cohort_size": len(cohort.candidates),
         "seed": query_spec.seed,
         "elasticity_preset": pref_cfg.elasticity_preset,
         "preference_model": pref_cfg.model_dump(mode="json"),
-        "rivals_fixed": True,
+        "rivals_fixed": not bool(query_spec.levers.rival_response_enabled),
+        "rivals_mode": "strategic_response" if query_spec.levers.rival_response_enabled else "fixed",
         "osym_verified": ruleset.osym_verified,
         "coefficients_calibrated": pref_cfg.coefficients_calibrated,
         "disclaimer": ruleset.disclosure_banner(),
@@ -853,6 +1134,8 @@ def _resolve_candidate_cohort(
     *,
     empirical_priors: bool = False,
     populate_initial_preferences: bool = True,
+    exam_year: int | None = None,
+    use_ankara_od_flows: bool = False,
 ):
     if population_id:
         loaded = service._load(population_id)
@@ -864,6 +1147,8 @@ def _resolve_candidate_cohort(
                 seed=seed,
                 empirical_priors=empirical_priors,
                 populate_initial_preferences=populate_initial_preferences,
+                exam_year=exam_year,
+                use_ankara_od_flows=use_ankara_od_flows,
             )
         except ValueError as exc:
             raise invalid("insufficient_cohort", str(exc)) from exc
@@ -873,15 +1158,53 @@ def _resolve_candidate_cohort(
         seed=seed,
         empirical_priors=empirical_priors,
         populate_initial_preferences=populate_initial_preferences,
+        exam_year=exam_year,
     )
 
 
 def run_placement_workbench(service: NationalService, req: PlacementRunRequest) -> dict[str, Any]:
     """Execute Milestone 1 central placement (with optional baseline comparison) and persist it."""
     scenario, intervention = _resolve_scenario_and_intervention(req.scenario_id, req.intervention)
-    programs = build_standalone_demo_programs()
+    if req.snapshot_id or req.admission_year is not None or req.as_of_year is not None or req.strict_temporal:
+        raw_programs, catalog_meta = resolve_university_catalog(
+            service,
+            snapshot_id=req.snapshot_id,
+            admission_year=req.admission_year,
+            as_of_year=req.as_of_year,
+            strict_temporal=req.strict_temporal,
+        )
+        programs, quota_scale_factor, scaling_stats = _scale_quotas_with_stats(raw_programs, req.cohort_size)
+    else:
+        programs = build_standalone_demo_programs()
+        catalog_meta = {
+            "catalog_source": "standalone_demo",
+            "snapshot_id": None,
+            "admission_year": 2025,
+            "temporal_mode": "ex_post_snapshot",
+            "as_of_year": 2025,
+            "strict_temporal": False,
+            "future_leakage_prevented": False,
+        }
+        quota_scale_factor = 1.0
+        scaling_stats = {"unrepresented_open_programs": 0, "seat_allocation_method": "unscaled"}
+
+    use_empirical_priors = bool(req.snapshot_id or len(programs) > 30)
+    cohort_exam_year = (
+        catalog_meta.get("as_of_year")
+        if catalog_meta.get("future_leakage_prevented") or req.as_of_year is not None
+        else catalog_meta.get("admission_year")
+    )
     ruleset = req.ruleset or PlacementRuleset()
-    cohort = _resolve_candidate_cohort(service, req.population_id, programs, req.cohort_size, req.seed)
+    cohort = _resolve_candidate_cohort(
+        service,
+        req.population_id,
+        programs,
+        req.cohort_size,
+        req.seed,
+        empirical_priors=use_empirical_priors,
+        exam_year=cohort_exam_year,
+        use_ankara_od_flows=req.use_ankara_od_flows,
+    )
 
     policy_result = run_placement(
         candidates=cohort.candidates,
@@ -909,12 +1232,18 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         summary = summarize_placement_result(policy_result)
 
     handoff = placement_result_to_student_cohort(policy_result, cohort, programs)
+    score_prov = (cohort.field_provenance.get("scores") or cohort.field_provenance.get("all_attributes") or {})
     result_payload = {
         "placement_result": policy_result.model_dump(mode="json"),
         "comparison": comparison_dict,
         "handoff": handoff,
         "demographic_source": cohort.demographic_source,
         "admitted_count": handoff["student_count"],
+        "catalog_meta": catalog_meta,
+        "quota_scale_factor": quota_scale_factor,
+        "unrepresented_open_programs": scaling_stats["unrepresented_open_programs"],
+        "seat_allocation_method": scaling_stats["seat_allocation_method"],
+        "cohort_cdf_exam_year": score_prov.get("cdf_exam_year"),
     }
 
     req_payload = req.model_dump(mode="json")
@@ -1110,3 +1439,268 @@ def run_university_sweep_workbench(service: NationalService, req: UniversitySwee
         "disclaimer": rules.disclosure_banner(),
         "rows": rows,
     }
+
+
+def calibrate_university_workbench(service: NationalService, req: UniversityCalibrateRequest) -> dict[str, Any]:
+    """Run ex-ante SMM parameter calibration on an imported university SQLite snapshot."""
+    from scenarios.placement.calibration import calibrate_preference_smm
+
+    loaded = service._load(req.population_id) if req.population_id else None
+    ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
+    res = calibrate_preference_smm(
+        service.settings.university_db_path,
+        req.snapshot_id,
+        req.train_years,
+        cohort_size=req.cohort_size,
+        seed=req.seed,
+        loaded_population=loaded,
+        use_ankara_od_flows=req.use_ankara_od_flows,
+        max_evals=req.max_evals,
+        evidence_dir=ev_dir if ev_dir.is_dir() else None,
+    )
+    return {
+        "snapshot_id": req.snapshot_id,
+        "calibrated_config": res["calibrated_config"].model_dump(mode="json"),
+        "parameter_estimates": res["parameter_estimates"],
+        "parameter_se": res["parameter_se"],
+        "smm_diagnostics": res["smm_diagnostics"],
+    }
+
+
+def backtest_university_workbench(service: NationalService, req: UniversityBacktestRequest) -> dict[str, Any]:
+    """Run strict ex-ante walk-forward placement backtest with Split Conformal intervals."""
+    from scenarios.placement.calibration import backtest_university_placement
+
+    if req.calibration_year >= req.test_year:
+        raise invalid(
+            "invalid_temporal_split",
+            f"calibration_year ({req.calibration_year}) must precede test_year ({req.test_year}).",
+        )
+    loaded = service._load(req.population_id) if req.population_id else None
+    ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
+    return backtest_university_placement(
+        service.settings.university_db_path,
+        req.snapshot_id,
+        train_years=req.train_years,
+        calibration_year=req.calibration_year,
+        test_year=req.test_year,
+        config=req.preference_config,
+        cohort_size=req.cohort_size,
+        seed=req.seed,
+        alpha=req.alpha,
+        loaded_population=loaded,
+        use_ankara_od_flows=req.use_ankara_od_flows,
+        calibrate_if_missing=req.calibrate_if_missing,
+        max_evals=req.max_evals,
+        evidence_dir=ev_dir if ev_dir.is_dir() else None,
+    )
+
+
+def backtest_demographics_workbench(service: NationalService, req: DemographicForecastBacktestRequest) -> dict[str, Any]:
+    """Run ex-ante TÜİK cohort-component + CQR quantile backtest against held-out census targets."""
+    from societytwin.forecasting.cqr import forecast_tuik_demographics_backtest
+
+    if not (req.train_end_year < req.calibration_year < req.test_year):
+        raise invalid(
+            "invalid_temporal_split",
+            "Require train_end_year < calibration_year < test_year for ex-ante demographic backtesting.",
+        )
+    try:
+        return forecast_tuik_demographics_backtest(
+            service.settings.tuik_package_dir,
+            train_end_year=req.train_end_year,
+            calibration_year=req.calibration_year,
+            test_year=req.test_year,
+            alpha=req.alpha,
+            ridge_alpha=req.ridge_alpha,
+            model_backend=req.model_backend,
+        )
+    except ValueError as exc:
+        raise invalid("insufficient_forecast_history", str(exc)) from exc
+
+
+def evaluate_behavioral_gates_workbench(service: NationalService, req: BehavioralGatesRequest) -> dict[str, Any]:
+    """Evaluate Phase 4 automated behavioral, bias-ablation, and calibration pre-publish gates."""
+    from societytwin.validation.gates import GateThresholds, evaluate_behavioral_validation_gates
+
+    thresholds = GateThresholds(
+        min_law4736_adherence=req.min_law4736_adherence,
+        min_missing_field_abstention=req.min_missing_field_abstention,
+        max_paraphrase_shift=req.max_paraphrase_shift,
+        max_paraphrase_tvd=req.max_paraphrase_tvd,
+        max_district_ablation_tvd=req.max_district_ablation_tvd,
+        max_district_ablation_jsd=req.max_district_ablation_jsd,
+        max_ece=req.max_ece,
+        max_brier=req.max_brier,
+        conformal_alpha=req.conformal_alpha,
+        conformal_tolerance=req.conformal_tolerance,
+        max_baseline_jsd=req.max_baseline_jsd,
+        require_calibrated_declaration=req.require_calibrated_declaration,
+    )
+    report = evaluate_behavioral_validation_gates(
+        adherence_records=req.adherence_records,
+        paraphrase_distributions=req.paraphrase_distributions,
+        baseline_distribution=req.baseline_distribution,
+        ablated_distribution=req.ablated_distribution,
+        option_ids=req.option_ids,
+        predicted_probs=req.predicted_probs,
+        target_indices=req.target_indices,
+        calibrated_declared=req.calibrated_declared,
+        conformal_y_true=req.conformal_y_true,
+        conformal_lower=req.conformal_lower,
+        conformal_upper=req.conformal_upper,
+        conformal_alpha=req.conformal_alpha,
+        three_engine_comparison=req.three_engine_comparison,
+        baseline_members=req.baseline_members,
+        baseline_primary_choices=req.baseline_primary_choices,
+        tariff_change_pct=req.tariff_change_pct,
+        thresholds=thresholds,
+        require_all_gates=req.require_all_gates,
+    )
+    return report.to_dict()
+
+
+def _resolve_retention_catalog(
+    service: NationalService,
+    snapshot_id: str | None,
+) -> tuple[list[ProgramOffering] | None, float]:
+    if not snapshot_id:
+        return None, 1.0
+    from scenarios.placement.models import catalog_fee_scale
+
+    progs, _ = load_programs_from_sqlite_snapshot(service.settings.university_db_path, snapshot_id)
+    return progs, catalog_fee_scale(progs)
+
+
+def run_university_retention_calibrate_workbench(
+    service: NationalService,
+    req: UniversityRetentionCalibrateRequest,
+) -> dict[str, Any]:
+    from scenarios.university.calibration import calibrate_retention_utility_smm
+
+    target_progs, fee_scale = _resolve_retention_catalog(service, req.snapshot_id)
+    try:
+        out = calibrate_retention_utility_smm(
+            observed_targets=req.observed_targets,
+            target_programs=target_progs,
+            cohort_size=req.cohort_size,
+            semester_count=req.semester_count,
+            fee_scale=fee_scale,
+            max_evals=req.max_evals,
+            alpha=req.alpha,
+            seed=req.seed,
+        )
+    except ValueError as exc:
+        raise invalid("invalid_retention_calibration_request", str(exc)) from exc
+    return {
+        "snapshot_id": req.snapshot_id,
+        "coefficients_calibrated": True,
+        "empirical_panel_grounded": out["empirical_panel_grounded"],
+        "calibration_basis": out["calibration_basis"],
+        "calibrated_weights": out["calibrated_weights"].model_dump(mode="json"),
+        "parameter_estimates": out["parameter_estimates"],
+        "parameter_se": out["parameter_se"],
+        "parameter_uncertainty_ci": out["parameter_uncertainty_ci"],
+        "smm_diagnostics": out["smm_diagnostics"],
+    }
+
+
+def run_university_retention_backtest_workbench(
+    service: NationalService,
+    req: UniversityRetentionBacktestRequest,
+) -> dict[str, Any]:
+    from scenarios.university.calibration import backtest_university_retention
+
+    target_progs, fee_scale = _resolve_retention_catalog(service, req.snapshot_id)
+    try:
+        out = backtest_university_retention(
+            observed_targets=req.observed_targets,
+            target_programs=target_progs,
+            cohort_size=req.cohort_size,
+            semester_count=req.semester_count,
+            fee_scale=fee_scale,
+            max_evals=req.max_evals,
+            alpha=req.alpha,
+            seed=req.seed,
+        )
+    except ValueError as exc:
+        raise invalid("invalid_retention_backtest_request", str(exc)) from exc
+    return {
+        "snapshot_id": req.snapshot_id,
+        "coefficients_calibrated": out["coefficients_calibrated"],
+        "empirical_panel_grounded": out["empirical_panel_grounded"],
+        "calibration_basis": out["calibration_basis"],
+        "disclosure": out["disclosure"],
+        "split_sizes": out["split_sizes"],
+        "calibrated_weights": out["calibrated_weights"].model_dump(mode="json"),
+        "calibration_summary": out["calibration_summary"],
+        "conformal": out["conformal"],
+    }
+
+
+def register_prospective_forecast_workbench(
+    service: NationalService,
+    req: ProspectiveForecastRegisterRequest,
+) -> dict[str, Any]:
+    from societytwin.national.service import code_version
+    from societytwin.validation.pre_registration import register_prospective_forecast
+
+    db_path = Path(service.settings.state_dir) / "preregistration.sqlite3"
+    commit = (code_version(service.settings.repo_root) or {}).get("commit")
+    try:
+        return register_prospective_forecast(
+            db_path,
+            domain=req.domain,
+            as_of_year=req.as_of_year,
+            target_year=req.target_year,
+            model_id=req.model_id,
+            model_version=req.model_version,
+            hypothesis=req.hypothesis,
+            metrics=[m.model_dump(mode="json") for m in req.metrics],
+            code_commit=commit,
+        )
+    except ValueError as exc:
+        raise invalid("invalid_preregistration_request", str(exc)) from exc
+
+
+def list_prospective_forecasts_workbench(
+    service: NationalService,
+    *,
+    domain: str | None = None,
+    status: str | None = None,
+) -> dict[str, Any]:
+    from societytwin.validation.pre_registration import list_prospective_forecasts
+
+    db_path = Path(service.settings.state_dir) / "preregistration.sqlite3"
+    return list_prospective_forecasts(db_path, domain=domain, status=status)
+
+
+def score_prospective_forecast_workbench(
+    service: NationalService,
+    record_id: str,
+    req: ProspectiveForecastScoreRequest,
+) -> dict[str, Any]:
+    from societytwin.validation.pre_registration import score_prospective_forecast
+
+    db_path = Path(service.settings.state_dir) / "preregistration.sqlite3"
+    try:
+        return score_prospective_forecast(
+            db_path,
+            record_id,
+            req.actuals,
+            actuals_source=req.actuals_source,
+        )
+    except KeyError as exc:
+        raise not_found("unknown_preregistration_record", str(exc)) from exc
+    except ValueError as exc:
+        raise invalid("invalid_preregistration_score", str(exc)) from exc
+
+
+def get_project_confidence_scorecard_workbench(
+    service: NationalService,
+    *,
+    population_id: str | None = None,
+) -> dict[str, Any]:
+    from societytwin.validation.scorecard import compute_project_confidence_scorecard
+
+    return compute_project_confidence_scorecard(service, population_id=population_id)

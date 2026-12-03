@@ -151,6 +151,7 @@ class Evidence:
     DIRECT_SOURCE = "DIRECT_SOURCE"            # the record's cell is a cell of an official table
     CONDITIONAL_SOURCE = "CONDITIONAL_SOURCE"  # drawn from an official conditional with all parents observed jointly
     MARGINAL_INFERENCE = "MARGINAL_INFERENCE"  # drawn from a fit to official marginals; the joint was not observed
+    REGIONAL_SURVEY_INFERENCE = "REGIONAL_SURVEY_INFERENCE"  # NUTS-1/2 or national survey conditionals mapped via IPF/copula
     RULE_CONSTRAINED = "RULE_CONSTRAINED"      # set by a documented rule (e.g. outside the source universe)
     DERIVED = "DERIVED"                        # computed deterministically from other fields
     ASSUMED = "ASSUMED"                        # drawn from an assumed, unobserved distribution
@@ -161,6 +162,7 @@ class Evidence:
         DIRECT_SOURCE: "The record's cell is a published cell of an official table.",
         CONDITIONAL_SOURCE: "Drawn from an official conditional distribution in which every parent attribute was observed jointly.",
         MARGINAL_INFERENCE: "Drawn from a fit to official marginal tables; the joint relationship with some parents was not observed.",
+        REGIONAL_SURVEY_INFERENCE: "Drawn from regional/NUTS-1/2 or national survey conditionals (SILC, HBA, HLFS, ICT, SES) conditioned on core attributes.",
         RULE_CONSTRAINED: "Assigned by a documented rule, for example 'not applicable' outside the source table's universe.",
         DERIVED: "Computed deterministically from other fields or reference tables.",
         ASSUMED: "Drawn from an assumed distribution that no source observes (stated in the method).",

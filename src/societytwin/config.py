@@ -66,7 +66,12 @@ class Settings:
     data_manifest: Path
     matraix_root: Path | None
     runtime_python: Path | None
-    frontend_origins: tuple[str, ...] = ("http://127.0.0.1:3000", "http://localhost:3000")
+    frontend_origins: tuple[str, ...] = (
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
+        "http://127.0.0.1:3100",
+        "http://localhost:3100",
+    )
     local_mutations: bool = True
     live_execution_enabled: bool = False
     start_worker: bool = True
@@ -166,7 +171,12 @@ def load_settings() -> Settings:
     state_dir = _env_path("SOCIETYTWIN_STATE_DIR") or repo_root / "data" / "results" / "societytwin_local"
     origins = tuple(
         o.strip() for o in os.environ.get("SOCIETYTWIN_FRONTEND_ORIGINS", "").split(",") if o.strip()
-    ) or ("http://127.0.0.1:3000", "http://localhost:3000")
+    ) or (
+        "http://127.0.0.1:3000",
+        "http://localhost:3000",
+        "http://127.0.0.1:3100",
+        "http://localhost:3100",
+    )
     timeout = int(os.environ.get("SOCIETYTWIN_SUBPROCESS_TIMEOUT", "600"))
     return Settings(
         repo_root=repo_root,

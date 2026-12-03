@@ -28,6 +28,8 @@ const UNI_LLM_MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
   "gemini/gemini-2.5-flash",
+  "vllm/Qwen2.5-7B-Instruct",
+  "ollama/qwen2.5:7b",
 ];
 
 function defaultUniLiveModel(caps?: Capabilities): string {
@@ -75,6 +77,9 @@ export function UniversityQueryStudio({
   const [prompt, setPrompt] = useState(EXAMPLE_PROMPTS[0]);
   const [snapshotId, setSnapshotId] = useState<string>("");
   const [admissionYear, setAdmissionYear] = useState<string>("");
+  const [asOfYear, setAsOfYear] = useState<string>("");
+  const [strictTemporal, setStrictTemporal] = useState<boolean>(false);
+  const [rivalResponseEnabled, setRivalResponseEnabled] = useState<boolean>(false);
   const [snapshotUniversities, setSnapshotUniversities] = useState<SnapshotUniversityItem[]>([]);
   const [contextUniversityId, setContextUniversityId] = useState<string>("");
   const [usePopulationCohort, setUsePopulationCohort] = useState<boolean>(false);
@@ -208,6 +213,8 @@ export function UniversityQueryStudio({
           context_university_id: targetUid || null,
           snapshot_id: snapshotId || null,
           admission_year: admissionYear ? Number(admissionYear) : null,
+          ...(asOfYear ? { as_of_year: Number(asOfYear) } : {}),
+          ...(strictTemporal ? { strict_temporal: true } : {}),
           population_id: usePopulationCohort && populationId ? populationId : null,
           cohort_size: cohortSize,
           seed,
@@ -240,10 +247,18 @@ export function UniversityQueryStudio({
         method: "POST",
         body: {
           prompt: editableSpec.original_prompt,
-          query_spec: editableSpec,
+          query_spec: {
+            ...editableSpec,
+            levers: {
+              ...editableSpec.levers,
+              rival_response_enabled: rivalResponseEnabled,
+            },
+          },
           context_university_id: editableSpec.focus_university_id || contextUniversityId || null,
           snapshot_id: snapshotId || editableSpec.snapshot_id || null,
           admission_year: admissionYear ? Number(admissionYear) : editableSpec.admission_year,
+          ...(asOfYear ? { as_of_year: Number(asOfYear) } : {}),
+          ...(strictTemporal ? { strict_temporal: true } : {}),
           population_id: usePopulationCohort && populationId ? populationId : null,
           cohort_size: cohortSize,
           seed,
@@ -584,6 +599,40 @@ export function UniversityQueryStudio({
                 </div>
               </div>
             </div>
+            <div className="grid-2" style={{ marginTop: 10 }}>
+              <div className="field">
+                <label htmlFor="uq-as-of-year">As-of cutoff year (optional ex-ante evaluation)</label>
+                <input
+                  id="uq-as-of-year"
+                  type="number"
+                  min={2019}
+                  max={2030}
+                  placeholder="e.g. 2024 to predict 2025"
+                  value={asOfYear}
+                  onChange={(e) => setAsOfYear(e.target.value)}
+                />
+              </div>
+              <div className="field" style={{ justifyContent: "flex-end" }}>
+                <label className="check">
+                  <input
+                    id="uq-strict-temporal"
+                    type="checkbox"
+                    checked={strictTemporal}
+                    onChange={(e) => setStrictTemporal(e.target.checked)}
+                  />
+                  <span>Strict ex-ante mode (block future ranks, tuition &amp; score CDFs)</span>
+                </label>
+                <label className="check" style={{ marginTop: 6 }}>
+                  <input
+                    id="uq-rival-response"
+                    type="checkbox"
+                    checked={rivalResponseEnabled}
+                    onChange={(e) => setRivalResponseEnabled(e.target.checked)}
+                  />
+                  <span>Strategic rival response (foundation universities partially match fee/aid shifts)</span>
+                </label>
+              </div>
+            </div>
           </div>
         </details>
 
@@ -644,6 +693,11 @@ export function UniversityQueryStudio({
                 Programs: {plan.catalog.targeted_programs}/{plan.catalog.total_programs}
               </Badge>
               <Badge tone="neutral">Rivals fixed</Badge>
+              {plan.catalog.temporal_mode ? (
+                <Badge tone={plan.catalog.future_leakage_prevented ? "good" : "neutral"}>
+                  {plan.catalog.temporal_mode} (as_of: {plan.catalog.as_of_year ?? "?"})
+                </Badge>
+              ) : null}
               <Badge tone="warn">osym_verified: {String(plan.osym_verified)}</Badge>
               <Badge tone="warn">coefficients_calibrated: {String(plan.coefficients_calibrated)}</Badge>
             </div>

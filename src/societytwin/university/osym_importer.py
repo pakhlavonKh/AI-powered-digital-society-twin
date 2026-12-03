@@ -62,8 +62,9 @@ def import_validated_osym_csvs(
     database_path: str | Path = DEFAULT_DATABASE,
     target_year: int = 2026,
     campus_city: str = "ANKARA",
+    strict_as_of_year: bool = False,
 ) -> dict:
-    """Import validated ÖSYM Ankara programs, general tracks, and 2026-2027 fees into SQLite."""
+    """Import validated ÖSYM Ankara programs, general tracks, and fees into SQLite."""
     p_path, a_path, t_path = Path(programs_csv), Path(admissions_csv), Path(tuition_csv)
     database_path = Path(database_path)
 
@@ -109,6 +110,7 @@ def import_validated_osym_csvs(
                 "tuition_rows": len(t_rows),
             },
             "target_year": target_year,
+            "strict_as_of_year": strict_as_of_year,
             "campus_city": campus_city,
             "sources": [p_path.name, a_path.name, t_path.name],
             "reused_code_protection": "Historical admissions joined only when institution/degree/score_type match active target program.",
@@ -224,6 +226,8 @@ def import_validated_osym_csvs(
             yr = parse_integer(rec.get("admission_year"), positive=True)
             if yr is None:
                 continue
+            if strict_as_of_year and yr > target_year:
+                continue
             prog_hist = by_code_year.get((code, yr))
             if prog_hist is not None:
                 _, hist_rec = prog_hist
@@ -269,6 +273,8 @@ def import_validated_osym_csvs(
             if not re.match(r"^\d{4}-\d{4}$", ac_yr_str):
                 continue
             yr_start = int(ac_yr_str[:4])
+            if strict_as_of_year and yr_start > target_year:
+                continue
             pid = program_db_ids[code]
             if (pid, yr_start) in seen_tuit:
                 continue
@@ -341,6 +347,11 @@ def main(argv=None) -> None:
     parser.add_argument("--database", type=Path, default=DEFAULT_DATABASE)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument("--target-year", type=int, default=2026)
+    parser.add_argument(
+        "--strict-as-of-year",
+        action="store_true",
+        help="Exclude admissions and tuition rows after --target-year to prevent temporal leakage.",
+    )
     args = parser.parse_args(argv)
     report = import_validated_osym_csvs(
         programs_csv=args.programs_csv,
@@ -348,6 +359,7 @@ def main(argv=None) -> None:
         tuition_csv=args.tuition_csv,
         database_path=args.database,
         target_year=args.target_year,
+        strict_as_of_year=args.strict_as_of_year,
     )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(_json(report) + "\n", encoding="utf-8")

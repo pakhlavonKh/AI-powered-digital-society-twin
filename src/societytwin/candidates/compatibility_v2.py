@@ -135,3 +135,219 @@ def from_placement(record, *, cohort_id: str, cycle: int, snapshot_id: str,
     issues = ['legacy rank semantics require explicit classification', 'legacy field provenance retained without reinterpretation',
               'legacy empty preferences have unknown generation status', 'legacy resource amounts assume annual TRY']
     return ImportedPlacement(c, prefs, tuple(issues))
+
+
+def _map_v2_evidence_tag(classification: str | None) -> str:
+    from societytwin.national.vocab import Evidence
+
+    return {
+        'observed': Evidence.DIRECT_SOURCE,
+        'empirical_marginal': Evidence.MARGINAL_INFERENCE,
+        'statistical_transfer': Evidence.DERIVED,
+        'proxy': Evidence.ASSUMED,
+        'experimental': Evidence.ASSUMED,
+    }.get(classification or '', Evidence.ASSUMED)
+
+
+def cohort_v2_to_placement_cohort(
+    cohort: CohortV2,
+    preferences_by_candidate: dict[str, PreferenceList] | None = None,
+    *,
+    cycle: int | None = None,
+    strict: bool = False,
+    snapshot_id: str | None = None,
+    programs: list | None = None,
+    max_length: int = 24,
+    default_diploma_eligible: bool = True,
+    default_need_aid_grant: float = 0.0,
+):
+    """Bridge a Candidate v2 CohortV2 (+ optional PreferenceLists) into placement CandidateCohort.
+
+    When strict=True, delegates every candidate through strict `to_placement(...)` verification.
+    When strict=False (the default bridge for simulation/workbench runs), fills missing
+    placement-required defaults (`diploma_eligible`, `need_aid_grant`, empty `preferences`) and
+    records explicit `Evidence.ASSUMED` provenance for every defaulted attribute.
+    """
+    from scenarios.placement.models import CandidateCohort, CandidateRecord
+    from societytwin.national.vocab import Evidence
+
+    if cycle is not None:
+        eff_cycle = cycle
+    elif preferences_by_candidate:
+        eff_cycle = next(iter(preferences_by_candidate.values())).decision_cycle
+    else:
+        cycles = {r.cycle for c in cohort.candidates for r in c.academic.results}
+        if len(cycles) == 1:
+            eff_cycle = next(iter(cycles))
+        elif len(cycles) > 1:
+            raise ValueError('cohort contains multiple academic cycles; pass explicit cycle=')
+        else:
+            eff_cycle = 2026
+
+    program_codes = {p.program_id for p in programs} if programs is not None else None
+    pref_map = preferences_by_candidate or {}
+    if strict and len(pref_map) != len(cohort.candidates):
+        raise ValueError('strict Candidate v2 bridge requires a PreferenceList for every candidate')
+
+    names = {'SOZ': 'SÖZ', 'DIL': 'DİL'}
+    academic_ev = cohort.manifest.evidence.get('academic')
+    edu_ev = cohort.manifest.evidence.get('education')
+    score_evidence = _map_v2_evidence_tag(academic_ev.classification if academic_ev else None)
+    edu_evidence = _map_v2_evidence_tag(edu_ev.classification if edu_ev else None)
+
+    projected: list[CandidateRecord] = []
+    assumed_defaults_used: set[str] = set()
+
+    for cand in cohort.candidates:
+        pref_obj = pref_map.get(cand.candidate_id)
+        if strict:
+            if pref_obj is None:
+                raise ValueError(f'missing PreferenceList for candidate {cand.candidate_id}')
+            proj = to_placement(
+                cand,
+                pref_obj,
+                cycle=eff_cycle,
+                strict=True,
+                cohort=cohort,
+                snapshot_id=snapshot_id,
+                program_codes=program_codes,
+                max_length=max_length,
+            )
+            rec = proj.record
+            assert isinstance(rec, CandidateRecord)
+            projected.append(rec)
+            continue
+
+        if pref_obj is not None:
+            if (pref_obj.cohort_id, pref_obj.candidate_id, pref_obj.decision_cycle) != (
+                cand.cohort_id,
+                cand.candidate_id,
+                eff_cycle,
+            ):
+                raise ValueError('candidate, cohort or cycle mismatch in PreferenceList')
+            if snapshot_id is not None and program_codes is not None:
+                validate_preference_list(
+                    pref_obj,
+                    cohort,
+                    snapshot_id=snapshot_id,
+                    cycle=eff_cycle,
+                    program_codes=program_codes,
+                    max_length=max_length,
+                )
+            prefs_list = [x.program_code for x in pref_obj.choices]
+            prefs_prov = Evidence.DERIVED
+        else:
+            prefs_list = []
+            prefs_prov = Evidence.ASSUMED
+            assumed_defaults_used.add('preferences')
+
+        cycle_results = [r for r in cand.academic.results if r.cycle == eff_cycle]
+        if any(r.cycle != eff_cycle for r in cand.academic.results):
+            raise ValueError(f'candidate {cand.candidate_id} has results outside cycle {eff_cycle}')
+
+        scores = {names.get(r.score_type, r.score_type): r.placement_score for r in cycle_results if r.placement_score is not None}
+        raw_scores = {names.get(r.score_type, r.score_type): r.exam_score for r in cycle_results if r.exam_score is not None}
+        ranks = {}
+        for r in cycle_results:
+            rk = r.observed_national_rank or r.estimated_national_rank or r.cohort_rank
+            if rk is not None:
+                ranks[names.get(r.score_type, r.score_type)] = rk
+
+        for field_name, money in (
+            ('need_aid_grant', cand.circumstances.need_aid_grant),
+            ('liquid_budget', cand.circumstances.liquid_budget),
+            ('tuition_ceiling', cand.circumstances.tuition_ceiling),
+        ):
+            if money is not None and (money.currency != 'TRY' or money.period != 'annual'):
+                raise ValueError(f'{field_name} requires annual TRY for placement')
+
+        if cand.academic.diploma_eligible is not None:
+            diploma_eligible = cand.academic.diploma_eligible
+            diploma_prov = Evidence.DIRECT_SOURCE
+        else:
+            diploma_eligible = default_diploma_eligible
+            diploma_prov = Evidence.ASSUMED
+            assumed_defaults_used.add('diploma_eligible')
+
+        if cand.circumstances.need_aid_grant is not None:
+            aid_amount = float(cand.circumstances.need_aid_grant.amount)
+            aid_prov = Evidence.DIRECT_SOURCE
+        else:
+            aid_amount = float(default_need_aid_grant)
+            aid_prov = Evidence.ASSUMED
+            assumed_defaults_used.add('need_aid_grant')
+
+        liq_amount = float(cand.circumstances.liquid_budget.amount) if cand.circumstances.liquid_budget is not None else None
+        ceil_amount = float(cand.circumstances.tuition_ceiling.amount) if cand.circumstances.tuition_ceiling is not None else None
+        if liq_amount is None:
+            assumed_defaults_used.add('liquid_budget')
+
+        home_prov = cand.demographics.home_province
+        if home_prov is not None and not (len(home_prov) == 2 and home_prov.isdigit()):
+            home_prov = home_prov.zfill(2) if home_prov.isdigit() and len(home_prov) == 1 else None
+
+        obp_val = cand.academic.obp_contribution
+        if obp_val is not None:
+            obp_val = max(0.0, min(60.0, float(obp_val)))
+
+        prov_map = {
+            'scores': score_evidence,
+            'raw_scores': score_evidence,
+            'education_level': edu_evidence,
+            'diploma_eligible': diploma_prov,
+            'need_aid_grant': aid_prov,
+            'preferences': prefs_prov,
+            'liquid_budget': Evidence.DIRECT_SOURCE if liq_amount is not None else Evidence.ASSUMED,
+            'max_affordable_tuition': Evidence.DIRECT_SOURCE if ceil_amount is not None else Evidence.ASSUMED,
+        }
+
+        projected.append(
+            CandidateRecord(
+                candidate_id=cand.candidate_id,
+                source_synthetic_id=cand.legacy_metadata.get('source_synthetic_id'),
+                source_population_id=cand.legacy_metadata.get('source_population_id') or cohort.manifest.source_population,
+                province_code=home_prov,
+                age=cand.demographics.age,
+                sex=cand.demographics.sex,
+                education_level=cand.demographics.educational_background,
+                population_weight=cand.legacy_metadata.get('population_weight'),
+                diploma_eligible=diploma_eligible,
+                scores=scores,
+                raw_scores=raw_scores,
+                ranks=ranks,
+                obp_contribution=obp_val,
+                previously_placed_penalty=bool(cand.legacy_metadata.get('previously_placed_penalty', False)),
+                preferences=prefs_list,
+                income_band=cand.legacy_metadata.get('income_band_legacy'),
+                liquid_budget=liq_amount,
+                max_affordable_tuition=ceil_amount,
+                need_aid_grant=aid_amount,
+                field_provenance=prov_map,
+            )
+        )
+
+    demographic_source = 'tuik_population' if cohort.manifest.source_population else 'standalone_test_fixture'
+    manifest_prov = {
+        'candidate_v2_bridge': {
+            'source': 'candidate_v2_bridge',
+            'evidence': score_evidence,
+            'source_cohort_id': cohort.manifest.cohort_id,
+            'generator_version': cohort.manifest.generator_version,
+            'decision_cycle': eff_cycle,
+            'strict': strict,
+            'assumed_defaults_applied': sorted(assumed_defaults_used),
+        },
+        'scores': {
+            'source': academic_ev.source if academic_ev else 'candidate_v2',
+            'evidence': score_evidence,
+            'method': academic_ev.method if academic_ev else None,
+        },
+    }
+    return CandidateCohort(
+        cohort_id=cohort.manifest.cohort_id[:80],
+        demographic_source=demographic_source,
+        source_population_id=cohort.manifest.source_population,
+        seed=cohort.manifest.seed,
+        field_provenance=manifest_prov,
+        candidates=projected,
+    )

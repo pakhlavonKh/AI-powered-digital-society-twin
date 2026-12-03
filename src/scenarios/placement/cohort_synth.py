@@ -10,7 +10,9 @@ from __future__ import annotations
 import csv
 import functools
 import json
+import math
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any
 
 import yaml
@@ -34,6 +36,7 @@ except ImportError:
         catalog_fee_scale,
     )
 
+from societytwin.candidates.academic_v2 import TYPES as _COPULA_TYPES, cholesky as _cholesky
 from societytwin.national.cohorts import simple_random, weighted_pps
 from societytwin.national.geography import _BY_NAME, name_key
 from societytwin.national.rng import Stream
@@ -42,24 +45,50 @@ from societytwin.national.vocab import Evidence
 
 
 _DEFAULT_OSYM_EVIDENCE_DIR = Path("data/raw/university/osym/evidence")
+_NORMAL = NormalDist()
+_COPULA_TO_PLACEMENT: dict[str, ScoreType] = {
+    "TYT": "TYT",
+    "SAY": "SAY",
+    "EA": "EA",
+    "SOZ": "SÖZ",
+    "DIL": "DİL",
+}
+# 5x5 Gaussian copula correlation matrix over ('TYT', 'SAY', 'EA', 'SOZ', 'DIL')
+_DEFAULT_SCORE_CORRELATION: tuple[tuple[float, ...], ...] = (
+    (1.00, 0.80, 0.82, 0.72, 0.55),
+    (0.80, 1.00, 0.78, 0.35, 0.30),
+    (0.82, 0.78, 1.00, 0.72, 0.40),
+    (0.72, 0.35, 0.72, 1.00, 0.45),
+    (0.55, 0.30, 0.40, 0.45, 1.00),
+)
+_DEFAULT_SCORE_CHOLESKY = _cholesky(_DEFAULT_SCORE_CORRELATION)
 
 
-@functools.lru_cache(maxsize=4)
-def _load_osym_cdf_bins(evidence_dir_str: str) -> dict[str, list[tuple[float, float, float]]]:
-    """Load latest placement_score_obp_adjusted bins per score type -> list[(low, high, cum_weight)]."""
+@functools.lru_cache(maxsize=16)
+def _load_osym_cdf_bins_with_year(
+    evidence_dir_str: str,
+    exam_year: int | None = None,
+) -> tuple[dict[str, list[tuple[float, float, float]]], int | None]:
+    """Load placement_score_obp_adjusted bins at or before exam_year -> (bins_by_track, selected_year)."""
     cdf_path = Path(evidence_dir_str) / "osym_cumulative_score_distributions_2019_2026.csv"
     if not cdf_path.is_file():
-        return {}
+        return {}, None
     rows: list[dict[str, str]] = []
     with cdf_path.open("r", encoding="utf-8-sig", newline="") as f:
         for r in csv.DictReader(f):
-            if r.get("score_kind") == "placement_score_obp_adjusted":
-                rows.append(r)
+            if r.get("score_kind") != "placement_score_obp_adjusted":
+                continue
+            raw_year = (r.get("exam_year") or "").strip()
+            if not raw_year.isdigit():
+                continue
+            if exam_year is not None and int(raw_year) > exam_year:
+                continue
+            rows.append(r)
     if not rows:
-        return {}
-    latest_year = max(r["exam_year"] for r in rows)
+        return {}, None
+    selected_year = max(int(r["exam_year"]) for r in rows)
     yr_rows = sorted(
-        (r for r in rows if r["exam_year"] == latest_year),
+        (r for r in rows if int(r["exam_year"]) == selected_year),
         key=lambda r: float(r["score_threshold_min"]),
         reverse=True,
     )
@@ -94,7 +123,17 @@ def _load_osym_cdf_bins(evidence_dir_str: str) -> dict[str, list[tuple[float, fl
                 running += cnt
                 weighted_bins.append((lo, hi, running))
             out[st] = weighted_bins
-    return out
+    return out, selected_year
+
+
+@functools.lru_cache(maxsize=16)
+def _load_osym_cdf_bins(
+    evidence_dir_str: str,
+    exam_year: int | None = None,
+) -> dict[str, list[tuple[float, float, float]]]:
+    """Load placement_score_obp_adjusted bins per score type -> list[(low, high, cum_weight)]."""
+    bins, _ = _load_osym_cdf_bins_with_year(evidence_dir_str, exam_year=exam_year)
+    return bins
 
 
 @functools.lru_cache(maxsize=4)
@@ -128,13 +167,38 @@ def _load_ankara_od_provinces(evidence_dir_str: str) -> list[tuple[str, float]]:
 
 
 def _draw_from_bins(bins: list[tuple[float, float, float]], stream: Stream) -> float:
+    return _draw_from_bins_quantile(bins, stream.random())
+
+
+def _draw_from_bins_quantile(bins: list[tuple[float, float, float]], u: float) -> float:
+    clamped_u = max(0.0, min(math.nextafter(1.0, 0.0), u))
     total = bins[-1][2]
-    target = stream.random() * total
+    target = clamped_u * total
+    prev_cum = 0.0
     for lo, hi, cum in bins:
         if target <= cum:
-            return lo + stream.random() * (hi - lo)
+            span = cum - prev_cum
+            frac = ((target - prev_cum) / span) if span > 0.0 else 0.0
+            return lo + frac * (hi - lo)
+        prev_cum = cum
     lo, hi, _ = bins[-1]
-    return lo + stream.random() * (hi - lo)
+    return lo + clamped_u * (hi - lo)
+
+
+def _stream_normal(stream: Stream) -> float:
+    u = max(1e-12, min(1.0 - 1e-12, stream.random()))
+    return _NORMAL.inv_cdf(u)
+
+
+def _od_province_shares(evidence_dir_str: str) -> dict[str, float]:
+    weighted = _load_ankara_od_provinces(evidence_dir_str)
+    total = weighted[-1][1] if weighted else 1.0
+    shares: dict[str, float] = {}
+    prev = 0.0
+    for code, cum in weighted:
+        shares[code] = max(0.0, (cum - prev) / total)
+        prev = cum
+    return shares
 
 
 def _draw_province_from_od(weights: list[tuple[str, float]], stream: Stream) -> str:
@@ -318,10 +382,21 @@ def _synthesize_candidate_from_resident(
     cdf_bins: dict[str, list[tuple[float, float, float]]] | None = None,
     populate_initial_preferences: bool = True,
 ) -> CandidateRecord:
-    """Attach synthetic (or evidence-CDF-sampled) scores, preferences, and budgets to an anchor."""
-    obp = round(30.0 + stream.random() * 28.0, 3)
-
+    """Attach synthetic (or Gaussian-copula ÖSYM-CDF-sampled) scores, preferences, and budgets to an anchor."""
     if cdf_bins:
+        # Correlated 5-track latent ability via Cholesky Gaussian copula (+ correlated OBP)
+        z_draws = [_stream_normal(stream) for _ in _COPULA_TYPES]
+        latent = [
+            sum(_DEFAULT_SCORE_CHOLESKY[i][j] * z_draws[j] for j in range(i + 1))
+            for i in range(len(_COPULA_TYPES))
+        ]
+        u_by_track: dict[ScoreType, float] = {
+            _COPULA_TO_PLACEMENT[t]: _NORMAL.cdf(latent[i])
+            for i, t in enumerate(_COPULA_TYPES)
+        }
+        z_obp = 0.65 * latent[0] + math.sqrt(1.0 - 0.65 * 0.65) * _stream_normal(stream)
+        obp = round(30.0 + _NORMAL.cdf(z_obp) * 29.0, 3)
+
         # Sample primary track proportionally to latest verified ÖSYM placement-eligible distributions
         track_totals = {st: cdf_bins[st][-1][2] for st in ("SAY", "EA", "SÖZ", "DİL") if st in cdf_bins}
         tot_t = sum(track_totals.values())
@@ -334,13 +409,30 @@ def _synthesize_candidate_from_resident(
                 primary_track = st  # type: ignore[assignment]
                 break
 
-        place_tyt = round(_draw_from_bins(cdf_bins["TYT"], stream), 3) if "TYT" in cdf_bins else round(210.0 + stream.random() * 260.0, 3)
-        place_pri = round(_draw_from_bins(cdf_bins[primary_track], stream), 3)
-        raw_tyt = round(max(120.0, place_tyt - obp), 3)
-        raw_primary = round(max(120.0, place_pri - obp), 3)
+        place_tyt = (
+            round(_draw_from_bins_quantile(cdf_bins["TYT"], u_by_track["TYT"]), 3)
+            if "TYT" in cdf_bins
+            else round(210.0 + u_by_track["TYT"] * 260.0, 3)
+        )
+        place_pri = (
+            round(_draw_from_bins_quantile(cdf_bins[primary_track], u_by_track[primary_track]), 3)
+            if primary_track in cdf_bins
+            else round(210.0 + u_by_track[primary_track] * 260.0, 3)
+        )
         scores: dict[ScoreType, float | None] = {"TYT": place_tyt, primary_track: place_pri}
-        raw_scores: dict[ScoreType, float | None] = {"TYT": raw_tyt, primary_track: raw_primary}
+        # Secondary cross-track eligibility observed in Turkish YKS takers
+        if primary_track == "SAY" and "EA" in cdf_bins and stream.random() < 0.65:
+            scores["EA"] = round(_draw_from_bins_quantile(cdf_bins["EA"], u_by_track["EA"]), 3)
+        elif primary_track == "EA" and "SÖZ" in cdf_bins and stream.random() < 0.60:
+            scores["SÖZ"] = round(_draw_from_bins_quantile(cdf_bins["SÖZ"], u_by_track["SÖZ"]), 3)
+
+        raw_scores: dict[ScoreType, float | None] = {
+            st: round(max(120.0, float(val) - obp), 3)
+            for st, val in scores.items()
+            if val is not None
+        }
     else:
+        obp = round(30.0 + stream.random() * 28.0, 3)
         # Draw primary academic track deterministically
         track_roll = stream.random()
         if track_roll < 0.45:
@@ -454,6 +546,8 @@ def build_tuik_anchored_candidates(
     max_preferences: int = 10,
     empirical_priors: bool = False,
     populate_initial_preferences: bool = True,
+    exam_year: int | None = None,
+    use_ankara_od_flows: bool = False,
 ) -> CandidateCohort:
     """Build a TÜİK-anchored synthetic CandidateCohort without mutating records.parquet."""
     prog_list = programs or build_standalone_demo_programs()
@@ -468,17 +562,33 @@ def build_tuik_anchored_candidates(
     actual_size = min(sample_size, filtered.num_rows)
     ids = filtered["synthetic_id"].to_pylist()
     weights = filtered["population_weight"].to_pylist()
-    members = (
-        weighted_pps(ids, weights, actual_size, seed)
-        if sampling_method == "weighted"
-        else simple_random(ids, weights, actual_size, seed)
-    )
+    od_applied = bool(use_ankara_od_flows and province_codes is None)
+    if od_applied:
+        od_shares = _od_province_shares(str(_DEFAULT_OSYM_EVIDENCE_DIR))
+        prov_list = filtered["province_code"].to_pylist()
+        eff_weights = [
+            max(1e-6, float(w) * od_shares.get(str(pc), 0.005))
+            for w, pc in zip(weights, prov_list)
+        ]
+        members = weighted_pps(ids, eff_weights, actual_size, seed)
+    else:
+        members = (
+            weighted_pps(ids, weights, actual_size, seed)
+            if sampling_method == "weighted"
+            else simple_random(ids, weights, actual_size, seed)
+        )
 
     records_by_id = {row["synthetic_id"]: row for row in filtered.to_pylist()}
     profiles = loaded_population.manifest.get("profiles", {})
     stream = Stream("placement:tuik_anchored_synth", seed)
     fee_scale = catalog_fee_scale(prog_list)
-    cdf_bins = _load_osym_cdf_bins(str(_DEFAULT_OSYM_EVIDENCE_DIR)) if empirical_priors else None
+    if empirical_priors:
+        cdf_bins, cdf_exam_year = _load_osym_cdf_bins_with_year(
+            str(_DEFAULT_OSYM_EVIDENCE_DIR),
+            exam_year=exam_year,
+        )
+    else:
+        cdf_bins, cdf_exam_year = None, None
 
     candidates: list[CandidateRecord] = []
     for idx, member in enumerate(sorted(members, key=lambda m: m.synthetic_id), start=1):
@@ -506,14 +616,33 @@ def build_tuik_anchored_candidates(
         )
 
     field_provenance = {
-        "province_code": {"source": "tuik_population", "evidence": "inherited_from_population_profile"},
+        "province_code": {
+            "source": "tuik_population",
+            "evidence": "inherited_from_population_profile",
+            **({"origin_weighting": "yok_2021_ankara_od_flows"} if od_applied else {}),
+        },
         "age": {"source": "tuik_population", "evidence": "inherited_from_population_profile"},
         "sex": {"source": "tuik_population", "evidence": "inherited_from_population_profile"},
         "education_level": {"source": "tuik_population", "evidence": "inherited_from_population_profile"},
         "scores": (
-            {"source": "osym_2026_cdf_aggregate", "evidence": Evidence.MARGINAL_INFERENCE, "note": "Marginal scores sampled from 2026 ÖSYM cumulative distributions"}
+            {
+                "source": f"osym_{cdf_exam_year}_cdf_copula" if cdf_exam_year else "osym_cdf_copula",
+                "evidence": Evidence.MARGINAL_INFERENCE,
+                "cdf_exam_year": cdf_exam_year,
+                "copula": "gaussian_cholesky_5x5",
+                "note": f"Correlated multi-track scores sampled via Gaussian copula from {cdf_exam_year} ÖSYM cumulative distributions",
+            }
             if cdf_bins
-            else {"source": "synthetic_generator", "evidence": Evidence.ASSUMED, "note": "Hypothetical YKS-style scores"}
+            else {
+                "source": "synthetic_generator",
+                "evidence": Evidence.ASSUMED,
+                "cdf_exam_year": None,
+                "note": (
+                    f"No ÖSYM CDF distributions available at or before exam_year={exam_year}; used hypothetical YKS-style scores"
+                    if empirical_priors and exam_year is not None
+                    else "Hypothetical YKS-style scores"
+                ),
+            }
         ),
         "preferences": {"source": "synthetic_generator", "evidence": Evidence.ASSUMED, "note": "Hypothetical preference order"},
         "liquid_budget": {
@@ -543,6 +672,7 @@ def build_standalone_test_cohort(
     max_preferences: int = 10,
     empirical_priors: bool = False,
     populate_initial_preferences: bool = True,
+    exam_year: int | None = None,
 ) -> CandidateCohort:
     """Create a standalone synthetic CandidateCohort for offline unit tests and CLI demos."""
     prog_list = programs or build_standalone_demo_programs()
@@ -550,7 +680,13 @@ def build_standalone_test_cohort(
     provinces = ("06", "34", "35")
     sexes = ("female", "male")
     fee_scale = catalog_fee_scale(prog_list)
-    cdf_bins = _load_osym_cdf_bins(str(_DEFAULT_OSYM_EVIDENCE_DIR)) if empirical_priors else None
+    if empirical_priors:
+        cdf_bins, cdf_exam_year = _load_osym_cdf_bins_with_year(
+            str(_DEFAULT_OSYM_EVIDENCE_DIR),
+            exam_year=exam_year,
+        )
+    else:
+        cdf_bins, cdf_exam_year = None, None
     od_weights = _load_ankara_od_provinces(str(_DEFAULT_OSYM_EVIDENCE_DIR)) if empirical_priors else None
 
     candidates: list[CandidateRecord] = []
@@ -588,8 +724,9 @@ def build_standalone_test_cohort(
             "all_attributes": {
                 "source": "osym_yok_evidence_priors" if empirical_priors and cdf_bins else "standalone_test_fixture",
                 "evidence": Evidence.MARGINAL_INFERENCE if empirical_priors and cdf_bins else Evidence.ASSUMED,
+                **({"cdf_exam_year": cdf_exam_year, "copula": "gaussian_cholesky_5x5"} if empirical_priors and cdf_bins else {}),
                 "note": (
-                    "Scores and origin provinces anchored to official ÖSYM/YÖK aggregate distributions; budgets remain synthetic."
+                    f"Correlated scores ({cdf_exam_year}) and origin provinces anchored to official ÖSYM/YÖK aggregate distributions; budgets remain synthetic."
                     if empirical_priors and cdf_bins
                     else "Synthetic standalone test fixture; not drawn from official TÜİK or ÖSYM records."
                 ),

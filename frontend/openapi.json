@@ -3610,6 +3610,81 @@
         }
       }
     },
+    "/api/v2/populations/{population_id}/heldout-validation": {
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Heldout Validation",
+        "description": "Evaluate synthetic population against uncalibrated margins or cross-year held-out control tables.",
+        "operationId": "heldout_validation_api_v2_populations__population_id__heldout_validation_get",
+        "parameters": [
+          {
+            "name": "population_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Population Id"
+            }
+          },
+          {
+            "name": "target_reference_year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2100,
+                  "minimum": 1990
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Target Reference Year"
+            }
+          },
+          {
+            "name": "province_code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Province Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/cohorts/preview": {
       "post": {
         "tags": [
@@ -5151,6 +5226,447 @@
         }
       }
     },
+    "/api/v2/university/calibrate": {
+      "post": {
+        "tags": [
+          "university-simulation"
+        ],
+        "summary": "University Calibrate",
+        "description": "Calibrate preference model elasticities via ex-ante SMM on historical admissions years.",
+        "operationId": "university_calibrate_api_v2_university_calibrate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniversityCalibrateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/university/backtest": {
+      "post": {
+        "tags": [
+          "university-simulation"
+        ],
+        "summary": "University Backtest",
+        "description": "Run strict ex-ante walk-forward university placement backtest with Split Conformal intervals.",
+        "operationId": "university_backtest_api_v2_university_backtest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniversityBacktestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/forecasting/demographics/backtest": {
+      "post": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Demographics Forecast Backtest",
+        "description": "Run ex-ante provincial cohort-component + CQR quantile backtest against held-out TÜİK census years.",
+        "operationId": "demographics_forecast_backtest_api_v2_forecasting_demographics_backtest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DemographicForecastBacktestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/validation/behavioral-gates": {
+      "post": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Behavioral Validation Gates",
+        "description": "Run Phase 4 automated behavioral, bias-ablation, paraphrase sensitivity, ECE/Brier, conformal PICP, and 3-engine baseline gates.",
+        "operationId": "behavioral_validation_gates_api_v2_validation_behavioral_gates_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BehavioralGatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/university/retention/calibrate": {
+      "post": {
+        "tags": [
+          "university"
+        ],
+        "summary": "University Retention Calibrate",
+        "description": "Calibrate multi-semester student retention UtilityWeights via Powell SMM with parameter SEs.",
+        "operationId": "university_retention_calibrate_api_v2_university_retention_calibrate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniversityRetentionCalibrateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/university/retention/backtest": {
+      "post": {
+        "tags": [
+          "university"
+        ],
+        "summary": "University Retention Backtest",
+        "description": "Run ex-ante retention calibration and finite-sample Split Conformal backtesting over cohorts.",
+        "operationId": "university_retention_backtest_api_v2_university_retention_backtest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniversityRetentionBacktestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/validation/preregister": {
+      "post": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Preregister Forecast",
+        "description": "Register an ex-ante forecast bundle with a tamper-evident SHA-256 commitment hash.",
+        "operationId": "preregister_forecast_api_v2_validation_preregister_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProspectiveForecastRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "List Preregistered Forecasts",
+        "description": "List prospective pre-registered forecasts and verify commitment hash integrity.",
+        "operationId": "list_preregistered_forecasts_api_v2_validation_preregister_get",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Domain"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/validation/preregister/{record_id}/score": {
+      "post": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Score Preregistered Forecast",
+        "description": "Verify SHA-256 commitment and score a registered forecast against published actuals.",
+        "operationId": "score_preregistered_forecast_api_v2_validation_preregister__record_id__score_post",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProspectiveForecastScoreRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/validation/project-scorecard": {
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Project Confidence Scorecard",
+        "description": "Aggregate the 5 empirical confidence pillars into an honest structural vs empirical readiness scorecard.",
+        "operationId": "project_confidence_scorecard_api_v2_validation_project_scorecard_get",
+        "parameters": [
+          {
+            "name": "population_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Population Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/university-registry/status": {
       "get": {
         "tags": [
@@ -5984,6 +6500,326 @@
           "detail"
         ],
         "title": "Availability"
+      },
+      "BehavioralGatesRequest": {
+        "properties": {
+          "adherence_records": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adherence Records"
+          },
+          "paraphrase_distributions": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": {
+                        "type": "number"
+                      },
+                      "type": "object"
+                    },
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paraphrase Distributions"
+          },
+          "baseline_distribution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Distribution"
+          },
+          "ablated_distribution": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ablated Distribution"
+          },
+          "option_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Ids"
+          },
+          "predicted_probs": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Predicted Probs"
+          },
+          "target_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Indices"
+          },
+          "calibrated_declared": {
+            "type": "boolean",
+            "title": "Calibrated Declared",
+            "default": true
+          },
+          "conformal_y_true": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conformal Y True"
+          },
+          "conformal_lower": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conformal Lower"
+          },
+          "conformal_upper": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conformal Upper"
+          },
+          "conformal_alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Conformal Alpha",
+            "default": 0.1
+          },
+          "three_engine_comparison": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Three Engine Comparison"
+          },
+          "baseline_members": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Members"
+          },
+          "baseline_primary_choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Primary Choices"
+          },
+          "tariff_change_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tariff Change Pct"
+          },
+          "require_all_gates": {
+            "type": "boolean",
+            "title": "Require All Gates",
+            "default": true
+          },
+          "min_law4736_adherence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Law4736 Adherence",
+            "default": 0.9
+          },
+          "min_missing_field_abstention": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Min Missing Field Abstention",
+            "default": 0.85
+          },
+          "max_paraphrase_shift": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Paraphrase Shift",
+            "default": 0.05
+          },
+          "max_paraphrase_tvd": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Paraphrase Tvd",
+            "default": 0.05
+          },
+          "max_district_ablation_tvd": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max District Ablation Tvd",
+            "default": 0.05
+          },
+          "max_district_ablation_jsd": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max District Ablation Jsd",
+            "default": 0.03
+          },
+          "max_ece": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Ece",
+            "default": 0.08
+          },
+          "max_brier": {
+            "type": "number",
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Max Brier",
+            "default": 0.25
+          },
+          "conformal_tolerance": {
+            "type": "number",
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Conformal Tolerance",
+            "default": 0.0
+          },
+          "max_baseline_jsd": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Baseline Jsd",
+            "default": 0.2
+          },
+          "require_calibrated_declaration": {
+            "type": "boolean",
+            "title": "Require Calibrated Declaration",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BehavioralGatesRequest"
       },
       "Blocker": {
         "properties": {
@@ -7411,6 +8247,57 @@
           "attribution_note"
         ],
         "title": "Datasets"
+      },
+      "DemographicForecastBacktestRequest": {
+        "properties": {
+          "train_end_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Train End Year",
+            "default": 2023
+          },
+          "calibration_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Calibration Year",
+            "default": 2024
+          },
+          "test_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Test Year",
+            "default": 2025
+          },
+          "alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "default": 0.1
+          },
+          "ridge_alpha": {
+            "type": "number",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Ridge Alpha",
+            "default": 8.0
+          },
+          "model_backend": {
+            "type": "string",
+            "enum": [
+              "ridge",
+              "lightgbm"
+            ],
+            "title": "Model Backend",
+            "default": "ridge"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DemographicForecastBacktestRequest"
       },
       "DependencyReadiness": {
         "properties": {
@@ -9443,15 +10330,15 @@
         "properties": {
           "backend": {
             "type": "string",
-            "pattern": "^(stub|matraix)$",
+            "pattern": "^(stub|matraix|native_async)$",
             "title": "Backend",
-            "description": "stub: offline deterministic placeholder (not a model). matraix: MatrAIx survey agent."
+            "description": "stub: offline deterministic placeholder. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs."
           },
           "transport": {
             "type": "string",
             "pattern": "^(fake|live)$",
             "title": "Transport",
-            "description": "matraix only: fake = MatrAIx's zero-cost smoke client; live = provider calls (gated).",
+            "description": "fake = deterministic zero-cost mock; live = provider calls (gated).",
             "default": "fake"
           },
           "model": {
@@ -9493,6 +10380,28 @@
             "minimum": 16.0,
             "title": "Max Output Tokens",
             "default": 512
+          },
+          "paraphrase_variants": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Paraphrase Variants",
+            "description": "Number of prompt-framing paraphrases (m>=1) per persona.",
+            "default": 1
+          },
+          "temperature_scale": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 10.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature Scale",
+            "description": "Optional post-hoc calibration temperature T."
           }
         },
         "additionalProperties": false,
@@ -9895,6 +10804,12 @@
                 "type": "null"
               }
             ]
+          },
+          "include_socioeconomic": {
+            "type": "boolean",
+            "title": "Include Socioeconomic",
+            "description": "Opt-in provincial SES, car ownership, and Law 4736 concession context.",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -10157,6 +11072,24 @@
           "tie_break_policy": {
             "$ref": "#/components/schemas/TieBreakPolicy"
           },
+          "special_quotas_enabled": {
+            "type": "boolean",
+            "title": "Special Quotas Enabled",
+            "default": false
+          },
+          "special_quota_priority_order": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "okul_birincisi",
+                "women_34_plus",
+                "earthquake_affected",
+                "sehit_gazi"
+              ]
+            },
+            "type": "array",
+            "title": "Special Quota Priority Order"
+          },
           "source_note": {
             "anyOf": [
               {
@@ -10213,6 +11146,54 @@
               }
             ],
             "title": "Scenario Id"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "admission_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1990.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admission Year"
+          },
+          "as_of_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1990.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Year"
+          },
+          "strict_temporal": {
+            "type": "boolean",
+            "title": "Strict Temporal",
+            "default": false
+          },
+          "use_ankara_od_flows": {
+            "type": "boolean",
+            "title": "Use Ankara Od Flows",
+            "default": false
           },
           "population_id": {
             "anyOf": [
@@ -11297,6 +12278,163 @@
           "source"
         ],
         "title": "Prompts"
+      },
+      "ProspectiveForecastMetricInput": {
+        "properties": {
+          "metric_name": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Metric Name"
+          },
+          "entity_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Entity Id",
+            "default": "national"
+          },
+          "point": {
+            "type": "number",
+            "title": "Point"
+          },
+          "lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          },
+          "alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "default": 0.1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "metric_name",
+          "point"
+        ],
+        "title": "ProspectiveForecastMetricInput"
+      },
+      "ProspectiveForecastRegisterRequest": {
+        "properties": {
+          "domain": {
+            "type": "string",
+            "enum": [
+              "demographics",
+              "university_placement",
+              "university_retention",
+              "survey",
+              "custom"
+            ],
+            "title": "Domain",
+            "default": "demographics"
+          },
+          "as_of_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "As Of Year"
+          },
+          "target_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Target Year"
+          },
+          "model_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Model Id"
+          },
+          "model_version": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Model Version",
+            "default": "1.0"
+          },
+          "hypothesis": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Hypothesis",
+            "default": ""
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/ProspectiveForecastMetricInput"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Metrics"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "as_of_year",
+          "target_year",
+          "model_id",
+          "metrics"
+        ],
+        "title": "ProspectiveForecastRegisterRequest"
+      },
+      "ProspectiveForecastScoreRequest": {
+        "properties": {
+          "actuals": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              }
+            ],
+            "title": "Actuals"
+          },
+          "actuals_source": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actuals Source",
+            "default": "official_release"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "actuals"
+        ],
+        "title": "ProspectiveForecastScoreRequest"
       },
       "QueryAssumption": {
         "properties": {
@@ -12717,6 +13855,66 @@
             ],
             "title": "Maximum Age"
           },
+          "sexes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sexes"
+          },
+          "marital_statuses": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marital Statuses"
+          },
+          "education_levels": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Education Levels"
+          },
+          "urbanicities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Urbanicities"
+          },
           "required_attributes": {
             "items": {
               "type": "string"
@@ -13515,6 +14713,174 @@
         ],
         "title": "UnavailableField"
       },
+      "UniversityBacktestRequest": {
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Snapshot Id"
+          },
+          "train_years": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array",
+                "maxItems": 15
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Train Years"
+          },
+          "calibration_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Calibration Year",
+            "default": 2024
+          },
+          "test_year": {
+            "type": "integer",
+            "maximum": 2100.0,
+            "minimum": 1990.0,
+            "title": "Test Year",
+            "default": 2025
+          },
+          "cohort_size": {
+            "type": "integer",
+            "maximum": 5000.0,
+            "minimum": 20.0,
+            "title": "Cohort Size",
+            "default": 240
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "default": 0.1
+          },
+          "population_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Population Id"
+          },
+          "use_ankara_od_flows": {
+            "type": "boolean",
+            "title": "Use Ankara Od Flows",
+            "default": true
+          },
+          "calibrate_if_missing": {
+            "type": "boolean",
+            "title": "Calibrate If Missing",
+            "default": true
+          },
+          "max_evals": {
+            "type": "integer",
+            "maximum": 300.0,
+            "minimum": 5.0,
+            "title": "Max Evals",
+            "default": 32
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshot_id"
+        ],
+        "title": "UniversityBacktestRequest"
+      },
+      "UniversityCalibrateRequest": {
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Snapshot Id"
+          },
+          "train_years": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 15,
+            "minItems": 1,
+            "title": "Train Years"
+          },
+          "cohort_size": {
+            "type": "integer",
+            "maximum": 5000.0,
+            "minimum": 20.0,
+            "title": "Cohort Size",
+            "default": 240
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "population_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Population Id"
+          },
+          "use_ankara_od_flows": {
+            "type": "boolean",
+            "title": "Use Ankara Od Flows",
+            "default": true
+          },
+          "max_evals": {
+            "type": "integer",
+            "maximum": 300.0,
+            "minimum": 5.0,
+            "title": "Max Evals",
+            "default": 36
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "snapshot_id"
+        ],
+        "title": "UniversityCalibrateRequest"
+      },
       "UniversityPolicyIntervention": {
         "properties": {
           "tuition_change_pct": {
@@ -13642,6 +15008,19 @@
             },
             "type": "array",
             "title": "Target Department Names"
+          },
+          "rival_response_enabled": {
+            "type": "boolean",
+            "title": "Rival Response Enabled",
+            "default": false
+          },
+          "rival_response_elasticity": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rival Response Elasticity",
+            "description": "Partial strategic best-response matching elasticity of rival universities when rival_response_enabled=True.",
+            "default": 0.35
           },
           "ranking_change_pct": {
             "anyOf": [
@@ -13859,6 +15238,29 @@
             ],
             "title": "Admission Year"
           },
+          "as_of_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1990.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Year"
+          },
+          "strict_temporal": {
+            "type": "boolean",
+            "title": "Strict Temporal",
+            "default": false
+          },
+          "use_ankara_od_flows": {
+            "type": "boolean",
+            "title": "Use Ankara Od Flows",
+            "default": false
+          },
           "population_id": {
             "anyOf": [
               {
@@ -13985,6 +15387,29 @@
               }
             ],
             "title": "Admission Year"
+          },
+          "as_of_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1990.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of Year"
+          },
+          "strict_temporal": {
+            "type": "boolean",
+            "title": "Strict Temporal",
+            "default": false
+          },
+          "use_ankara_od_flows": {
+            "type": "boolean",
+            "title": "Use Ankara Od Flows",
+            "default": false
           },
           "population_id": {
             "anyOf": [
@@ -14265,6 +15690,144 @@
         ],
         "title": "UniversityQuerySpec",
         "description": "Structured representation of a natural-language university simulation query."
+      },
+      "UniversityRetentionBacktestRequest": {
+        "properties": {
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "cohort_size": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 20.0,
+            "title": "Cohort Size",
+            "default": 60
+          },
+          "semester_count": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Semester Count",
+            "default": 3
+          },
+          "max_evals": {
+            "type": "integer",
+            "maximum": 250.0,
+            "minimum": 10.0,
+            "title": "Max Evals",
+            "default": 50
+          },
+          "alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "default": 0.1
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "observed_targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Targets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UniversityRetentionBacktestRequest"
+      },
+      "UniversityRetentionCalibrateRequest": {
+        "properties": {
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "cohort_size": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 20.0,
+            "title": "Cohort Size",
+            "default": 60
+          },
+          "semester_count": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Semester Count",
+            "default": 3
+          },
+          "max_evals": {
+            "type": "integer",
+            "maximum": 250.0,
+            "minimum": 10.0,
+            "title": "Max Evals",
+            "default": 60
+          },
+          "alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha",
+            "default": 0.1
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "observed_targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Targets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UniversityRetentionCalibrateRequest"
       },
       "UniversityRuleset": {
         "properties": {

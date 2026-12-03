@@ -11,8 +11,8 @@ import { ErrorState, Loading } from "@/components/States";
 import { StatTile } from "@/components/StatTile";
 import { Badge, RunStateBadge } from "@/components/StatusBadge";
 import { toApiError, type ApiError } from "@/lib/api/client";
-import { v2, type Aggregate, type ResponsesPage, type ResultTextSummary, type RunDetail, type RunView } from "@/lib/api/v2";
-import { fmtInt, fmtUsd } from "@/lib/format";
+import { v2, type Aggregate, type BehavioralGatesResponse, type ResponsesPage, type ResultTextSummary, type RunDetail, type RunView } from "@/lib/api/v2";
+import { fmtDecimal, fmtInt, fmtPct, fmtUsd } from "@/lib/format";
 import { useLinkPop, withPop } from "@/lib/population";
 import { useApi } from "@/lib/useApi";
 
@@ -47,6 +47,9 @@ export default function RunPage() {
   );
   const [showFullReport, setShowFullReport] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState<"idle" | "copied" | "failed">("idle");
+  const [gateReport, setGateReport] = useState<BehavioralGatesResponse | null>(null);
+  const [gateBusy, setGateBusy] = useState(false);
+  const [gateError, setGateError] = useState<ApiError | null>(null);
   useEffect(() => { if (historical) router.replace(`/historical/results/${encodeURIComponent(runId)}`); }, [historical, router, runId]);
   useEffect(() => {  // queued or running MatrAIx runs are executed by the local worker; poll until they finish
     if (historical || !state || done) return;
@@ -272,7 +275,14 @@ export default function RunPage() {
         </section>
       ) : (
         <section className="card stack" aria-labelledby="dist-h">
-          <h2 id="dist-h">Response distribution (weighted)</h2>
+          <div className="card-head" style={{ marginBottom: 0 }}>
+            <h2 id="dist-h">Response distribution (weighted)</h2>
+            {agg.data?.overall.confidence_flag ? (
+              <Badge tone={agg.data.overall.confidence_flag === "LOW_CONFIDENCE" ? "warn" : "good"}>
+                {agg.data.overall.confidence_flag}
+              </Badge>
+            ) : null}
+          </div>
           {agg.error ? <ErrorState error={agg.error} /> : null}
           {agg.data ? (
             <>
@@ -284,6 +294,98 @@ export default function RunPage() {
           ) : <Loading what="aggregates" />}
         </section>
       )}
+
+      {!isFreeText && agg.data?.three_engine_comparison ? (
+        <section className="card stack" aria-labelledby="three-eng-h">
+          <div className="card-head" style={{ marginBottom: 0 }}>
+            <div>
+              <h2 id="three-eng-h">3-Engine Consistency Comparison (Primary vs Rule-Based &amp; Logit)</h2>
+              <p className="small muted" style={{ margin: "2px 0 0" }}>{agg.data.three_engine_comparison.note}</p>
+            </div>
+            <div className="row" style={{ gap: 8, alignItems: "center" }}>
+              <Badge tone={agg.data.three_engine_comparison.divergence_alert ? "warn" : "good"}>
+                {agg.data.three_engine_comparison.divergence_alert ? "Divergence Alert" : "Aligned within JSD threshold"}
+              </Badge>
+              <button
+                type="button"
+                className="button small"
+                disabled={gateBusy}
+                onClick={async () => {
+                  setGateBusy(true);
+                  setGateError(null);
+                  try {
+                    const out = await v2<BehavioralGatesResponse>("/validation/behavioral-gates", {
+                      method: "POST",
+                      body: {
+                        three_engine_comparison: agg.data?.three_engine_comparison,
+                        calibrated_declared: !detail.data?.is_stub,
+                        require_all_gates: false,
+                      },
+                    });
+                    setGateReport(out);
+                  } catch (e) {
+                    setGateError(toApiError(e));
+                  } finally {
+                    setGateBusy(false);
+                  }
+                }}
+              >
+                {gateBusy ? "Checking gates…" : "Check Baseline Gate"}
+              </button>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table>
+              <caption>Comparison across engines over identical {fmtInt(agg.data.three_engine_comparison.n_respondents)} cohort personas.</caption>
+              <thead>
+                <tr>
+                  <th>Option</th>
+                  {Object.keys(agg.data.three_engine_comparison.distributions).map((eng) => (
+                    <th key={eng} className="num">{eng}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {Object.keys(Object.values(agg.data.three_engine_comparison.distributions)[0] ?? {}).map((opt) => (
+                  <tr key={opt}>
+                    <th>{optionLabels[opt] ?? opt}</th>
+                    {Object.entries(agg.data!.three_engine_comparison!.distributions).map(([eng, dist]) => (
+                      <td key={eng} className="num">{fmtPct(dist[opt] ?? 0, 1)}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="table-wrap">
+            <table>
+              <caption>Pairwise distributional divergences (TVD &amp; JSD threshold {agg.data.three_engine_comparison.jsd_alert_threshold}).</caption>
+              <thead>
+                <tr><th>Pair</th><th className="num">TVD</th><th className="num">JSD</th><th className="num">Agreement Rate</th></tr>
+              </thead>
+              <tbody>
+                {Object.entries(agg.data.three_engine_comparison.pairwise).map(([pair, st]) => (
+                  <tr key={pair}>
+                    <th><code>{pair}</code></th>
+                    <td className="num">{st.tvd !== null ? fmtDecimal(st.tvd, 4) : "–"}</td>
+                    <td className="num">{st.jsd !== null ? fmtDecimal(st.jsd, 4) : "–"}</td>
+                    <td className="num">{st.agreement_rate !== null ? fmtPct(st.agreement_rate, 1) : "–"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {gateError ? <ErrorState error={gateError} what="baseline gate check" /> : null}
+          {gateReport ? (
+            <Notice tone={gateReport.release_decision === "APPROVED" ? "info" : "warn"} title={`Baseline Gate Decision: ${gateReport.release_decision}`}>
+              {gateReport.summary_notes.join(" ")}
+            </Notice>
+          ) : null}
+        </section>
+      ) : null}
 
       {!isFreeText ? (
         <section className="card stack" aria-labelledby="sub-h">

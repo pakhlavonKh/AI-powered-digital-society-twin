@@ -41,12 +41,16 @@ class CallRequest:
     attempt: int
     system: str
     user: str
+    paraphrase_index: int = 0
 
     def cache_key(self, definition: ExperimentDefinition) -> str:
         m = definition.model
-        return canonical_hash({"backend": m.backend, "transport": m.transport, "model": m.model, "temperature": m.temperature,
-                               "seed": m.seed, "max_output_tokens": m.max_output_tokens, "system": self.system,
-                               "user": self.user, "sample_index": self.sample_index})
+        payload = {"backend": m.backend, "transport": m.transport, "model": m.model, "temperature": m.temperature,
+                   "seed": m.seed, "max_output_tokens": m.max_output_tokens, "system": self.system,
+                   "user": self.user, "sample_index": self.sample_index}
+        if self.paraphrase_index > 0:
+            payload["paraphrase_index"] = self.paraphrase_index
+        return canonical_hash(payload)
 
 
 @dataclass
@@ -309,9 +313,12 @@ def _row(definition: ExperimentDefinition, r: CallRequest, attempt: int, status:
     user = res.boundary_user or r.user
     return {
         "request_key": r.key, "persona_id": r.persona["persona_id"], "synthetic_id": r.persona["synthetic_id"],
-        "province_code": r.persona["province_code"], "sample_index": r.sample_index, "attempt": attempt, "status": status,
+        "province_code": r.persona["province_code"], "sample_index": r.sample_index, "paraphrase_index": r.paraphrase_index,
+        "attempt": attempt, "status": status,
         "choice": parsed.get("choice") if parsed and parsed.get("valid") else None,
         "other_text": parsed.get("other_text") if parsed else None, "rationale": parsed.get("rationale") if parsed else None,
+        "confidence": parsed.get("confidence") if parsed and parsed.get("valid") else None,
+        "uncertainty_reason": parsed.get("uncertainty_reason") if parsed and parsed.get("valid") else None,
         "raw_response": (res.text or "")[:MAX_RAW_CHARS] or None, "error": error,
         "latency_ms": res.latency_ms, "input_tokens": res.input_tokens, "output_tokens": res.output_tokens, "cost_usd": res.cost_usd,
         "provider_call": res.provider_call, "from_cache": res.from_cache,
@@ -324,7 +331,7 @@ def _row(definition: ExperimentDefinition, r: CallRequest, attempt: int, status:
 def provider_env_names(model: str | None) -> list[str]:
     prefix = (model or "/").split("/", 1)[0]
     return {"anthropic": ["ANTHROPIC_API_KEY"], "openai": ["OPENAI_API_KEY"], "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-            "google": ["GEMINI_API_KEY", "GOOGLE_API_KEY"]}.get(prefix, [])
+            "google": ["GEMINI_API_KEY", "GOOGLE_API_KEY"], "vllm": [], "ollama": []}.get(prefix, [])
 
 
 def credentials_for(model: str | None) -> dict:

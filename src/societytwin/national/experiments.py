@@ -108,18 +108,22 @@ class CohortSpec(BaseModel):
 
 class ModelSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    backend: str = Field(pattern="^(stub|matraix)$",
-                         description="stub: offline deterministic placeholder (not a model). matraix: MatrAIx survey agent.")
+    backend: str = Field(pattern="^(stub|matraix|native_async)$",
+                         description="stub: offline deterministic placeholder. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs.")
     transport: str = Field(default="fake", pattern="^(fake|live)$",
-                           description="matraix only: fake = MatrAIx's zero-cost smoke client; live = provider calls (gated).")
+                           description="fake = deterministic zero-cost mock; live = provider calls (gated).")
     model: str | None = Field(default=None, pattern=MODEL_PATTERN)
     temperature: float = Field(default=0.0, ge=0, le=2)
     seed: int | None = Field(default=None, ge=0, le=MAX_SEED, description="Passed to backends that support a sampling seed.")
     max_output_tokens: int = Field(default=512, ge=16, le=4096)
+    paraphrase_variants: int = Field(default=1, ge=1, le=3, exclude_if=lambda v: v == 1,
+                                     description="Number of prompt-framing paraphrases (m>=1) per persona.")
+    temperature_scale: float | None = Field(default=None, gt=0.0, le=10.0, exclude_if=lambda v: v is None,
+                                            description="Optional post-hoc calibration temperature T.")
 
     @model_validator(mode="after")
     def _consistent(self):
-        if self.backend == "matraix" and self.transport == "live" and not self.model:
+        if self.backend in ("matraix", "native_async") and self.transport == "live" and not self.model:
             raise ValueError("Live execution needs an explicit provider/model")
         if self.backend == "stub" and self.transport != "fake":
             raise ValueError("The stub backend never calls a provider")
@@ -138,6 +142,8 @@ class PersonaPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     visible_fields: list[str] | None = Field(default=None, description="None = default policy (see personas.DEFAULT_VISIBLE).")
     field_selection: FieldSelection | None = Field(default=None, exclude_if=lambda v: v is None)
+    include_socioeconomic: bool = Field(default=False, exclude_if=lambda v: not v,
+                                        description="Opt-in provincial SES, car ownership, and Law 4736 concession context.")
 
     @model_validator(mode="after")
     def _selection(self):
@@ -161,6 +167,10 @@ class ScenarioReference(BaseModel):
                                              description="Provinces the scenario applies to; None = no restriction.")
     minimum_age: int | None = Field(default=None, ge=0, le=120)
     maximum_age: int | None = Field(default=None, ge=0, le=120)
+    sexes: list[str] | None = Field(default=None, max_length=10)
+    marital_statuses: list[str] | None = Field(default=None, max_length=16)
+    education_levels: list[str] | None = Field(default=None, max_length=16)
+    urbanicities: list[str] | None = Field(default=None, max_length=10)
     required_attributes: list[str] = Field(
         default_factory=list,
         max_length=20,
@@ -176,8 +186,22 @@ class ScenarioReference(BaseModel):
                 raise ValueError(f"Invalid province code {code!r} in scenario_ref")
         if self.minimum_age is not None and self.maximum_age is not None and self.minimum_age > self.maximum_age:
             raise ValueError("scenario_ref minimum_age exceeds maximum_age")
+        for attr_name in ("sexes", "marital_statuses", "education_levels", "urbanicities"):
+            raw = getattr(self, attr_name)
+            if raw is not None:
+                cleaned = [str(v).strip() for v in raw if str(v).strip()]
+                setattr(self, attr_name, cleaned or None)
         self.required_attributes = [str(f).strip() for f in self.required_attributes if str(f).strip()]
         return self
+
+
+_SCOPE_CATEGORICAL_FILTERS: tuple[tuple[str, str, str, bool], ...] = (
+    ("province_codes", "province_code", "province", False),
+    ("sexes", "sex", "sex", True),
+    ("marital_statuses", "marital_status", "marital_status", True),
+    ("education_levels", "education_level", "education_level", True),
+    ("urbanicities", "urbanicity", "urbanicity", True),
+)
 
 
 def scenario_scope_issues(ref: ScenarioReference, record: dict) -> list[str]:
@@ -186,12 +210,19 @@ def scenario_scope_issues(ref: ScenarioReference, record: dict) -> list[str]:
     Missing values are reported, never assumed to match.
     """
     issues = []
-    if ref.province_codes:
-        code = record.get("province_code")
-        if code is None:
-            issues.append("province_missing")
-        elif code not in ref.province_codes:
-            issues.append("province_outside_scope")
+    for ref_attr, rec_key, label, ci in _SCOPE_CATEGORICAL_FILTERS:
+        allowed = getattr(ref, ref_attr, None)
+        if not allowed:
+            continue
+        val = record.get(rec_key)
+        if val is None or val == "" or val == "unavailable":
+            issues.append(f"{label}_missing")
+        elif ci:
+            norm_allowed = {str(x).strip().lower() for x in allowed}
+            if str(val).strip().lower() not in norm_allowed:
+                issues.append(f"{label}_outside_scope")
+        elif val not in allowed:
+            issues.append(f"{label}_outside_scope")
     if ref.minimum_age is not None or ref.maximum_age is not None:
         age = record.get("age")
         if age is None:
@@ -324,7 +355,11 @@ def render_prompts(definition: ExperimentDefinition, persona: dict, context: lis
         if task.ask_rationale:
             shape["rationale"] = "<one or two sentences>"
     lines += ["", "Respond with a single JSON object and nothing else, in this shape:", json.dumps(shape, ensure_ascii=False)]
-    return persona["persona_card"], "\n".join(lines)
+    system_text = persona["persona_card"]
+    extra_card = persona.get("socioeconomic_card")
+    if extra_card:
+        system_text = f"{system_text}\n\n{extra_card}"
+    return system_text, "\n".join(lines)
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -347,6 +382,14 @@ def parse_response(text: str | None, task: TaskSpec) -> dict:
             return {"valid": False, "error": "response is not valid JSON"}
     if not isinstance(payload, dict):
         return {"valid": False, "error": "response JSON is not an object"}
+    conf = payload.get("confidence")
+    u_reason = payload.get("uncertainty_reason")
+    extra_conf: dict = {}
+    if isinstance(conf, (int, float)) and not isinstance(conf, bool):
+        extra_conf["confidence"] = max(0.0, min(1.0, float(conf)))
+    if isinstance(u_reason, str) and u_reason.strip():
+        extra_conf["uncertainty_reason"] = u_reason.strip()
+
     if task.response_type == "free_text":
         answer = payload.get("answer") or payload.get("text") or payload.get("response")
         if not answer or answer == "open_response":
@@ -355,7 +398,7 @@ def parse_response(text: str | None, task: TaskSpec) -> dict:
             return {"valid": False, "error": "answer must be a non-empty free-text response"}
         rationale = payload.get("rationale")
         return {"valid": True, "answer": answer.strip(), "choice": answer.strip(),
-                "rationale": rationale if isinstance(rationale, str) else None}
+                "rationale": rationale if isinstance(rationale, str) else None, **extra_conf}
 
     choice = payload.get("choice")
     ids = [o.id for o in task.options]
@@ -364,7 +407,7 @@ def parse_response(text: str | None, task: TaskSpec) -> dict:
     other = payload.get("other_text") if task.allow_other_text and choice == "other" else None
     rationale = payload.get("rationale")
     return {"valid": True, "choice": choice, "other_text": other if isinstance(other, str) else None,
-            "rationale": rationale if isinstance(rationale, str) else None}
+            "rationale": rationale if isinstance(rationale, str) else None, **extra_conf}
 
 
 def example_fare_definition(cohort_id: str, seed: int = 7) -> dict:

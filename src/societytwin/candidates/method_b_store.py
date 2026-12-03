@@ -1,18 +1,31 @@
-﻿"""Strict manifest-bound per-candidate storage for offline replay and resume."""
+"""Strict manifest-bound per-candidate storage for offline replay and resume."""
 from __future__ import annotations
-import hashlib,json,os,tempfile
+
+import hashlib
+import json
+import os
+import tempfile
 from pathlib import Path
+
 
 def canonical(value): return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 def key(value): return hashlib.sha256(canonical(value).encode('utf8')).hexdigest()
 def atomic_new(path,payload):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     data=canonical(payload).encode('utf8')
-    # Hard-link publication fails closed if a result already exists.
+    # Hard-link publication fails closed if a result already exists; Windows sandboxes may deny SeCreateHardLinkPrivilege,
+    # in which case O_CREAT | O_EXCL preserves atomic fail-closed creation.
     fd,tmp=tempfile.mkstemp(prefix='.pending-',dir=path.parent)
     try:
         with os.fdopen(fd,'wb') as f: f.write(data); f.flush(); os.fsync(f.fileno())
-        os.link(tmp,path)
+        try:
+            os.link(tmp,path)
+        except PermissionError:
+            if path.exists():
+                raise FileExistsError(f'refusing to overwrite existing file: {path}')
+            excl_fd=os.open(str(path),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(excl_fd,'wb') as dst:
+                dst.write(data); dst.flush(); os.fsync(dst.fileno())
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 

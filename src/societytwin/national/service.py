@@ -13,6 +13,13 @@ import threading
 from pathlib import Path
 
 from societytwin.common import canonical_hash, new_id, redact, sha256_bytes, utc_now
+from societytwin.agents.baselines import compare_three_engines
+from societytwin.agents.router import NativeRouterBackend, render_paraphrased_prompts
+from societytwin.enrichment.socioeconomic import (
+    enrich_resident_socioeconomic,
+    load_provincial_socioeconomic_table,
+    province_economic_prompt_context,
+)
 from societytwin.errors import conflict, invalid, not_found, unavailable
 from societytwin.national import GENERATOR_VERSION
 from societytwin.national import geography as geo
@@ -34,7 +41,7 @@ from societytwin.national.runner import (RUNNER_VERSION, CallRequest, MatraixBac
                                          credentials_for, execute, load_prices, provider_env_names)
 from societytwin.national.sources import BUILDER_VERSION, build_controls
 from societytwin.national.store import PopulationFilter, PopulationStore, distribution, dumps, page, province_breakdown, pyramid
-from societytwin.national.validation import ValidationTolerances, summarize, validate
+from societytwin.national.validation import ValidationTolerances, summarize, validate, validate_heldout_tables
 from societytwin.national.vocab import VOCABULARIES, Evidence
 
 SUMMARY_FIELDS = ("age_group", "sex", "marital_status", "education_level", "labour_status", "household_size_class",
@@ -248,6 +255,29 @@ class NationalService:
             report["provinces"] = [p for p in report["provinces"] if p["province_code"] == code]
         if "dependency_validation" not in report and loaded.table.num_rows > 0:
             report["dependency_validation"] = self._dependency_validation(loaded)
+        return json.loads(dumps(report))
+
+    def heldout_validation(
+        self,
+        population_id: str,
+        *,
+        target_reference_year: int | None = None,
+        province_code: str | None = None,
+    ) -> dict:
+        loaded = self._load(population_id)
+        provinces: list[str] | None = None
+        if province_code:
+            try:
+                provinces = [geo.normalize_code(province_code)]
+            except geo.UnknownProvince as exc:
+                raise not_found("unknown_province", str(exc)) from exc
+        report = validate_heldout_tables(
+            loaded.columns(),
+            loaded.manifest,
+            self.store(),
+            target_reference_year=target_reference_year,
+            province_codes=provinces,
+        )
         return json.loads(dumps(report))
 
     def _dependency_validation(self, loaded) -> dict:
@@ -508,6 +538,48 @@ class NationalService:
         notes = [f"{geo.province(code).name}: indicator(s) {missing} not available; omitted from the prompt (never invented)."] if missing else []
         return out, notes
 
+    def _prepare_persona_prompt(self, d: ExperimentDefinition, rec: dict, p: dict, code: str, loaded, store: ControlStore | None) -> tuple[dict, str, str, list[str], dict]:
+        """Prepare optional socioeconomic persona card and merged environment context consistently for plan & execute."""
+        context, notes = self._context(store, code, loaded.manifest["reference_year"], d.environment.context_indicators)
+        member_extra: dict = {}
+        persona_out = p
+        if getattr(d.persona, "include_socioeconomic", False):
+            se_table = load_provincial_socioeconomic_table(
+                str(self.settings.tuik_package_dir),
+                reference_year=loaded.manifest["reference_year"],
+            )
+            prov_stats = se_table.get(str(code).zfill(2))
+            enriched = enrich_resident_socioeconomic(rec, prov_stats=prov_stats, seed=loaded.manifest["seed"])
+            member_extra = {
+                k: enriched.get(k)
+                for k in (
+                    "income_quintile",
+                    "income_band",
+                    "ses_score",
+                    "car_ownership",
+                    "occupation_or_student_status",
+                    "concession_eligible",
+                )
+            }
+            card = "\n".join([
+                "Socioeconomic & mobility context (REGIONAL_SURVEY_INFERENCE / rule-constrained, province-anchored):",
+                f"- Income quintile: Q{enriched['income_quintile']} ({enriched['income_band']}, est. {enriched['estimated_monthly_disposable_income_try']:,.0f} TRY/mo)",
+                f"- Socioeconomic index (SES): {enriched['ses_score']:.1f}",
+                f"- Occupation / status: {enriched['occupation_or_student_status']}",
+                f"- Household car access: {'Yes' if enriched['car_ownership'] else 'No'}",
+                f"- Transit concession: {enriched['concession_reason']}",
+            ])
+            persona_out = {**p, "socioeconomic_card": card}
+            econ_ctx = province_economic_prompt_context(
+                self.settings.tuik_package_dir,
+                code,
+                reference_year=loaded.manifest["reference_year"],
+            )
+            seen_ids = {c["indicator_id"] for c in context}
+            context = [*context, *(c for c in econ_ctx if c["indicator_id"] not in seen_ids)]
+        system, user = render_prompts(d, persona_out, context, geo.province(code).name)
+        return persona_out, system, user, notes, member_extra
+
     def plan(self, experiment_id: str) -> dict:
         exp, d = self._definition(experiment_id)
         cohort = self.cohort(d.cohort.cohort_id)
@@ -548,12 +620,22 @@ class NationalService:
                     if issue == "province_outside_scope":
                         outside_provinces.add(rec["province_code"])
             code = d.environment.province_code or rec["province_code"]
-            context, notes = self._context(store, code, loaded.manifest["reference_year"], d.environment.context_indicators)
+            p, system, user, notes, _ = self._prepare_persona_prompt(d, rec, p, code, loaded, store)
             ctx_notes.extend(n for n in notes if n not in ctx_notes)
-            system, user = render_prompts(d, p, context, geo.province(code).name)
-            chars += len(system) + len(user)
-            prompt_hashes.append({"synthetic_id": rec["synthetic_id"], "system_sha256": sha256_bytes(system.encode()),
-                                  "user_sha256": sha256_bytes(user.encode())})
+            paraphrase_variants = getattr(d.model, "paraphrase_variants", 1)
+            variants = render_paraphrased_prompts(system, user, paraphrase_count=paraphrase_variants)
+            chars += sum(len(vs) + len(vu) for _, vs, vu in variants)
+            hash_entry = {
+                "synthetic_id": rec["synthetic_id"],
+                "system_sha256": sha256_bytes(system.encode()),
+                "user_sha256": sha256_bytes(user.encode()),
+            }
+            if paraphrase_variants > 1:
+                hash_entry["paraphrase_hashes"] = [
+                    {"paraphrase_index": p_idx, "system_sha256": sha256_bytes(vs.encode()), "user_sha256": sha256_bytes(vu.encode())}
+                    for p_idx, vs, vu in variants
+                ]
+            prompt_hashes.append(hash_entry)
             if first_prompt is None:
                 first_prompt = {"synthetic_id": rec["synthetic_id"], "system": system, "user": user}
             personas.append({"persona_id": p["persona_id"], "synthetic_id": rec["synthetic_id"], "province_code": rec["province_code"],
@@ -582,6 +664,25 @@ class NationalService:
                 if scope_counts.get(missing):
                     block(f"scenario_{missing}", f"{scope_counts[missing]} sampled persona(s) lack the value needed to check "
                                                  f"scenario scope ({missing.split('_')[0]}); they are never assumed eligible.")
+            for ref_attr, label in (
+                ("sexes", "sex"),
+                ("marital_statuses", "marital_status"),
+                ("education_levels", "education_level"),
+                ("urbanicities", "urbanicity"),
+            ):
+                allowed_vals = getattr(ref, ref_attr, None)
+                if scope_counts.get(f"{label}_outside_scope"):
+                    block(
+                        f"scenario_{label}_mismatch",
+                        f"Scenario '{ref.scenario_id}' restricts {label} to {allowed_vals}, "
+                        f"but {scope_counts[f'{label}_outside_scope']} sampled persona(s) are outside scope.",
+                    )
+                if scope_counts.get(f"{label}_missing"):
+                    block(
+                        f"scenario_{label}_missing",
+                        f"{scope_counts[f'{label}_missing']} sampled persona(s) lack {label} needed to check "
+                        f"scenario scope; they are never assumed eligible.",
+                    )
             missing_req_attrs = sorted(
                 issue.split(":", 1)[1]
                 for issue in scope_counts
@@ -603,7 +704,8 @@ class NationalService:
         param_issues = scenario_parameter_issues(d)
         if param_issues:
             block("scenario_parameter_inconsistency", " ".join(param_issues))
-        planned_calls = n * d.execution.repetitions
+        paraphrase_variants = getattr(d.model, "paraphrase_variants", 1)
+        planned_calls = n * d.execution.repetitions * paraphrase_variants
         max_calls = planned_calls * d.execution.max_attempts
         if n > self.settings.max_agents_per_run:
             block("too_many_agents", f"{n} active personas exceed this installation's limit of {self.settings.max_agents_per_run} per run.")
@@ -615,15 +717,19 @@ class NationalService:
             block("minors_in_adult_task", f"{minors} sampled record(s) are under {ADULT_AGE}. Add 'adult_only' (or an age minimum ≥ "
                                           f"{ADULT_AGE}) to the cohort filters; children are never used for adult tasks.")
         backend = d.model.backend
-        live = backend == "matraix" and d.model.transport == "live"
+        live = backend in ("matraix", "native_async") and d.model.transport == "live"
         prices = load_prices(self.settings.model_price_table)
         tokens_in = math.ceil(chars / 4) if n else 0
         if backend == "stub":
             cost, cost_basis = 0.0, "No provider calls (stub backend)."
             warnings.append(STUB_NOTICE)
         elif not live:
-            cost, cost_basis = 0.0, "No provider calls (MatrAIx fake transport)."
-            warnings.append("MatrAIx fake transport: answers are MatrAIx's schema-valid placeholders, identical for every persona.")
+            if backend == "native_async":
+                cost, cost_basis = 0.0, "No provider calls (native async fake transport)."
+                warnings.append("Native async fake transport: offline deterministic structured preview, not a model prediction.")
+            else:
+                cost, cost_basis = 0.0, "No provider calls (MatrAIx fake transport)."
+                warnings.append("MatrAIx fake transport: answers are MatrAIx's schema-valid placeholders, identical for every persona.")
         else:
             price = prices.get(d.model.model or "")
             if price:
@@ -647,8 +753,9 @@ class NationalService:
         if live:
             if not self.settings.live_execution_enabled:
                 block("live_execution_disabled", "Live provider execution is disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not set).")
-            if not credentials_for(d.model.model):
-                block("credentials_missing", f"No key for this provider in the API server's environment ({', '.join(provider_env_names(d.model.model)) or 'unknown provider'}).")
+            req_envs = provider_env_names(d.model.model)
+            if req_envs and not credentials_for(d.model.model):
+                block("credentials_missing", f"No key for this provider in the API server's environment ({', '.join(req_envs)}).")
         for field, count in sorted(unavailable_counts.items()):
             warnings.append(f"{field} has no source for {count} of {n} personas; it is not shown to the model for them.")
         profiles = loaded.manifest["profiles"]
@@ -706,8 +813,8 @@ class NationalService:
                                                "kind": "execute", "idempotency_key": idempotency_key})
         except ValueError as exc:
             raise conflict("plan_already_ran", str(exc)) from exc
-        if created and d.model.backend == "stub":
-            self.execute_run(run["run_id"], worker_id="inline")  # offline and instantaneous; executed in the request
+        if created and d.model.backend in ("stub", "native_async"):
+            self.execute_run(run["run_id"], worker_id="inline")  # executes offline/async natively in request
         return {"run": self._run_view(self.db.run(run["run_id"])), "created": created}
 
     def replay(self, run_id: str, idempotency_key: str) -> dict:
@@ -759,12 +866,12 @@ class NationalService:
         run_dir.mkdir(parents=True, exist_ok=False)
         requests, members = [], {}
         build_selected = experiment_persona_builder(loaded, d.persona)
+        paraphrase_variants = getattr(d.model, "paraphrase_variants", 1)
         for m in sample["members"]:
             rec = loaded.record(m["synthetic_id"])
             p = build_selected(m["synthetic_id"])
             code = d.environment.province_code or rec["province_code"]
-            context, _ = self._context(store, code, loaded.manifest["reference_year"], d.environment.context_indicators)
-            system, user = render_prompts(d, p, context, geo.province(code).name)
+            p, system, user, _, member_extra = self._prepare_persona_prompt(d, rec, p, code, loaded, store)
             if d.scenario_ref is not None:
                 issues = scenario_scope_issues(d.scenario_ref, rec)
                 if issues or d.scenario_ref.unenforced_filters:
@@ -772,18 +879,49 @@ class NationalService:
             param_issues = scenario_parameter_issues(d)
             if param_issues:
                 raise RuntimeError(f"Scenario parameter inconsistency during execution: {' '.join(param_issues)}")
-            members[rec["synthetic_id"]] = {**{f: rec.get(f) for f in GROUPABLE}, "analysis_weight": m["analysis_weight"]}
+            members[rec["synthetic_id"]] = {
+                **{f: rec.get(f) for f in GROUPABLE},
+                "age": rec.get("age"),
+                **member_extra,
+                "analysis_weight": m["analysis_weight"],
+            }
+            variants = render_paraphrased_prompts(system, user, paraphrase_count=paraphrase_variants)
             for k in range(1, d.execution.repetitions + 1):
-                requests.append(CallRequest(f"{p['persona_id']}:{k}", p, k, 1, system, user))
+                for p_idx, vs, vu in variants:
+                    req_key = f"{p['persona_id']}:{k}" if paraphrase_variants == 1 else f"{p['persona_id']}:{k}:p{p_idx}"
+                    requests.append(CallRequest(req_key, p, k, 1, vs, vu, paraphrase_index=p_idx))
         hashes = {h["synthetic_id"]: h for h in plan["prompt_hashes"]}
         for r in requests:
             h = hashes.get(r.persona["synthetic_id"])
-            if not h or h["system_sha256"] != sha256_bytes(r.system.encode()) or h["user_sha256"] != sha256_bytes(r.user.encode()):
+            if not h:
                 raise RuntimeError("Rendered prompts differ from the reviewed plan (inputs changed); review a new plan.")
+            if r.paraphrase_index == 0:
+                exp_sys, exp_usr = h["system_sha256"], h["user_sha256"]
+            else:
+                ph = next((x for x in (h.get("paraphrase_hashes") or []) if x["paraphrase_index"] == r.paraphrase_index), None)
+                if ph is None:
+                    raise RuntimeError("Rendered paraphrase prompt missing from reviewed plan.")
+                exp_sys, exp_usr = ph["system_sha256"], ph["user_sha256"]
+            if exp_sys != sha256_bytes(r.system.encode()) or exp_usr != sha256_bytes(r.user.encode()):
+                raise RuntimeError("Rendered prompts differ from the reviewed plan (inputs changed); review a new plan.")
+        prices = load_prices(self.settings.model_price_table)
         if run["kind"] == "replay":
             backend = ReplayBackend(d, self.db.cache_get)
         elif d.model.backend == "stub":
             backend = StubBackend(d)
+        elif d.model.backend == "native_async":
+            live = d.model.transport == "live"
+            if live and not self.settings.live_execution_enabled:
+                raise RuntimeError("Live execution is disabled.")
+            req_envs = provider_env_names(d.model.model)
+            if live and req_envs and not credentials_for(d.model.model):
+                raise RuntimeError("Provider credentials are missing.")
+            backend = NativeRouterBackend(
+                d,
+                run_dir=run_dir,
+                prices=prices,
+                temperature_scale=d.model.temperature_scale or 1.0,
+            )
         else:
             live = d.model.transport == "live"
             if live and not self.settings.live_execution_enabled:
@@ -792,12 +930,30 @@ class NationalService:
             if live and not creds:
                 raise RuntimeError("Provider credentials are missing.")
             backend = MatraixBackend(d, self.runtime, run_dir, self.settings, creds)
-        outcome = execute(d, requests, backend, load_prices(self.settings.model_price_table),
+        outcome = execute(d, requests, backend, prices,
                           None if run["kind"] == "replay" else self.db.cache_put)
         self.db.insert_responses(run["run_id"], outcome.responses)
         finals = [r for r in outcome.responses if r["is_final"]]
         option_ids = [o.id for o in d.task.options]
-        agg = aggregate(finals, members, option_ids, d.execution.repetitions)
+        eff_reps = max(1, d.execution.repetitions * paraphrase_variants)
+        agg = aggregate(finals, members, option_ids, eff_reps)
+        three_engine_cmp = None
+        if d.task.response_type == "single_choice" and option_ids:
+            # Pair modal/first final choice per member with Rule and Logit baselines on identical cohort
+            by_sid: dict[str, str | None] = {}
+            for row in finals:
+                if row["status"] == "ok" and row["synthetic_id"] not in by_sid:
+                    by_sid[row["synthetic_id"]] = row.get("choice")
+            ordered_sids = list(members.keys())
+            tariff_pct = next((p.value for p in d.scenario.parameters if p.name == "tariff_change_percent" and isinstance(p.value, (int, float))), None)
+            three_engine_cmp = compare_three_engines(
+                [members[sid] for sid in ordered_sids],
+                option_ids,
+                [by_sid.get(sid) for sid in ordered_sids],
+                tariff_change_pct=float(tariff_pct) if tariff_pct is not None else None,
+                engine_label=backend.name,
+                temperature=d.model.temperature_scale or 1.0,
+            )
         ok = agg["valid_responses"]
         state = ("budget_stopped" if outcome.budget_stopped else "completed" if ok == len(finals) and finals
                  else "completed_with_errors" if ok else "failed")
@@ -808,7 +964,7 @@ class NationalService:
         summary = {"backend": backend.name, "backend_label": backend.label, "calls_attempted": outcome.calls_attempted,
                    "provider_calls": outcome.provider_calls, "personas": len(members), "final_responses": len(finals),
                    "valid_responses": ok, "status_counts": agg["status_counts"], "usage": usage, "errors": outcome.errors[:20],
-                   "overall": agg["overall"]}
+                   "overall": agg["overall"], "three_engine_comparison": three_engine_cmp}
         manifest = self._run_manifest(run, exp, d, plan, loaded, sample, backend, summary, store)
         (run_dir / "manifest.json").write_text(dumps(manifest, indent=1) + "\n", encoding="utf-8")
         with (run_dir / "responses.jsonl").open("w", encoding="utf-8") as handle:
@@ -894,7 +1050,7 @@ class NationalService:
         except Exception:
             pass
         from scenarios.summary import generate_result_text_summary
-        is_live_exp = d.model.transport == "live" and d.model.backend == "matraix"
+        is_live_exp = d.model.transport == "live" and d.model.backend in ("matraix", "native_async")
         allow_llm = bool(self.settings.live_execution_enabled and is_live_exp)
         return generate_result_text_summary(exp["definition"], rows, agg, allow_llm=allow_llm)
 
@@ -911,13 +1067,23 @@ class NationalService:
             rec = loaded.record(m["synthetic_id"])
             members[m["synthetic_id"]] = {**{f: rec.get(f) for f in GROUPABLE}, "analysis_weight": m["analysis_weight"]}
         finals = self.db.responses(run_id, final_only=True)
+        eff_reps = max(1, d.execution.repetitions * getattr(d.model, "paraphrase_variants", 1))
         try:
-            out = aggregate(finals, members, [o.id for o in d.task.options], d.execution.repetitions, group_by, min_group)
+            out = aggregate(
+                finals,
+                members,
+                [o.id for o in d.task.options],
+                eff_reps,
+                group_by,
+                min_group,
+                scenario_id=d.scenario_ref.scenario_id if d.scenario_ref else None,
+            )
         except ValueError as exc:
             raise invalid("invalid_group_by", str(exc)) from exc
         out["options"] = [o.model_dump() for o in d.task.options]
         out["is_stub"] = (run.get("summary") or {}).get("backend") == "stub"
         out["is_placeholder"] = d.model.transport == "fake"
+        out["three_engine_comparison"] = (run.get("summary") or {}).get("three_engine_comparison")
         return out
 
     def runs(self) -> dict:
@@ -1030,10 +1196,60 @@ class NationalService:
 
         return execute_university_query_workbench(self, req)
 
+    def calibrate_university_model(self, req) -> dict:
+        from societytwin.national.university_service import calibrate_university_workbench
+
+        return calibrate_university_workbench(self, req)
+
+    def backtest_university_model(self, req) -> dict:
+        from societytwin.national.university_service import backtest_university_workbench
+
+        return backtest_university_workbench(self, req)
+
+    def backtest_demographic_forecast(self, req) -> dict:
+        from societytwin.national.university_service import backtest_demographics_workbench
+
+        return backtest_demographics_workbench(self, req)
+
+    def evaluate_behavioral_gates(self, req) -> dict:
+        from societytwin.national.university_service import evaluate_behavioral_gates_workbench
+
+        return evaluate_behavioral_gates_workbench(self, req)
+
     def list_university_query_runs(self) -> dict:
         from societytwin.national.university_service import list_university_query_runs_workbench
 
         return list_university_query_runs_workbench(self)
+
+    def calibrate_university_retention(self, req) -> dict:
+        from societytwin.national.university_service import run_university_retention_calibrate_workbench
+
+        return run_university_retention_calibrate_workbench(self, req)
+
+    def backtest_university_retention(self, req) -> dict:
+        from societytwin.national.university_service import run_university_retention_backtest_workbench
+
+        return run_university_retention_backtest_workbench(self, req)
+
+    def register_prospective_forecast(self, req) -> dict:
+        from societytwin.national.university_service import register_prospective_forecast_workbench
+
+        return register_prospective_forecast_workbench(self, req)
+
+    def list_prospective_forecasts(self, domain: str | None = None, status: str | None = None) -> dict:
+        from societytwin.national.university_service import list_prospective_forecasts_workbench
+
+        return list_prospective_forecasts_workbench(self, domain=domain, status=status)
+
+    def score_prospective_forecast(self, record_id: str, req) -> dict:
+        from societytwin.national.university_service import score_prospective_forecast_workbench
+
+        return score_prospective_forecast_workbench(self, record_id, req)
+
+    def project_confidence_scorecard(self, population_id: str | None = None) -> dict:
+        from societytwin.national.university_service import get_project_confidence_scorecard_workbench
+
+        return get_project_confidence_scorecard_workbench(self, population_id=population_id)
 
     def get_university_query_run(self, run_id: str) -> dict:
         from societytwin.national.university_service import get_university_query_run_workbench

@@ -49,7 +49,17 @@ def scenario_dirs_for_state(state_dir: Path | None = None) -> tuple[list[Path] |
 # Question types the national experiment runtime (TaskSpec) can execute.
 EXECUTABLE_QUESTION_TYPES = frozenset({"single_choice", "free_text"})
 # PopulationFilterConfig fields enforced by the runtime through ExperimentDefinition.scenario_ref.
-_ENFORCED_FILTERS = {"minimum_age", "maximum_age", "province_codes", "adult_only", "required_attributes"}
+_ENFORCED_FILTERS = {
+    "minimum_age",
+    "maximum_age",
+    "province_codes",
+    "sexes",
+    "marital_statuses",
+    "education_levels",
+    "urbanicities",
+    "adult_only",
+    "required_attributes",
+}
 
 
 class UnsupportedQuestionTypeError(ValueError):
@@ -311,6 +321,10 @@ def scenario_to_experiment_definition(
             "province_codes": list(tp.province_codes) if tp.province_codes else [scenario.location.province_code],
             "minimum_age": tp.minimum_age,
             "maximum_age": tp.maximum_age,
+            "sexes": list(tp.sexes) if tp.sexes else None,
+            "marital_statuses": list(tp.marital_statuses) if tp.marital_statuses else None,
+            "education_levels": list(tp.education_levels) if tp.education_levels else None,
+            "urbanicities": list(getattr(tp, "urbanicities", None)) if getattr(tp, "urbanicities", None) else None,
             "required_attributes": list(tp.required_attributes),
             "unenforced_filters": unenforced,
         },

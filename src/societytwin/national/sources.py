@@ -31,12 +31,18 @@ import yaml
 
 from societytwin.common import sha256_bytes, sha256_file, utc_now
 from societytwin.national import geography as geo
-from societytwin.national.controls import (TABLE_KINDS, ContextRow, ControlRow, ControlsError, ControlStore, TableMeta, parse_period,
-                                          validate_row)
+from societytwin.national.controls import (TABLE_KINDS, ContextRow, ControlRow, ControlsError, ControlStore, TableMeta,
+                                           is_sub_annual_period, parse_period, validate_row)
 from societytwin.national.vocab import AGE_GROUPS, MARITAL, SEX, VOCABULARIES, ValueStatus, band_bounds, label_key
 
 BUILDER_VERSION = "controls-builder-2.0"
-PACKAGE_METADATA_FILES = ("data_catalog.csv", "variable_metadata.csv", "coverage_report.csv", "not_province_level.csv")
+PACKAGE_METADATA_FILES = (
+    "data_catalog.csv",
+    "variable_metadata.csv",
+    "coverage_report.csv",
+    "not_province_level.csv",
+    "excluded_sources.csv",
+)
 WIDE_SUFFIX = "_wide"  # <dataset>_wide.csv: the same values, one column per indicator (verified, never imported)
 DEFAULT_MARKERS = {
     ValueStatus.NOT_REPORTED: ["", "-", "–", "..", "...", "na", "n/a", "nan"],
@@ -239,6 +245,7 @@ def _legacy_context(path: Path, result: AdapterResult, repo_root: Path) -> None:
 _ALIASES = {
     "province_code": ("province_code", "il_kodu", "plate_code"),
     "province_name": ("province_name", "il", "il_adi", "province"),
+    "district_name": ("district_name", "ilce", "ilce_adi", "district", "sub_region", "line_name"),
     "nuts3_code": ("nuts3_code", "nuts3", "ibbs3", "ibbs_duzey3"),
     "year": ("year", "yil", "period", "reference_period"),
     "indicator": ("indicator", "gosterge", "variable"),
@@ -369,9 +376,14 @@ def _codes_in(text: str | None) -> set[str] | None:
     """Province codes listed in a catalog cell such as '03 (Afyonkarahisar); 08 (Artvin)'. None when absent."""
     if text is None:
         return None
-    if text.strip().lower() in ("", "none", "-", "yok"):
+    stripped = text.strip()
+    lowered = stripped.lower()
+    if lowered in ("", "none", "-", "yok"):
         return set()
-    return {geo.normalize_code(c) for c in re.findall(r"(?<!\d)(\d{1,2})(?!\d)", text)}
+    # Ignore prose descriptions of sub-provincial coverage counts (e.g., "25 Ankara districts/divisions covered").
+    if any(w in lowered for w in ("district", "ilçe", "ilce", "division", "ankara-specific")):
+        return None
+    return {geo.normalize_code(c) for c in re.findall(r"(?<!\d)(\d{1,2})(?!\d)", stripped)}
 
 
 def _claimed_periods(text: str | None) -> dict | None:
@@ -441,6 +453,7 @@ class _DatasetInfo:
     dataset: str
     files: set = field(default_factory=set)
     provinces: set = field(default_factory=set)
+    districts: set = field(default_factory=set)
     periods: set = field(default_factory=set)
     indicators: set = field(default_factory=set)
     units: set = field(default_factory=set)
@@ -553,7 +566,12 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
                     reject(info, ref, "empty indicator")
                     continue
                 unit = rec[cols["unit"]].strip() if cols["unit"] else ""
-                key = (dataset, p.code, period, indicator)
+                sub_geo = (
+                    " ".join(rec[cols["district_name"]].split())
+                    if cols["district_name"] and rec.get(cols["district_name"])
+                    else ""
+                )
+                key = (dataset, p.code, sub_geo, period, indicator)
                 if key in seen_keys:
                     if seen_keys[key] != value:
                         conflicting += 1
@@ -569,46 +587,49 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
                 else:
                     obs_type = "observed"
                 source_id = f"tuik_pkg:{dataset}"
-                year = start if start == end else None
+                year = start if (start == end and not is_sub_annual_period(period)) else None
                 control_row = None
                 try:
-                    for rule in rule_by_dataset.get(dataset, []):
-                        m = rule["_re"].fullmatch(indicator)
-                        if m:
-                            if year is None:
-                                raise ValueError(f"control tables need a single reference year, not the period {period!r}")
-                            if obs_type != "observed":
-                                raise ValueError("projections cannot become control cells")
-                            allowed = rule.get("source_units") or ["person", "persons", "kişi"]
-                            if unit and unit not in allowed:
-                                raise ValueError(f"unit {unit!r} is not a person count ({allowed})")
-                            control_row = _rule_row(rule, m, p, year, value, status, source_id, ref)
-                            problem = _verify_labels(rule, control_row, dataset, indicator, vm, verified_labels, label_checks)
-                            if problem:
-                                raise ValueError(problem)
-                            break
-                        if year is None or status != ValueStatus.OBSERVED:
-                            continue
-                        for i, pattern in enumerate(rule["_totals"]):
-                            t = pattern.fullmatch(indicator)
-                            if t:
-                                totals.setdefault((rule["table"], dataset, i), {})[(p.code, year, *_group_codes(rule, t.groupdict()))] = value
-                        res = rule["_residual"].fullmatch(indicator) if rule["_residual"] is not None else None
-                        if res:
-                            bucket = residuals.setdefault((rule["table"], dataset), {})
-                            k = (p.code, year, *_group_codes(rule, res.groupdict()))
-                            bucket[k] = bucket.get(k, 0.0) + value
+                    if not sub_geo:
+                        for rule in rule_by_dataset.get(dataset, []):
+                            m = rule["_re"].fullmatch(indicator)
+                            if m:
+                                if year is None:
+                                    raise ValueError(f"control tables need a single reference year, not the period {period!r}")
+                                if obs_type != "observed":
+                                    raise ValueError("projections cannot become control cells")
+                                allowed = rule.get("source_units") or ["person", "persons", "kişi"]
+                                if unit and unit not in allowed:
+                                    raise ValueError(f"unit {unit!r} is not a person count ({allowed})")
+                                control_row = _rule_row(rule, m, p, year, value, status, source_id, ref)
+                                problem = _verify_labels(rule, control_row, dataset, indicator, vm, verified_labels, label_checks)
+                                if problem:
+                                    raise ValueError(problem)
+                                break
+                            if year is None or status != ValueStatus.OBSERVED:
+                                continue
+                            for i, pattern in enumerate(rule["_totals"]):
+                                t = pattern.fullmatch(indicator)
+                                if t:
+                                    totals.setdefault((rule["table"], dataset, i), {})[(p.code, year, *_group_codes(rule, t.groupdict()))] = value
+                            res = rule["_residual"].fullmatch(indicator) if rule["_residual"] is not None else None
+                            if res:
+                                bucket = residuals.setdefault((rule["table"], dataset), {})
+                                k = (p.code, year, *_group_codes(rule, res.groupdict()))
+                                bucket[k] = bucket.get(k, 0.0) + value
                 except ValueError as exc:
                     reject(info, ref, f"control rule {rule['table']} could not map {indicator!r}: {exc}")
                     continue
                 seen_keys[key] = value
-                file_keys[(p.code, period, indicator)] = value
+                file_keys[(p.code, sub_geo, period, indicator)] = value
                 if variables and not vm:
                     info.undefined_indicators.add(indicator)
                 if vm.get("unit") and unit and vm["unit"] != unit:
                     info.unit_mismatches[indicator] = (vm["unit"], unit)
                 info.accepted += 1
                 info.provinces.add(p.code)
+                if sub_geo:
+                    info.districts.add(sub_geo)
                 info.periods.add(period)
                 info.indicators.add(indicator)
                 info.cells.setdefault((indicator, period), set()).add(p.code)
@@ -627,8 +648,10 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
                     info.control_rows += 1
                     continue
                 theme = spec.get("domain") or _domain(vm.get("theme") or _pick(catalog.get(dataset, {}), _CATALOG_ALIASES["theme"]))
+                ctx_geo_level = "district" if sub_geo else "province"
+                ctx_geo_code = f"{p.code}:{sub_geo}" if sub_geo else p.code
                 result.context.append(ContextRow(_slug(f"{dataset}:{indicator}"), theme, vm.get("label_en") or indicator,
-                                                 vm.get("label_tr") or "", "province", p.code, year, value, status, unit,
+                                                 vm.get("label_tr") or "", ctx_geo_level, ctx_geo_code, year, value, status, unit,
                                                  source_id, ref, period, obs_type))
                 info.context_rows += 1
         wide_name = _pick(catalog.get(path.stem, {}), _CATALOG_ALIASES["wide_file"]) or f"{path.stem}{WIDE_SUFFIX}.csv"
@@ -803,6 +826,11 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
         limitations = []
         if len(info.provinces) < len(geo.PROVINCES):
             limitations.append(f"Covers {len(info.provinces)} of 81 provinces; uncovered provinces are STRUCTURALLY_UNAVAILABLE, not zero.")
+        if info.districts:
+            limitations.append(
+                f"Sub-provincial dataset covering {len(info.districts)} district(s)/division(s) within province(s) "
+                f"{', '.join(sorted(info.provinces))} (stored at geo_level='district')."
+            )
         if info.blank_values:
             limitations.append(f"{info.blank_values} blank value(s) are NOT_REPORTED (never zero). The package does not distinguish "
                                "confidentiality suppression from absence.")
@@ -827,10 +855,10 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
             "domain": spec.get("domain") or _domain(_pick(cat, _CATALOG_ALIASES["theme"])),
             "url": _pick(cat, _CATALOG_ALIASES["url"]), "publication_date": _pick(cat, _CATALOG_ALIASES["publication_date"]),
             "retrieval_date": _pick(cat, _CATALOG_ALIASES["retrieval_date"]),
-            "reference_years": sorted({parse_period(x)[1] for x in info.periods if parse_period(x)[1] == parse_period(x)[2]}),
+            "reference_years": sorted({parse_period(x)[1] for x in info.periods if parse_period(x)[1] == parse_period(x)[2] and not is_sub_annual_period(x)}),
             "reference_periods": sorted(info.periods, key=_period_key),
             "catalog_reference_years": _pick(cat, _CATALOG_ALIASES["reference_years"]),
-            "geographic_level": "province",
+            "geographic_level": "district" if info.districts else "province",
             "province_coverage": sorted(info.provinces), "missing_provinces": sorted({p.code for p in geo.PROVINCES} - info.provinces),
             "variables": sorted(info.indicators)[:200], "variable_count": len(info.indicators),
             "variable_metadata": {i: {k: var_meta(ds, i).get(k) for k in ("label_tr", "label_en", "unit", "source_table")}
@@ -928,7 +956,9 @@ def _verify_wide(path: Path, long_values: dict[tuple, float | None], markers: di
     seen = set()
     with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
-        id_cols = {"province_code", "province_name", "nuts3_code", "year"}
+        header = reader.fieldnames or []
+        district_col = _column(header, _ALIASES["district_name"])
+        id_cols = {"province_code", "province_name", "nuts3_code", "year"} | ({district_col} if district_col else set())
         for rec in reader:
             try:
                 code = geo.normalize_code(rec["province_code"])
@@ -936,10 +966,11 @@ def _verify_wide(path: Path, long_values: dict[tuple, float | None], markers: di
             except (ValueError, KeyError, geo.UnknownProvince):
                 mismatches += 1
                 continue
+            sub_geo = " ".join(rec[district_col].split()) if district_col and rec.get(district_col) else ""
             for col, raw in rec.items():
                 if col in id_cols or col is None:
                     continue
-                key = (code, period, col)
+                key = (code, sub_geo, period, col)
                 try:
                     value, _ = parse_value(raw or "", markers)
                 except ValueError:

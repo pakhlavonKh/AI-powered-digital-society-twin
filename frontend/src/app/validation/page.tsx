@@ -7,6 +7,12 @@ import { PageHeader } from "@/components/PageHeader";
 import { ErrorState, Loading } from "@/components/States";
 import { StatTile } from "@/components/StatTile";
 import { Badge } from "@/components/StatusBadge";
+import {
+  BehavioralGatesPanel,
+  DemographicBacktestPanel,
+  HeldoutValidationPanel,
+  ProjectScorecardPanel,
+} from "@/components/national/ValidationSuites";
 import { v2, type TableFit, type ValidationReport } from "@/lib/api/v2";
 import { fmtInt, fmtPct, fmtPp } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
@@ -59,85 +65,113 @@ function TableCard({ t, label }: { t: TableFit; label: (field: string, code: str
 }
 
 function Validation({ populationId }: { populationId: string }) {
+  const [activeTab, setActiveTab] = useState<"source" | "heldout" | "cqr" | "gates" | "scorecard">("source");
   const [province, setProvince] = useState("");
   const labels = useLabels();
   const report = useApi(`v2:val:${populationId}`, (signal) => v2<ValidationReport>(`/populations/${populationId}/validation`, { signal }));
-  if (report.error) return <ErrorState error={report.error} onRetry={report.reload} what="validation" />;
-  if (!report.data) return <Loading what="validation report" />;
+  if (activeTab === "source" && report.error) return <ErrorState error={report.error} onRetry={report.reload} what="validation" />;
+  if (activeTab === "source" && !report.data) return <Loading what="validation report" />;
   const r = report.data;
-  const scopes = province ? r.provinces.filter((p) => p.province_code === province) : [];
-  const notImposed = (r.calibration ?? []).flatMap((c) => (c.margins_not_calibrated ?? []).map((d) => ({ ...d, province_code: c.province_code })));
+  const scopes = r && province ? r.provinces.filter((p) => p.province_code === province) : [];
+  const notImposed = (r?.calibration ?? []).flatMap((c) => (c.margins_not_calibrated ?? []).map((d) => ({ ...d, province_code: c.province_code })));
   const notImposedProvinces = new Set(notImposed.map((d) => d.province_code)).size;
   return (
     <div className="stack">
-      <Notice tone="info" title="Source-fit validation only.">{r.statement}</Notice>
-      <div className="tiles">
-        <StatTile label="Constraint violations" value={fmtInt(r.constraint_violations)} sub="Target: zero (any violation is a generator bug)" />
-        <StatTile label="Provinces validated" value={`${r.national.province_count} / ${r.national.province_reference_count}`} sub="Provinces with records" />
-        <StatTile label="Weight CV" value={r.weights.cv.toFixed(3)} sub={`Kish design effect ${r.weights.kish_design_effect.toFixed(3)}`} />
-        <StatTile label="Margins not imposed" value={fmtInt(notImposed.length)}
-          sub={notImposed.length ? `In ${notImposedProvinces} province${notImposedProvinces === 1 ? "" : "s"} with too few records; see table notes` : "Every control table was imposed on the weights"} />
-        <StatTile label="Method" value={r.method_version} />
+      <div className="row" role="tablist" aria-label="Validation views" style={{ gap: 8, flexWrap: "wrap" }}>
+        <button type="button" role="tab" aria-selected={activeTab === "source"} className={activeTab === "source" ? "button primary" : "button"} onClick={() => setActiveTab("source")}>
+          Source-Fit &amp; Joint Dependencies
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "heldout"} className={activeTab === "heldout" ? "button primary" : "button"} onClick={() => setActiveTab("heldout")}>
+          Held-Out Validation
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "cqr"} className={activeTab === "cqr" ? "button primary" : "button"} onClick={() => setActiveTab("cqr")}>
+          2024 → 2025 Demographic Backtest (CQR)
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "gates"} className={activeTab === "gates" ? "button primary" : "button"} onClick={() => setActiveTab("gates")}>
+          Behavioral &amp; Calibration Gates
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "scorecard"} className={activeTab === "scorecard" ? "button primary" : "button"} onClick={() => setActiveTab("scorecard")}>
+          Project Scorecard &amp; Pre-Registration
+        </button>
       </div>
-      <div className="field" style={{ maxWidth: 320 }}><label htmlFor="val-scope">Scope</label>
-        <select id="val-scope" value={province} onChange={(e) => setProvince(e.target.value)}>
-          <option value="">Türkiye (covered provinces combined)</option>
-          {r.provinces.map((p) => <option key={p.province_code} value={p.province_code}>{p.province_name}</option>)}
-        </select></div>
-      {!province ? (
-        <section className="card stack" aria-labelledby="nat-h"><h2 id="nat-h">Covered provinces combined</h2>
-          {r.national.note ? <Notice tone="warn">{r.national.note}</Notice> : null}
-          {r.national.tables.map((t) => <TableCard key={t.table_id} t={t} label={labels} />)}</section>
-      ) : scopes.map((s) => (
-        <section key={s.province_code} className="card stack" aria-labelledby={`p-${s.province_code}`}>
-          <h2 id={`p-${s.province_code}`}>{s.province_name} · {fmtInt(s.records)} records</h2>
-          {s.tables.map((t) => <TableCard key={t.table_id} t={t} label={labels} />)}
-          {s.fields_without_source.length ? <p className="small muted">Not validated (no source table): {s.fields_without_source.map((f) => f.field).join(", ")}.</p> : null}
-          {s.cross_source_checks.length ? <div className="table-wrap"><table><caption>Cross-source checks</caption><thead><tr><th>Check</th><th className="num">Root table</th><th className="num">Other source</th><th>Result</th></tr></thead>
-            <tbody>{s.cross_source_checks.map((c) => <tr key={c.name}><th>{c.name}<div className="small muted">{c.detail}</div></th><td className="num">{fmtInt(c.root_table)}</td><td className="num">{fmtInt(c.context)}</td>
-              <td>{c.passed ? <Badge tone="good" glyph="✓">Agree</Badge> : <Badge tone="crit" glyph="×">Differ by {fmtInt(c.difference)}</Badge>}</td></tr>)}</tbody></table></div> : null}
-        </section>
-      ))}
-      <section className="card" aria-labelledby="con-h"><h2 id="con-h">Logical constraints</h2>
-        <div className="table-wrap"><table><caption>Every rule runs on every record</caption><thead><tr><th>Rule</th><th>Description</th><th className="num">Checked</th><th className="num">Violations</th></tr></thead>
-          <tbody>{r.constraints.map((c) => <tr key={c.rule_id}><th><code>{c.rule_id}</code></th><td className="small">{c.description}</td><td className="num">{fmtInt(c.checked)}</td>
-            <td className="num">{c.violations ? <Badge tone="crit">{fmtInt(c.violations)}</Badge> : "0"}</td></tr>)}</tbody></table></div></section>
-      {r.dependency_validation ? (
-        <section className="card stack" aria-labelledby="dep-h">
-          <div className="card-head" style={{ marginBottom: 0 }}>
-            <h2 id="dep-h">Joint dependency &amp; structural checks</h2>
-            <Badge tone={r.dependency_validation.overall_status === "pass" ? "good" : r.dependency_validation.overall_status === "fail" ? "warn" : "neutral"}>
-              {r.dependency_validation.validator_version} · {r.dependency_validation.overall_status}
-            </Badge>
+
+      {activeTab === "heldout" ? <HeldoutValidationPanel populationId={populationId} /> : null}
+      {activeTab === "cqr" ? <DemographicBacktestPanel /> : null}
+      {activeTab === "gates" ? <BehavioralGatesPanel /> : null}
+      {activeTab === "scorecard" ? <ProjectScorecardPanel populationId={populationId} /> : null}
+
+      {activeTab === "source" && r ? (
+        <div className="stack">
+          <Notice tone="info" title="Source-fit validation only.">{r.statement}</Notice>
+          <div className="tiles">
+            <StatTile label="Constraint violations" value={fmtInt(r.constraint_violations)} sub="Target: zero (any violation is a generator bug)" />
+            <StatTile label="Provinces validated" value={`${r.national.province_count} / ${r.national.province_reference_count}`} sub="Provinces with records" />
+            <StatTile label="Weight CV" value={r.weights.cv.toFixed(3)} sub={`Kish design effect ${r.weights.kish_design_effect.toFixed(3)}`} />
+            <StatTile label="Margins not imposed" value={fmtInt(notImposed.length)}
+              sub={notImposed.length ? `In ${notImposedProvinces} province${notImposedProvinces === 1 ? "" : "s"} with too few records; see table notes` : "Every control table was imposed on the weights"} />
+            <StatTile label="Method" value={r.method_version} />
           </div>
-          <p className="small muted" style={{ margin: 0 }}>{r.dependency_validation.summary_reason}</p>
-          <div className="table-wrap">
-            <table>
-              <caption>Joint checks evaluate age × marital priors (national proxy) and structural gates without inventing unobserved empirical tables.</caption>
-              <thead><tr><th>Check</th><th>Scope</th><th>Status</th><th className="num">Evaluated</th><th className="num">TVD (records)</th><th>Findings</th></tr></thead>
-              <tbody>
-                {[...r.dependency_validation.supported_joint_checks, ...r.dependency_validation.unverified_relationships].map((chk) => (
-                  <tr key={chk.check_id}>
-                    <th><code>{chk.check_id}</code><div className="small muted">{chk.name}</div></th>
-                    <td className="small">{chk.scope_label}</td>
-                    <td><Badge tone={chk.status === "pass" ? "good" : chk.status === "fail" ? "warn" : "neutral"}>{chk.status}</Badge></td>
-                    <td className="num">{fmtInt(chk.evaluated_records)}</td>
-                    <td className="num">{chk.overall_tvd_records != null ? chk.overall_tvd_records.toFixed(4) : "–"}</td>
-                    <td className="small">{chk.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {r.dependency_validation.documented_discrepancies.length ? (
-            <p className="small muted" style={{ margin: 0 }}>Documented source discrepancies: {r.dependency_validation.documented_discrepancies.join(", ")}</p>
+          <div className="field" style={{ maxWidth: 320 }}><label htmlFor="val-scope">Scope</label>
+            <select id="val-scope" value={province} onChange={(e) => setProvince(e.target.value)}>
+              <option value="">Türkiye (covered provinces combined)</option>
+              {r.provinces.map((p) => <option key={p.province_code} value={p.province_code}>{p.province_name}</option>)}
+            </select></div>
+          {!province ? (
+            <section className="card stack" aria-labelledby="nat-h"><h2 id="nat-h">Covered provinces combined</h2>
+              {r.national.note ? <Notice tone="warn">{r.national.note}</Notice> : null}
+              {r.national.tables.map((t) => <TableCard key={t.table_id} t={t} label={labels} />)}</section>
+          ) : scopes.map((s) => (
+            <section key={s.province_code} className="card stack" aria-labelledby={`p-${s.province_code}`}>
+              <h2 id={`p-${s.province_code}`}>{s.province_name} · {fmtInt(s.records)} records</h2>
+              {s.tables.map((t) => <TableCard key={t.table_id} t={t} label={labels} />)}
+              {s.fields_without_source.length ? <p className="small muted">Not validated (no source table): {s.fields_without_source.map((f) => f.field).join(", ")}.</p> : null}
+              {s.cross_source_checks.length ? <div className="table-wrap"><table><caption>Cross-source checks</caption><thead><tr><th>Check</th><th className="num">Root table</th><th className="num">Other source</th><th>Result</th></tr></thead>
+                <tbody>{s.cross_source_checks.map((c) => <tr key={c.name}><th>{c.name}<div className="small muted">{c.detail}</div></th><td className="num">{fmtInt(c.root_table)}</td><td className="num">{fmtInt(c.context)}</td>
+                  <td>{c.passed ? <Badge tone="good" glyph="✓">Agree</Badge> : <Badge tone="crit" glyph="×">Differ by {fmtInt(c.difference)}</Badge>}</td></tr>)}</tbody></table></div> : null}
+            </section>
+          ))}
+          <section className="card" aria-labelledby="con-h"><h2 id="con-h">Logical constraints</h2>
+            <div className="table-wrap"><table><caption>Every rule runs on every record</caption><thead><tr><th>Rule</th><th>Description</th><th className="num">Checked</th><th className="num">Violations</th></tr></thead>
+              <tbody>{r.constraints.map((c) => <tr key={c.rule_id}><th><code>{c.rule_id}</code></th><td className="small">{c.description}</td><td className="num">{fmtInt(c.checked)}</td>
+                <td className="num">{c.violations ? <Badge tone="crit">{fmtInt(c.violations)}</Badge> : "0"}</td></tr>)}</tbody></table></div></section>
+          {r.dependency_validation ? (
+            <section className="card stack" aria-labelledby="dep-h">
+              <div className="card-head" style={{ marginBottom: 0 }}>
+                <h2 id="dep-h">Joint dependency &amp; structural checks</h2>
+                <Badge tone={r.dependency_validation.overall_status === "pass" ? "good" : r.dependency_validation.overall_status === "fail" ? "warn" : "neutral"}>
+                  {r.dependency_validation.validator_version} · {r.dependency_validation.overall_status}
+                </Badge>
+              </div>
+              <p className="small muted" style={{ margin: 0 }}>{r.dependency_validation.summary_reason}</p>
+              <div className="table-wrap">
+                <table>
+                  <caption>Joint checks evaluate age × marital priors (national proxy) and structural gates without inventing unobserved empirical tables.</caption>
+                  <thead><tr><th>Check</th><th>Scope</th><th>Status</th><th className="num">Evaluated</th><th className="num">TVD (records)</th><th>Findings</th></tr></thead>
+                  <tbody>
+                    {[...r.dependency_validation.supported_joint_checks, ...r.dependency_validation.unverified_relationships].map((chk) => (
+                      <tr key={chk.check_id}>
+                        <th><code>{chk.check_id}</code><div className="small muted">{chk.name}</div></th>
+                        <td className="small">{chk.scope_label}</td>
+                        <td><Badge tone={chk.status === "pass" ? "good" : chk.status === "fail" ? "warn" : "neutral"}>{chk.status}</Badge></td>
+                        <td className="num">{fmtInt(chk.evaluated_records)}</td>
+                        <td className="num">{chk.overall_tvd_records != null ? chk.overall_tvd_records.toFixed(4) : "–"}</td>
+                        <td className="small">{chk.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {r.dependency_validation.documented_discrepancies.length ? (
+                <p className="small muted" style={{ margin: 0 }}>Documented source discrepancies: {r.dependency_validation.documented_discrepancies.join(", ")}</p>
+              ) : null}
+            </section>
           ) : null}
-        </section>
+          <section className="card" aria-labelledby="tol-h"><h2 id="tol-h">Configured tolerances and methodology</h2>
+            <dl className="kv">{Object.entries(r.tolerances).map(([k, v]) => <div key={k} style={{ display: "contents" }}><dt><code>{k}</code> = {String(v)}</dt><dd className="small">{r.tolerance_justification[k]}</dd></div>)}</dl>
+            <p className="small muted">Not validated here: {r.not_validated.join(" ")}</p>
+          </section>
+        </div>
       ) : null}
-      <section className="card" aria-labelledby="tol-h"><h2 id="tol-h">Configured tolerances and methodology</h2>
-        <dl className="kv">{Object.entries(r.tolerances).map(([k, v]) => <div key={k} style={{ display: "contents" }}><dt><code>{k}</code> = {String(v)}</dt><dd className="small">{r.tolerance_justification[k]}</dd></div>)}</dl>
-        <p className="small muted">Not validated here: {r.not_validated.join(" ")}</p>
-      </section>
     </div>
   );
 }

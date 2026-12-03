@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
 
 import pytest
 
-from societytwin.evidence.loaders import EvidenceLoadError, ReferenceDataset
-from societytwin.evidence.normalization import NormalizedRow
+from societytwin.evidence.loaders import EvidenceLoadError
 from societytwin.validation.population import (
     DEFAULT_REFERENCE_PACKAGE_DIR,
     SUPPORTED_MARGINS,
-    CalibrationTolerances,
     PopulationValidationReport,
     generate_ankara_sample_population,
     load_reference_bundle,
@@ -293,5 +290,5 @@ def test_saved_ankara_1000_sample_report_matches_live_validation(
     saved_payload = json.loads(json_path.read_text(encoding="utf-8"))
     saved_report = PopulationValidationReport.model_validate(saved_payload)
     assert saved_report.report_fingerprint == report.report_fingerprint
-    assert md_path.read_text(encoding="utf-8") == report.to_markdown()
+    assert md_path.read_text(encoding="utf-8").replace("\r\n", "\n") == report.to_markdown().replace("\r\n", "\n")
 

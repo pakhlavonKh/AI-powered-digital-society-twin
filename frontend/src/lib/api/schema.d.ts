@@ -716,6 +716,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/populations/{population_id}/heldout-validation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Heldout Validation
+         * @description Evaluate synthetic population against uncalibrated margins or cross-year held-out control tables.
+         */
+        get: operations["heldout_validation_api_v2_populations__population_id__heldout_validation_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/cohorts/preview": {
         parameters: {
             query?: never;
@@ -1327,6 +1347,190 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/university/calibrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * University Calibrate
+         * @description Calibrate preference model elasticities via ex-ante SMM on historical admissions years.
+         */
+        post: operations["university_calibrate_api_v2_university_calibrate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/university/backtest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * University Backtest
+         * @description Run strict ex-ante walk-forward university placement backtest with Split Conformal intervals.
+         */
+        post: operations["university_backtest_api_v2_university_backtest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/forecasting/demographics/backtest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Demographics Forecast Backtest
+         * @description Run ex-ante provincial cohort-component + CQR quantile backtest against held-out TÜİK census years.
+         */
+        post: operations["demographics_forecast_backtest_api_v2_forecasting_demographics_backtest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/validation/behavioral-gates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Behavioral Validation Gates
+         * @description Run Phase 4 automated behavioral, bias-ablation, paraphrase sensitivity, ECE/Brier, conformal PICP, and 3-engine baseline gates.
+         */
+        post: operations["behavioral_validation_gates_api_v2_validation_behavioral_gates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/university/retention/calibrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * University Retention Calibrate
+         * @description Calibrate multi-semester student retention UtilityWeights via Powell SMM with parameter SEs.
+         */
+        post: operations["university_retention_calibrate_api_v2_university_retention_calibrate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/university/retention/backtest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * University Retention Backtest
+         * @description Run ex-ante retention calibration and finite-sample Split Conformal backtesting over cohorts.
+         */
+        post: operations["university_retention_backtest_api_v2_university_retention_backtest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/validation/preregister": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Preregistered Forecasts
+         * @description List prospective pre-registered forecasts and verify commitment hash integrity.
+         */
+        get: operations["list_preregistered_forecasts_api_v2_validation_preregister_get"];
+        put?: never;
+        /**
+         * Preregister Forecast
+         * @description Register an ex-ante forecast bundle with a tamper-evident SHA-256 commitment hash.
+         */
+        post: operations["preregister_forecast_api_v2_validation_preregister_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/validation/preregister/{record_id}/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Score Preregistered Forecast
+         * @description Verify SHA-256 commitment and score a registered forecast against published actuals.
+         */
+        post: operations["score_preregistered_forecast_api_v2_validation_preregister__record_id__score_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/validation/project-scorecard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Project Confidence Scorecard
+         * @description Aggregate the 5 empirical confidence pillars into an honest structural vs empirical readiness scorecard.
+         */
+        get: operations["project_confidence_scorecard_api_v2_validation_project_scorecard_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/university-registry/status": {
         parameters: {
             query?: never;
@@ -1604,6 +1808,119 @@ export interface components {
             status: "available" | "source_changed";
             /** Detail */
             detail: string;
+        };
+        /** BehavioralGatesRequest */
+        BehavioralGatesRequest: {
+            /** Adherence Records */
+            adherence_records?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Paraphrase Distributions */
+            paraphrase_distributions?: ({
+                [key: string]: number;
+            } | number[])[] | null;
+            /** Baseline Distribution */
+            baseline_distribution?: {
+                [key: string]: number;
+            } | number[] | null;
+            /** Ablated Distribution */
+            ablated_distribution?: {
+                [key: string]: number;
+            } | number[] | null;
+            /** Option Ids */
+            option_ids?: string[] | null;
+            /** Predicted Probs */
+            predicted_probs?: number[][] | null;
+            /** Target Indices */
+            target_indices?: number[] | null;
+            /**
+             * Calibrated Declared
+             * @default true
+             */
+            calibrated_declared: boolean;
+            /** Conformal Y True */
+            conformal_y_true?: number[] | null;
+            /** Conformal Lower */
+            conformal_lower?: number[] | null;
+            /** Conformal Upper */
+            conformal_upper?: number[] | null;
+            /**
+             * Conformal Alpha
+             * @default 0.1
+             */
+            conformal_alpha: number;
+            /** Three Engine Comparison */
+            three_engine_comparison?: {
+                [key: string]: unknown;
+            } | null;
+            /** Baseline Members */
+            baseline_members?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Baseline Primary Choices */
+            baseline_primary_choices?: string[] | null;
+            /** Tariff Change Pct */
+            tariff_change_pct?: number | null;
+            /**
+             * Require All Gates
+             * @default true
+             */
+            require_all_gates: boolean;
+            /**
+             * Min Law4736 Adherence
+             * @default 0.9
+             */
+            min_law4736_adherence: number;
+            /**
+             * Min Missing Field Abstention
+             * @default 0.85
+             */
+            min_missing_field_abstention: number;
+            /**
+             * Max Paraphrase Shift
+             * @default 0.05
+             */
+            max_paraphrase_shift: number;
+            /**
+             * Max Paraphrase Tvd
+             * @default 0.05
+             */
+            max_paraphrase_tvd: number;
+            /**
+             * Max District Ablation Tvd
+             * @default 0.05
+             */
+            max_district_ablation_tvd: number;
+            /**
+             * Max District Ablation Jsd
+             * @default 0.03
+             */
+            max_district_ablation_jsd: number;
+            /**
+             * Max Ece
+             * @default 0.08
+             */
+            max_ece: number;
+            /**
+             * Max Brier
+             * @default 0.25
+             */
+            max_brier: number;
+            /**
+             * Conformal Tolerance
+             * @default 0
+             */
+            conformal_tolerance: number;
+            /**
+             * Max Baseline Jsd
+             * @default 0.2
+             */
+            max_baseline_jsd: number;
+            /**
+             * Require Calibrated Declaration
+             * @default true
+             */
+            require_calibrated_declaration: boolean;
         };
         /** Blocker */
         Blocker: {
@@ -2097,6 +2414,40 @@ export interface components {
             synthetic_label: string;
             /** Attribution Note */
             attribution_note: string;
+        };
+        /** DemographicForecastBacktestRequest */
+        DemographicForecastBacktestRequest: {
+            /**
+             * Train End Year
+             * @default 2023
+             */
+            train_end_year: number;
+            /**
+             * Calibration Year
+             * @default 2024
+             */
+            calibration_year: number;
+            /**
+             * Test Year
+             * @default 2025
+             */
+            test_year: number;
+            /**
+             * Alpha
+             * @default 0.1
+             */
+            alpha: number;
+            /**
+             * Ridge Alpha
+             * @default 8
+             */
+            ridge_alpha: number;
+            /**
+             * Model Backend
+             * @default ridge
+             * @enum {string}
+             */
+            model_backend: "ridge" | "lightgbm";
         };
         /** DependencyReadiness */
         DependencyReadiness: {
@@ -2733,12 +3084,12 @@ export interface components {
         ModelSpec: {
             /**
              * Backend
-             * @description stub: offline deterministic placeholder (not a model). matraix: MatrAIx survey agent.
+             * @description stub: offline deterministic placeholder. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs.
              */
             backend: string;
             /**
              * Transport
-             * @description matraix only: fake = MatrAIx's zero-cost smoke client; live = provider calls (gated).
+             * @description fake = deterministic zero-cost mock; live = provider calls (gated).
              * @default fake
              */
             transport: string;
@@ -2759,6 +3110,17 @@ export interface components {
              * @default 512
              */
             max_output_tokens: number;
+            /**
+             * Paraphrase Variants
+             * @description Number of prompt-framing paraphrases (m>=1) per persona.
+             * @default 1
+             */
+            paraphrase_variants: number;
+            /**
+             * Temperature Scale
+             * @description Optional post-hoc calibration temperature T.
+             */
+            temperature_scale?: number | null;
         };
         /** Modes */
         Modes: {
@@ -2906,6 +3268,12 @@ export interface components {
              */
             visible_fields?: string[] | null;
             field_selection?: components["schemas"]["FieldSelection"] | null;
+            /**
+             * Include Socioeconomic
+             * @description Opt-in provincial SES, car ownership, and Law 4736 concession context.
+             * @default false
+             */
+            include_socioeconomic: boolean;
         };
         /** PersonaSnapshot */
         PersonaSnapshot: {
@@ -3035,6 +3403,13 @@ export interface components {
                 [key: string]: number;
             };
             tie_break_policy?: components["schemas"]["TieBreakPolicy"];
+            /**
+             * Special Quotas Enabled
+             * @default false
+             */
+            special_quotas_enabled: boolean;
+            /** Special Quota Priority Order */
+            special_quota_priority_order?: ("okul_birincisi" | "women_34_plus" | "earthquake_affected" | "sehit_gazi")[];
             /** Source Note */
             source_note?: string | null;
             /** Osym Kilavuz Year */
@@ -3046,6 +3421,22 @@ export interface components {
         PlacementRunRequest: {
             /** Scenario Id */
             scenario_id?: string | null;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Admission Year */
+            admission_year?: number | null;
+            /** As Of Year */
+            as_of_year?: number | null;
+            /**
+             * Strict Temporal
+             * @default false
+             */
+            strict_temporal: boolean;
+            /**
+             * Use Ankara Od Flows
+             * @default false
+             */
+            use_ankara_od_flows: boolean;
             /** Population Id */
             population_id?: string | null;
             /**
@@ -3397,6 +3788,68 @@ export interface components {
             user_sha256: string;
             /** Source */
             source: string;
+        };
+        /** ProspectiveForecastMetricInput */
+        ProspectiveForecastMetricInput: {
+            /** Metric Name */
+            metric_name: string;
+            /**
+             * Entity Id
+             * @default national
+             */
+            entity_id: string;
+            /** Point */
+            point: number;
+            /** Lower */
+            lower?: number | null;
+            /** Upper */
+            upper?: number | null;
+            /**
+             * Alpha
+             * @default 0.1
+             */
+            alpha: number;
+        };
+        /** ProspectiveForecastRegisterRequest */
+        ProspectiveForecastRegisterRequest: {
+            /**
+             * Domain
+             * @default demographics
+             * @enum {string}
+             */
+            domain: "demographics" | "university_placement" | "university_retention" | "survey" | "custom";
+            /** As Of Year */
+            as_of_year: number;
+            /** Target Year */
+            target_year: number;
+            /** Model Id */
+            model_id: string;
+            /**
+             * Model Version
+             * @default 1.0
+             */
+            model_version: string;
+            /**
+             * Hypothesis
+             * @default
+             */
+            hypothesis: string;
+            /** Metrics */
+            metrics: components["schemas"]["ProspectiveForecastMetricInput"][];
+        };
+        /** ProspectiveForecastScoreRequest */
+        ProspectiveForecastScoreRequest: {
+            /** Actuals */
+            actuals: {
+                [key: string]: unknown;
+            }[] | {
+                [key: string]: number;
+            };
+            /**
+             * Actuals Source
+             * @default official_release
+             */
+            actuals_source: string;
         };
         /**
          * QueryAssumption
@@ -3897,6 +4350,14 @@ export interface components {
             minimum_age?: number | null;
             /** Maximum Age */
             maximum_age?: number | null;
+            /** Sexes */
+            sexes?: string[] | null;
+            /** Marital Statuses */
+            marital_statuses?: string[] | null;
+            /** Education Levels */
+            education_levels?: string[] | null;
+            /** Urbanicities */
+            urbanicities?: string[] | null;
             /**
              * Required Attributes
              * @description Population attributes required by the scenario; missing or unavailable values block the plan.
@@ -4153,6 +4614,85 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** UniversityBacktestRequest */
+        UniversityBacktestRequest: {
+            /** Snapshot Id */
+            snapshot_id: string;
+            /** Train Years */
+            train_years?: number[] | null;
+            /**
+             * Calibration Year
+             * @default 2024
+             */
+            calibration_year: number;
+            /**
+             * Test Year
+             * @default 2025
+             */
+            test_year: number;
+            /**
+             * Cohort Size
+             * @default 240
+             */
+            cohort_size: number;
+            /**
+             * Seed
+             * @default 42
+             */
+            seed: number;
+            /**
+             * Alpha
+             * @default 0.1
+             */
+            alpha: number;
+            /** Population Id */
+            population_id?: string | null;
+            /**
+             * Use Ankara Od Flows
+             * @default true
+             */
+            use_ankara_od_flows: boolean;
+            /**
+             * Calibrate If Missing
+             * @default true
+             */
+            calibrate_if_missing: boolean;
+            /**
+             * Max Evals
+             * @default 32
+             */
+            max_evals: number;
+            preference_config?: components["schemas"]["PreferenceModelConfig"] | null;
+        };
+        /** UniversityCalibrateRequest */
+        UniversityCalibrateRequest: {
+            /** Snapshot Id */
+            snapshot_id: string;
+            /** Train Years */
+            train_years?: number[];
+            /**
+             * Cohort Size
+             * @default 240
+             */
+            cohort_size: number;
+            /**
+             * Seed
+             * @default 42
+             */
+            seed: number;
+            /** Population Id */
+            population_id?: string | null;
+            /**
+             * Use Ankara Od Flows
+             * @default true
+             */
+            use_ankara_od_flows: boolean;
+            /**
+             * Max Evals
+             * @default 36
+             */
+            max_evals: number;
+        };
         /**
          * UniversityPolicyIntervention
          * @description Economic, capacity, and academic parameters for university placement and policy scenarios.
@@ -4188,6 +4728,17 @@ export interface components {
             target_program_ids?: string[];
             /** Target Department Names */
             target_department_names?: string[];
+            /**
+             * Rival Response Enabled
+             * @default false
+             */
+            rival_response_enabled: boolean;
+            /**
+             * Rival Response Elasticity
+             * @description Partial strategic best-response matching elasticity of rival universities when rival_response_enabled=True.
+             * @default 0.35
+             */
+            rival_response_elasticity: number;
             /**
              * Ranking Change Pct
              * @description Exogenous percentage shift in targeted prestige/ranking (>0 improves, <0 worsens).
@@ -4269,6 +4820,18 @@ export interface components {
             snapshot_id?: string | null;
             /** Admission Year */
             admission_year?: number | null;
+            /** As Of Year */
+            as_of_year?: number | null;
+            /**
+             * Strict Temporal
+             * @default false
+             */
+            strict_temporal: boolean;
+            /**
+             * Use Ankara Od Flows
+             * @default false
+             */
+            use_ankara_od_flows: boolean;
             /** Population Id */
             population_id?: string | null;
             /**
@@ -4312,6 +4875,18 @@ export interface components {
             snapshot_id?: string | null;
             /** Admission Year */
             admission_year?: number | null;
+            /** As Of Year */
+            as_of_year?: number | null;
+            /**
+             * Strict Temporal
+             * @default false
+             */
+            strict_temporal: boolean;
+            /**
+             * Use Ankara Od Flows
+             * @default false
+             */
+            use_ankara_od_flows: boolean;
             /** Population Id */
             population_id?: string | null;
             /**
@@ -4414,6 +4989,74 @@ export interface components {
             unresolved_entities?: components["schemas"]["UnresolvedEntity"][];
             /** Out Of Scope Reasons */
             out_of_scope_reasons?: string[];
+        };
+        /** UniversityRetentionBacktestRequest */
+        UniversityRetentionBacktestRequest: {
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /**
+             * Cohort Size
+             * @default 60
+             */
+            cohort_size: number;
+            /**
+             * Semester Count
+             * @default 3
+             */
+            semester_count: number;
+            /**
+             * Max Evals
+             * @default 50
+             */
+            max_evals: number;
+            /**
+             * Alpha
+             * @default 0.1
+             */
+            alpha: number;
+            /**
+             * Seed
+             * @default 42
+             */
+            seed: number;
+            /** Observed Targets */
+            observed_targets?: {
+                [key: string]: unknown;
+            }[] | null;
+        };
+        /** UniversityRetentionCalibrateRequest */
+        UniversityRetentionCalibrateRequest: {
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /**
+             * Cohort Size
+             * @default 60
+             */
+            cohort_size: number;
+            /**
+             * Semester Count
+             * @default 3
+             */
+            semester_count: number;
+            /**
+             * Max Evals
+             * @default 60
+             */
+            max_evals: number;
+            /**
+             * Alpha
+             * @default 0.1
+             */
+            alpha: number;
+            /**
+             * Seed
+             * @default 42
+             */
+            seed: number;
+            /** Observed Targets */
+            observed_targets?: {
+                [key: string]: unknown;
+            }[] | null;
         };
         /**
          * UniversityRuleset
@@ -7062,6 +7705,40 @@ export interface operations {
             };
         };
     };
+    heldout_validation_api_v2_populations__population_id__heldout_validation_get: {
+        parameters: {
+            query?: {
+                target_reference_year?: number | null;
+                province_code?: string | null;
+            };
+            header?: never;
+            path: {
+                population_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     cohort_preview_api_v2_cohorts_preview_post: {
         parameters: {
             query?: never;
@@ -8160,6 +8837,335 @@ export interface operations {
             path: {
                 run_id: string;
             };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_calibrate_api_v2_university_calibrate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UniversityCalibrateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_backtest_api_v2_university_backtest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UniversityBacktestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    demographics_forecast_backtest_api_v2_forecasting_demographics_backtest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DemographicForecastBacktestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    behavioral_validation_gates_api_v2_validation_behavioral_gates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BehavioralGatesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_retention_calibrate_api_v2_university_retention_calibrate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UniversityRetentionCalibrateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_retention_backtest_api_v2_university_retention_backtest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UniversityRetentionBacktestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_preregistered_forecasts_api_v2_validation_preregister_get: {
+        parameters: {
+            query?: {
+                domain?: string | null;
+                status?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preregister_forecast_api_v2_validation_preregister_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProspectiveForecastRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    score_preregistered_forecast_api_v2_validation_preregister__record_id__score_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                record_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProspectiveForecastScoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_confidence_scorecard_api_v2_validation_project_scorecard_get: {
+        parameters: {
+            query?: {
+                population_id?: string | null;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;

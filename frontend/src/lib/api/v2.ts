@@ -175,10 +175,25 @@ export type ExperimentDefinition = {
     ask_rationale: boolean; adult_only: boolean; version?: string };
   environment: { province_code: string | null; context_indicators: string[] };
   cohort: { cohort_id: string; sample_size: number; sampling_method: string; seed: number; strata_field?: string | null };
-  model: { backend: "stub" | "matraix"; transport: "fake" | "live"; model?: string | null; temperature: number; seed?: number | null; max_output_tokens?: number };
-  execution: { repetitions: number; max_attempts: number; max_calls: number; max_cost_usd?: number | null };
+  model: {
+    backend: "stub" | "matraix" | "native_async";
+    transport: "fake" | "live";
+    model?: string | null;
+    temperature: number;
+    seed?: number | null;
+    max_output_tokens?: number;
+    temperature_scale?: number | null;
+  };
+  execution: {
+    repetitions: number;
+    max_attempts: number;
+    max_calls: number;
+    max_cost_usd?: number | null;
+    paraphrase_variants?: number;
+  };
   persona?: {
     visible_fields?: string[] | null;
+    include_socioeconomic?: boolean;
     field_selection?: {
       schema_version?: "persona-field-selection-1";
       allowlist: string[];
@@ -237,13 +252,43 @@ export type RunDetail = {
     reference_years?: { population: number; source_years: Record<string, Record<string, number>> } } | null;
   is_stub: boolean; is_placeholder: boolean; label: string;
 };
-export type OptionShare = { option_id: string; responses: number; weighted_share: number | null; unweighted_share: number | null; ci95: [number, number] | null };
-export type DistributionOut = { responses: number; personas: number; effective_n: number; options: OptionShare[] };
+export type ThreeEnginePairwiseStats = {
+  tvd: number | null;
+  jsd: number | null;
+  agreement_rate: number | null;
+};
+export type ThreeEngineComparison = {
+  n_respondents: number;
+  primary_engine: string;
+  distributions: Record<string, Record<string, number>>;
+  pairwise: Record<string, ThreeEnginePairwiseStats>;
+  divergence_alert: boolean;
+  jsd_alert_threshold: number;
+  note: string;
+};
+export type OptionShare = {
+  option_id: string;
+  responses: number;
+  weighted_share: number | null;
+  unweighted_share: number | null;
+  ci95: [number, number] | null;
+  rao_wu_ci95?: [number, number] | null;
+  rao_wu_se?: number | null;
+  variance_shares?: Record<string, number> | null;
+};
+export type DistributionOut = {
+  responses: number;
+  personas: number;
+  effective_n: number;
+  confidence_flag?: string;
+  options: OptionShare[];
+};
 export type Aggregate = {
   overall: DistributionOut; status_counts: Record<string, number>; valid_responses: number; final_responses: number; inference_note: string;
   weighting: string; options: { id: string; label: string }[]; is_stub: boolean; is_placeholder: boolean;
+  three_engine_comparison?: ThreeEngineComparison | null;
   by: Record<string, { min_group_personas: number; comparisons: string[];
-    groups: ({ value: string; personas: number; suppressed: true; reason: string } | ({ value: string; personas: number; suppressed: false } & DistributionOut))[] }>;
+    groups: ({ value: string; personas: number; suppressed: true; confidence_flag?: string; reason: string } | ({ value: string; personas: number; suppressed: false } & DistributionOut))[] }>;
 };
 export type ResponseRow = { request_key: string; persona_id: string; synthetic_id: string; province_code: string; sample_index: number; attempt: number;
   status: string; choice: string | null; other_text: string | null; rationale: string | null; raw_response: string | null; error: string | null;
@@ -802,6 +847,12 @@ export type UniversityQueryPlanResponse = {
     catalog_source: string;
     snapshot_id: string | null;
     admission_year: number | null;
+    temporal_mode?: string | null;
+    as_of_year?: number | null;
+    strict_temporal?: boolean | null;
+    rank_cutoff_year?: number | null;
+    tuition_cutoff_year?: number | null;
+    future_leakage_prevented?: boolean | null;
     total_programs: number;
     targeted_programs: number;
     rivals_fixed: boolean;
@@ -1096,4 +1147,300 @@ export type CandidateV2CandidatesPage = {
   limit: number;
   items: CandidateV2Record[];
 };
+
+// ---------------------------------------------------------------- Phase 2 & 4 calibration, backtesting & gates
+export type HeldoutValidationReport = {
+  population_id: string | null;
+  base_reference_year: number;
+  evaluation_year: number;
+  evaluation_mode: "cross_year_heldout" | "uncalibrated_margins_heldout" | string;
+  heldout_table_count: number;
+  summary: {
+    mean_tvd_weighted: number | null;
+    mean_jsd_weighted: number | null;
+    mean_srmse_weighted: number | null;
+  };
+  national_tables: (TableFit & {
+    attribute?: string;
+    provinces?: string[];
+    heldout_mode?: string;
+  })[];
+  provinces: {
+    scope: string;
+    province_code: string;
+    province_name: string;
+    records: number;
+    tables: (TableFit & { heldout_reason?: string })[];
+  }[];
+};
+
+export type DemographicForecastProvinceRow = {
+  province_code: string;
+  base_total: number;
+  actual_total: number;
+  predicted_total: number;
+  ci_lower: number;
+  ci_upper: number;
+  covered: boolean;
+  mape_pct: number;
+  tuik_official_projection: number | null;
+  tuik_official_mape_pct: number | null;
+};
+
+export type DemographicBacktestResponse = {
+  temporal_protocol: {
+    train_target_years: number[];
+    train_end_year: number;
+    calibration_year: number;
+    test_year: number;
+    test_as_of_year: number;
+    future_leakage_prevented: boolean;
+  };
+  cqr_calibrator: Record<string, unknown>;
+  test_metrics: {
+    n_provinces: number;
+    picp: number;
+    nominal_coverage: number;
+    coverage_gap: number;
+    mpiw_persons: number;
+    mpiw_relative_pct: number;
+    mae_persons: number;
+    mape_pct: number;
+    tuik_official_mape_pct: number | null;
+    mean_pinball_loss: number;
+    pinball_losses: { q_low: number; q_med: number; q_high: number };
+    growth_rate_coverage: Record<string, number>;
+    mean_age_sex_tvd: number | null;
+    mean_age_sex_jsd: number | null;
+  };
+  province_forecasts: DemographicForecastProvinceRow[];
+};
+
+export type UniversityCalibrateResponse = {
+  snapshot_id: string;
+  calibrated_config: PreferenceModelConfig;
+  parameter_estimates: Record<string, number>;
+  parameter_se: Record<string, number>;
+  smm_diagnostics: {
+    snapshot_id: string;
+    train_years: number[];
+    initial_loss: number;
+    final_loss: number;
+    loss_reduction_pct: number;
+    n_evaluations: number;
+    train_year_summaries: {
+      year: number;
+      matched_programs: number;
+      fill_mae: number | null;
+      log_rank_mae: number | null;
+    }[];
+  };
+};
+
+export type ConformalDiagnosticSummary = {
+  n_eval: number;
+  nominal_coverage: number;
+  picp: number;
+  mpiw: number;
+  coverage_gap: number;
+};
+
+export type UniversityBacktestResponse = {
+  snapshot_id: string;
+  temporal_protocol: {
+    train_years: number[];
+    fill_conformal_calibration_year: number;
+    rank_conformal_calibration_year: number | null;
+    test_year: number;
+    test_as_of_year: number;
+    strict_temporal: boolean;
+    future_leakage_prevented: boolean;
+  };
+  preference_model: PreferenceModelConfig;
+  smm_calibration: UniversityCalibrateResponse["smm_diagnostics"] | null;
+  parameter_se: Record<string, number> | null;
+  test_metrics: {
+    matched_programs: number;
+    ranked_programs: number;
+    fill_rate: {
+      mae: number | null;
+      rmse: number | null;
+      pearson_r: number | null;
+      conformal: ConformalDiagnosticSummary | null;
+    };
+    cutoff_rank: {
+      log10_mae: number | null;
+      log10_rmse: number | null;
+      spearman_r: number | null;
+      conformal: ConformalDiagnosticSummary | null;
+    };
+  };
+  program_forecasts: {
+    program_id: string;
+    score_type: string;
+    effective_capacity: number;
+    predicted_fill_rate: number;
+    actual_fill_rate: number;
+    fill_rate_interval: { lower: number; upper: number; covered: boolean } | null;
+    predicted_national_rank: number | null;
+    actual_success_rank: number | null;
+    rank_interval: { lower_rank: number; upper_rank: number; covered: boolean | null } | null;
+  }[];
+};
+
+export type BehavioralGateCheckResult = {
+  gate_id: string;
+  title: string;
+  status: "PASS" | "FAIL" | "NOT_APPLICABLE";
+  passed: boolean;
+  metrics: Record<string, unknown>;
+  thresholds: Record<string, unknown>;
+  reasons: string[];
+};
+
+export type BehavioralGatesResponse = {
+  schema_version: string;
+  overall_passed: boolean;
+  release_decision: "APPROVED" | "BLOCKED";
+  passed_gates: number;
+  failed_gates: number;
+  not_applicable_gates: number;
+  gates: BehavioralGateCheckResult[];
+  summary_notes: string[];
+};
+
+export type UniversityRetentionConformalMetric = {
+  metric: string;
+  calibrator: {
+    method: string;
+    alpha: number;
+    nominal_coverage: number;
+    q_hat: number;
+    n_calib: number;
+  };
+  diagnostics: {
+    n_eval: number;
+    nominal_coverage: number;
+    picp: number;
+    mpiw: number;
+    coverage_gap: number;
+  };
+  mae: number;
+  rmse: number;
+};
+
+export type UniversityRetentionCalibrateResponse = {
+  snapshot_id: string | null;
+  coefficients_calibrated: boolean;
+  empirical_panel_grounded: boolean;
+  calibration_basis: "empirical_panel" | "synthetic_reference_benchmark";
+  calibrated_weights: Record<string, unknown>;
+  parameter_estimates: Record<string, number>;
+  parameter_se: Record<string, number>;
+  parameter_uncertainty_ci: {
+    point: number;
+    mean: number;
+    std: number;
+    ci_lower: number;
+    ci_upper: number;
+    alpha: number;
+    n_draws: number;
+  };
+  smm_diagnostics: {
+    optimizer: string;
+    initial_loss: number;
+    final_loss: number;
+    loss_reduction_pct: number;
+    n_evaluations: number;
+    train_cohorts: number;
+    semester_count: number;
+  };
+};
+
+export type UniversityRetentionBacktestResponse = {
+  snapshot_id: string | null;
+  coefficients_calibrated: boolean;
+  empirical_panel_grounded: boolean;
+  calibration_basis: "empirical_panel" | "synthetic_reference_benchmark";
+  disclosure: string;
+  split_sizes: {
+    train_cohorts: number;
+    calib_cohorts: number;
+    test_cohorts: number;
+    calib_observations: number;
+    test_observations: number;
+    semester_count: number;
+    cohort_size: number;
+  };
+  calibrated_weights: Record<string, unknown>;
+  calibration_summary: {
+    parameter_estimates: Record<string, number>;
+    parameter_se: Record<string, number>;
+    parameter_uncertainty_ci: Record<string, number>;
+    smm_diagnostics: UniversityRetentionCalibrateResponse["smm_diagnostics"];
+  };
+  conformal: Record<"retention_rate" | "dropout_rate" | "stop_out_rate" | "mean_gpa", UniversityRetentionConformalMetric>;
+};
+
+export type ProspectiveForecastRecord = {
+  record_id: string;
+  created_at: string;
+  domain: string;
+  as_of_year: number;
+  target_year: number;
+  model_id: string;
+  model_version: string;
+  hypothesis: string;
+  code_commit: string | null;
+  metrics: Array<{
+    metric_name: string;
+    entity_id: string;
+    point: number;
+    lower: number | null;
+    upper: number | null;
+    alpha: number;
+  }>;
+  commitment_sha256: string;
+  integrity_verified: boolean;
+  status: "registered" | "scored";
+  scored_at: string | null;
+  scoring: {
+    actuals_source: string;
+    matched_metrics: number;
+    mae: number;
+    rmse: number;
+    picp: number | null;
+    mpiw: number | null;
+  } | null;
+};
+
+export type ProspectiveForecastListResponse = {
+  items: ProspectiveForecastRecord[];
+  total: number;
+  registered_count: number;
+  scored_count: number;
+  integrity_verified_all: boolean;
+};
+
+export type ProjectScorecardPillar = {
+  title: string;
+  status: string;
+  score: number;
+  metrics: Record<string, unknown>;
+  gaps: string[];
+};
+
+export type ProjectConfidenceScorecardResponse = {
+  schema_version: string;
+  generated_at: string;
+  overall_confidence_tier: "PROTOTYPE_STRUCTURAL" | "PARTIAL_CALIBRATED" | "CALIBRATED_EMPIRICAL";
+  structural_integrity_score: number;
+  empirical_external_validation_score: number;
+  overall_readiness_score: number;
+  behavioral_ground_truth_status: string;
+  honest_disclosure: string;
+  pillars: Record<string, ProjectScorecardPillar>;
+  blocking_criteria_for_empirical_tier: string[];
+};
+
 

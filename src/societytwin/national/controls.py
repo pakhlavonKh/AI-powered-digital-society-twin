@@ -40,15 +40,29 @@ INDICATOR_FIELDS = ("theme", "label_en", "label_tr", "source_id")
 GEO_LEVELS = ("province", "nuts2", "nuts1", "country")
 OBSERVATION_TYPES = ("observed", "projection", "projection_baseline")
 _PERIOD = re.compile(r"(\d{4})(?:\s*[-–]\s*(\d{4}))?")
+_SUB_PERIOD = re.compile(r"(\d{4})\s*[-–]\s*[A-Za-z][A-Za-z0-9_-]*")
+
+
+@functools.lru_cache(maxsize=4096)
+def is_sub_annual_period(text: str) -> bool:
+    """Return True when the period label represents an intra-year sub-period (e.g. '2026-Jan-Aug')."""
+    return _SUB_PERIOD.fullmatch(str(text).strip()) is not None
 
 
 @functools.lru_cache(maxsize=4096)
 def parse_period(text: str) -> tuple[str, int, int]:
-    """A reference period as published: one calendar year (``2025``) or a multi-year period (``2021-2023``).
+    """A reference period as published: one calendar year (``2025``), a multi-year period (``2021-2023``),
+    or a sub-annual period (``2026-Jan-Aug``).
 
     Returns (label, first year, last year). The label is kept verbatim; nothing is reduced to a single year.
     """
     label = str(text).strip()
+    sub = _SUB_PERIOD.fullmatch(label)
+    if sub is not None:
+        year_val = int(sub.group(1))
+        if not (1900 <= year_val <= 2100):
+            raise ValueError(f"reference period {text!r} out of range")
+        return label, year_val, year_val
     m = _PERIOD.fullmatch(label)
     if m is None:
         try:  # tolerate spreadsheet-style years such as "2025.0"
@@ -407,7 +421,7 @@ def read_store(directory: Path) -> ControlStore:
             period = rec["period"]
             if period not in years:
                 _, start, end = parse_period(period)
-                years[period] = start if start == end else None
+                years[period] = start if (start == end and not is_sub_annual_period(period)) else None
             context.append(ContextRow(rec["indicator_id"], info["theme"], info["label_en"], info["label_tr"], rec["geo_level"],
                                       rec["geo_code"], years[period], _num(rec["value"]), rec["value_status"], rec["unit"],
                                       info["source_id"], rec["source_ref"], period, rec["observation_type"]))

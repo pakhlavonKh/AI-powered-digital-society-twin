@@ -84,7 +84,12 @@ export function ShareBars({ options, labels, caption }: { options: OptionShare[]
             <span className="fill" style={{ width: `${(o.weighted_share ?? 0) * 100}%` }} />
             {o.ci95 ? <span className="ci" style={{ left: `${o.ci95[0] * 100}%`, width: `${(o.ci95[1] - o.ci95[0]) * 100}%` }} /> : null}
           </span>
-          <span role="cell" className="small">{fmtPct(o.weighted_share)}{o.ci95 ? ` (${fmtPct(o.ci95[0], 0)}–${fmtPct(o.ci95[1], 0)})` : ""} · n={o.responses}</span>
+          <span role="cell" className="small">
+            {fmtPct(o.weighted_share)}
+            {o.ci95 ? ` (${fmtPct(o.ci95[0], 0)}–${fmtPct(o.ci95[1], 0)})` : ""}
+            {o.rao_wu_ci95 ? ` · RW95 ${fmtPct(o.rao_wu_ci95[0], 0)}–${fmtPct(o.rao_wu_ci95[1], 0)}` : ""}
+            {` · n=${o.responses}`}
+          </span>
         </div>
       ))}
     </div>

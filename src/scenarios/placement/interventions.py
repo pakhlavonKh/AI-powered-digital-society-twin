@@ -230,8 +230,16 @@ def apply_intervention(
         else 1.0
     )
 
+    has_scope = bool(
+        intervention.target_university_ids
+        or intervention.target_program_ids
+        or intervention.target_department_names
+    )
+    strategic_rivals = bool(intervention.rival_response_enabled and has_scope)
+    rival_elast = float(intervention.rival_response_elasticity)
     new_programs: list[ProgramOffering] = []
     targeted_ids: list[str] = []
+    responding_rival_count = 0
     for p in programs:
         is_target = _program_matches_targets(p, intervention)
         if is_target:
@@ -250,6 +258,20 @@ def apply_intervention(
             updates["tuition_annual"] = round(float(intervention.tuition_overrides[p.program_id]), 2)
         elif is_target and intervention.tuition_change_pct is not None and p.tuition_annual > 0.0:
             updates["tuition_annual"] = round(p.tuition_annual * tuition_factor, 2)
+        elif strategic_rivals and not is_target and p.university_type == "foundation" and p.tuition_annual > 0.0:
+            responded = False
+            if intervention.tuition_change_pct is not None and intervention.tuition_change_pct != 0.0:
+                if intervention.tuition_change_pct < 0.0:
+                    resp_pct = max(-50.0, rival_elast * float(intervention.tuition_change_pct))
+                else:
+                    resp_pct = 0.5 * rival_elast * float(intervention.tuition_change_pct)
+                updates["tuition_annual"] = round(max(0.0, p.tuition_annual * (1.0 + resp_pct / 100.0)), 2)
+                responded = True
+            if intervention.aid_budget_change_pct is not None and intervention.aid_budget_change_pct > 0.0:
+                updates["scholarship_pct"] = round(min(100.0, p.scholarship_pct + rival_elast * 10.0), 2)
+                responded = True
+            if responded:
+                responding_rival_count += 1
 
         if p.program_id in intervention.min_score_overrides:
             updates["min_score"] = float(intervention.min_score_overrides[p.program_id])
@@ -293,11 +315,10 @@ def apply_intervention(
         "target_program_ids": list(intervention.target_program_ids),
         "target_department_names": list(intervention.target_department_names),
         "targeted_program_count": len(targeted_ids),
-        "rivals_fixed": bool(
-            intervention.target_university_ids
-            or intervention.target_program_ids
-            or intervention.target_department_names
-        ),
+        "rivals_mode": "strategic_response" if strategic_rivals else "fixed",
+        "rivals_fixed": not strategic_rivals and has_scope,
+        "responding_rival_program_count": responding_rival_count,
+        "rival_response_elasticity": rival_elast if strategic_rivals else 0.0,
         "apply_prior_placement_obp_penalty": intervention.apply_prior_placement_obp_penalty,
         **aid_summary,
     }

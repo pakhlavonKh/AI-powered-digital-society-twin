@@ -21,12 +21,20 @@ from societytwin.national.service import NationalService
 from societytwin.national.store import MAX_PAGE, SORTABLE, PopulationFilter
 from societytwin.national.candidates_v2_service import CandidateV2RunRequest
 from societytwin.national.university_service import (
+    BehavioralGatesRequest,
+    DemographicForecastBacktestRequest,
     PlacementCompareRequest,
     PlacementRunRequest,
+    UniversityBacktestRequest,
+    UniversityCalibrateRequest,
     UniversityQueryPlanRequest,
     UniversityQueryRunRequest,
     UniversityRunRequest,
+    UniversityRetentionBacktestRequest,
+    UniversityRetentionCalibrateRequest,
     UniversitySweepRequest,
+    ProspectiveForecastRegisterRequest,
+    ProspectiveForecastScoreRequest,
 )
 
 
@@ -174,6 +182,20 @@ def build_router() -> APIRouter:
     @r.get("/populations/{population_id}/validation", tags=["validation"])
     def validation(population_id: str, s: S, province_code: str | None = None):
         return s.validation(population_id, province_code)
+
+    @r.get("/populations/{population_id}/heldout-validation", tags=["validation"],
+           description="Evaluate synthetic population against uncalibrated margins or cross-year held-out control tables.")
+    def heldout_validation(
+        population_id: str,
+        s: S,
+        target_reference_year: Annotated[int | None, Query(ge=1990, le=2100)] = None,
+        province_code: str | None = None,
+    ):
+        return s.heldout_validation(
+            population_id,
+            target_reference_year=target_reference_year,
+            province_code=province_code,
+        )
 
     @r.post("/cohorts/preview", tags=["cohorts"], description="Counts only; nothing is saved.")
     def cohort_preview(body: CohortPreviewRequest, s: S):
@@ -407,6 +429,56 @@ def build_router() -> APIRouter:
            description="Retrieve a persisted prompt-driven university simulation run.")
     def university_query_run_get(run_id: str, s: S):
         return s.get_university_query_run(run_id)
+
+    @r.post("/university/calibrate", tags=["university-simulation"],
+            description="Calibrate preference model elasticities via ex-ante SMM on historical admissions years.")
+    def university_calibrate(body: UniversityCalibrateRequest, s: S):
+        return s.calibrate_university_model(body)
+
+    @r.post("/university/backtest", tags=["university-simulation"],
+            description="Run strict ex-ante walk-forward university placement backtest with Split Conformal intervals.")
+    def university_backtest(body: UniversityBacktestRequest, s: S):
+        return s.backtest_university_model(body)
+
+    @r.post("/forecasting/demographics/backtest", tags=["validation"],
+            description="Run ex-ante provincial cohort-component + CQR quantile backtest against held-out TÜİK census years.")
+    def demographics_forecast_backtest(body: DemographicForecastBacktestRequest, s: S):
+        return s.backtest_demographic_forecast(body)
+
+    @r.post("/validation/behavioral-gates", tags=["validation"],
+            description="Run Phase 4 automated behavioral, bias-ablation, paraphrase sensitivity, ECE/Brier, conformal PICP, and 3-engine baseline gates.")
+    def behavioral_validation_gates(body: BehavioralGatesRequest, s: S):
+        return s.evaluate_behavioral_gates(body)
+
+    @r.post("/university/retention/calibrate", tags=["university"],
+            description="Calibrate multi-semester student retention UtilityWeights via Powell SMM with parameter SEs.")
+    def university_retention_calibrate(body: UniversityRetentionCalibrateRequest, s: S):
+        return s.calibrate_university_retention(body)
+
+    @r.post("/university/retention/backtest", tags=["university"],
+            description="Run ex-ante retention calibration and finite-sample Split Conformal backtesting over cohorts.")
+    def university_retention_backtest(body: UniversityRetentionBacktestRequest, s: S):
+        return s.backtest_university_retention(body)
+
+    @r.post("/validation/preregister", status_code=201, tags=["validation"],
+            description="Register an ex-ante forecast bundle with a tamper-evident SHA-256 commitment hash.")
+    def preregister_forecast(body: ProspectiveForecastRegisterRequest, s: S):
+        return s.register_prospective_forecast(body)
+
+    @r.get("/validation/preregister", tags=["validation"],
+           description="List prospective pre-registered forecasts and verify commitment hash integrity.")
+    def list_preregistered_forecasts(s: S, domain: str | None = None, status: str | None = None):
+        return s.list_prospective_forecasts(domain=domain, status=status)
+
+    @r.post("/validation/preregister/{record_id}/score", tags=["validation"],
+            description="Verify SHA-256 commitment and score a registered forecast against published actuals.")
+    def score_preregistered_forecast(record_id: str, body: ProspectiveForecastScoreRequest, s: S):
+        return s.score_prospective_forecast(record_id, body)
+
+    @r.get("/validation/project-scorecard", tags=["validation"],
+           description="Aggregate the 5 empirical confidence pillars into an honest structural vs empirical readiness scorecard.")
+    def project_confidence_scorecard(s: S, population_id: str | None = None):
+        return s.project_confidence_scorecard(population_id=population_id)
 
     # ------------------------------------------------------------------ read-only university SQLite registry & candidates
     @r.get("/university-registry/status", tags=["university-registry"],

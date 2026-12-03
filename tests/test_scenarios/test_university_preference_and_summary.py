@@ -274,10 +274,17 @@ def test_empirical_priors_quota_scaling_vectorized_crn_and_acronym_resolution():
             )
         )
     assert catalog_fee_scale(many_progs) > 1.0
-    vec_cohort = build_standalone_test_cohort(many_progs, size=120, seed=7, empirical_priors=False, populate_initial_preferences=False)
+    # Under tight sample cohorts (120 < 205 programs), Hamilton scaling conserves target ~0.86*N seats instead of clamping 205 seats
+    tight_scaled, tight_factor = _scale_quotas_to_cohort(many_progs, 120)
+    assert 0.0 < tight_factor < 1.0
+    assert sum(p.capacity for p in tight_scaled if p.status == "open") == int(round(120 * 0.86))
+
+    # With cohort size 250 (215 target seats >= 205 programs), all programs stay open and exercise vectorized scoring (n*m > 20_000)
+    vec_cohort = build_standalone_test_cohort(many_progs, size=250, seed=7, empirical_priors=False, populate_initial_preferences=False)
     scaled_progs, scale_factor = _scale_quotas_to_cohort(many_progs, len(vec_cohort.candidates))
     assert 0.0 < scale_factor < 1.0
     assert all(p.capacity >= 1 for p in scaled_progs)
+    assert sum(p.capacity for p in scaled_progs) == int(round(250 * 0.86))
 
     shuffled_progs = list(scaled_progs)
     random.Random(19).shuffle(shuffled_progs)

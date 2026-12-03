@@ -11,6 +11,7 @@ import {
   RetentionTrajectoryChart,
   TuitionSweepChart,
 } from "@/components/university/UniversityCharts";
+import { CalibrationBacktestStudio } from "@/components/university/CalibrationBacktestStudio";
 import { UniversityQueryStudio } from "@/components/university/UniversityQueryStudio";
 import {
   v2,
@@ -121,7 +122,7 @@ function UniversitySimulatorWorkspace() {
   const initialScenario = searchParams.get("scenario") ?? "";
   const { population } = usePopulation();
 
-  const [tab, setTab] = useState<"placement" | "multiterm">("placement");
+  const [tab, setTab] = useState<"placement" | "multiterm" | "calibration">("placement");
   const [catalog, setCatalog] = useState<PlacementProgramsCatalog | null>(null);
   const [placementRuns, setPlacementRuns] = useState<PlacementRunResponse[]>([]);
   const [universityRuns, setUniversityRuns] = useState<UniversityRunResponse[]>([]);
@@ -470,7 +471,20 @@ function UniversitySimulatorWorkspace() {
         >
           2. Multi-Semester Policy Dynamics (Milestone 2)
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "calibration"}
+          className={tab === "calibration" ? "button primary" : "button"}
+          onClick={() => setTab("calibration")}
+        >
+          3. Ex-Ante Calibration &amp; 2024 → 2025 Backtest
+        </button>
       </div>
+
+      {tab === "calibration" ? (
+        <CalibrationBacktestStudio regStatus={regStatus} populationId={population?.population_id ?? null} />
+      ) : null}
 
       {tab === "placement" ? (
         <div className="stack">
@@ -647,7 +661,7 @@ function UniversitySimulatorWorkspace() {
             </section>
           ) : null}
         </div>
-      ) : (
+      ) : tab === "multiterm" ? (
         <div className="stack">
           <section className="card stack">
             <div className="card-head">
@@ -860,7 +874,7 @@ function UniversitySimulatorWorkspace() {
             </section>
           ) : null}
         </div>
-      )}
+      ) : null}
 
       {placementRuns.length > 0 || universityRuns.length > 0 ? (
         <section className="card stack">

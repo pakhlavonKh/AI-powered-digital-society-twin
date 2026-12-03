@@ -27,6 +27,13 @@ DEFAULT_HYPOTHETICAL_DISCLAIMER = (
 
 ScoreType = Literal["TYT", "SAY", "EA", "SÖZ", "DİL"]
 VALID_SCORE_TYPES: tuple[ScoreType, ...] = ("TYT", "SAY", "EA", "SÖZ", "DİL")
+SpecialQuotaBucket = Literal["okul_birincisi", "women_34_plus", "earthquake_affected", "sehit_gazi"]
+SPECIAL_QUOTA_BUCKETS: tuple[SpecialQuotaBucket, ...] = (
+    "okul_birincisi",
+    "women_34_plus",
+    "earthquake_affected",
+    "sehit_gazi",
+)
 
 BarajGroup = Literal[
     "medicine",
@@ -88,6 +95,10 @@ class PlacementRuleset(BaseModel):
         description="Success-rank ceilings by baraj_group; illustrative placeholders unless osym_verified=True.",
     )
     tie_break_policy: TieBreakPolicy = Field(default_factory=TieBreakPolicy)
+    special_quotas_enabled: bool = False
+    special_quota_priority_order: list[SpecialQuotaBucket] = Field(
+        default_factory=lambda: ["okul_birincisi", "sehit_gazi", "women_34_plus", "earthquake_affected"]
+    )
     source_note: str | None = Field(default=None, max_length=2000)
     osym_kilavuz_year: int | None = Field(default=None, ge=2000, le=2050)
     source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -150,6 +161,10 @@ class ProgramOffering(BaseModel):
     score_type: ScoreType
     baraj_group: BarajGroup | None = None
     capacity: int = Field(ge=0, description="General quota seat capacity (Milestone 1: general quotas only)")
+    special_quotas: dict[str, int] = Field(
+        default_factory=dict,
+        description="Optional ÖSYM extra/special sub-quota seats keyed by bucket name.",
+    )
     status: Literal["open", "closed", "suspended"] = "open"
     min_score: float | None = Field(default=None, ge=0.0, le=600.0)
     max_rank_override: int | None = Field(default=None, ge=1)
@@ -217,6 +232,10 @@ class CandidateRecord(BaseModel):
     liquid_budget: float | None = Field(default=None, ge=0.0)
     max_affordable_tuition: float | None = Field(default=None, ge=0.0)
     need_aid_grant: float = Field(default=0.0, ge=0.0)
+    is_valedictorian: bool = False
+    is_woman_34_plus: bool = False
+    is_earthquake_affected: bool = False
+    is_sehit_gazi_kin: bool = False
     field_provenance: dict[str, str] = Field(default_factory=dict)
 
 
@@ -318,6 +337,8 @@ class ProgramPlacementOutcome(BaseModel):
     dropped_due_to_affordability: int = 0
     ineligible_attempts_by_reason: dict[str, int] = Field(default_factory=dict)
     tie_breaks_at_cutoff: list[TieBreakEvent] = Field(default_factory=list)
+    special_quota_capacities: dict[str, int] = Field(default_factory=dict)
+    special_quota_filled: dict[str, int] = Field(default_factory=dict)
 
 
 class PlacementManifest(BaseModel):
@@ -335,7 +356,7 @@ class PlacementManifest(BaseModel):
     result_sha256: str
     seed: int | None = None
     affordability_filter_mode: AffordabilityFilterMode = "none"
-    quota_scope: Literal["general_only"] = "general_only"
+    quota_scope: Literal["general_only", "general_and_special_subquotas"] = "general_only"
     rule_fidelity: RuleFidelity
     osym_verified: bool
     disclaimer: str

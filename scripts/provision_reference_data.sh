@@ -228,8 +228,8 @@ if not skip_golden and ref_pkg_dir.is_dir():
     json_path = ref_pkg_dir / "ankara_1000_validation_report_k3.json"
     md_path = repo_root / "docs" / "ankara_1000_validation_report_k3.md"
     if md_path.is_file():
-        committed_md = md_path.read_text(encoding="utf-8").strip()
-        generated_md = k3_report.to_markdown().strip()
+        committed_md = md_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+        generated_md = k3_report.to_markdown().replace("\r\n", "\n").strip()
         if committed_md != generated_md:
             raise ValueError(
                 "Reconstructed K3 report Markdown does not match reviewed docs/ankara_1000_validation_report_k3.md"

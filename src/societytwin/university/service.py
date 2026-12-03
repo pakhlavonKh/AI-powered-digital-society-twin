@@ -418,6 +418,9 @@ def load_programs_from_sqlite_snapshot(
     db_path: Path,
     snapshot_id: str,
     admission_year: int | None = None,
+    *,
+    as_of_year: int | None = None,
+    strict_temporal: bool = False,
 ) -> tuple[list[Any], dict[str, Any]]:
     """Build ProgramOffering models from an imported SQLite snapshot (with honest missingness metadata)."""
     from scenarios.placement.models import ProgramOffering
@@ -437,6 +440,26 @@ def load_programs_from_sqlite_snapshot(
                 "unknown_admission_year",
                 f"Admission year {admission_year} has no rows in snapshot '{snapshot_id}' (available: {years}).",
             )
+        if as_of_year is not None and target_year is not None and as_of_year > target_year:
+            raise invalid(
+                "invalid_temporal_cutoff",
+                f"as_of_year ({as_of_year}) cannot exceed admission_year ({target_year}).",
+            )
+
+        ex_ante = bool(
+            strict_temporal
+            or (as_of_year is not None and target_year is not None and as_of_year < target_year)
+        )
+        if ex_ante and target_year is not None:
+            effective_as_of: int | None = as_of_year if as_of_year is not None else (target_year - 1)
+            rank_cutoff_year: int | None = min(effective_as_of, target_year - 1)
+            tuition_cutoff_year: int | None = as_of_year if as_of_year is not None else target_year
+            temporal_mode = "ex_ante"
+        else:
+            effective_as_of = as_of_year if as_of_year is not None else target_year
+            rank_cutoff_year = effective_as_of
+            tuition_cutoff_year = effective_as_of
+            temporal_mode = "ex_post_snapshot"
 
         rows = conn.execute(
             """
@@ -463,40 +486,60 @@ def load_programs_from_sqlite_snapshot(
                 (snapshot_id, target_year),
             ).fetchall():
                 adm_map[a["program_id"]] = a
-            for pr in conn.execute(
-                """
-                SELECT a1.program_id, a1.success_rank
-                FROM annual_admissions a1
-                WHERE a1.snapshot_id = ?
-                  AND a1.admission_year <= ?
-                  AND a1.success_rank IS NOT NULL
-                  AND a1.admission_year = (
-                      SELECT MAX(a2.admission_year)
-                      FROM annual_admissions a2
-                      WHERE a2.snapshot_id = a1.snapshot_id
-                        AND a2.program_id = a1.program_id
-                        AND a2.admission_year <= ?
-                        AND a2.success_rank IS NOT NULL
-                  )
-                """,
-                (snapshot_id, target_year, target_year),
-            ).fetchall():
-                prior_rank_map[pr["program_id"]] = int(pr["success_rank"])
+            if rank_cutoff_year is not None:
+                for pr in conn.execute(
+                    """
+                    SELECT a1.program_id, a1.success_rank
+                    FROM annual_admissions a1
+                    WHERE a1.snapshot_id = ?
+                      AND a1.admission_year <= ?
+                      AND a1.success_rank IS NOT NULL
+                      AND a1.admission_year = (
+                          SELECT MAX(a2.admission_year)
+                          FROM annual_admissions a2
+                          WHERE a2.snapshot_id = a1.snapshot_id
+                            AND a2.program_id = a1.program_id
+                            AND a2.admission_year <= ?
+                            AND a2.success_rank IS NOT NULL
+                      )
+                    """,
+                    (snapshot_id, rank_cutoff_year, rank_cutoff_year),
+                ).fetchall():
+                    prior_rank_map[pr["program_id"]] = int(pr["success_rank"])
 
         tuit_map: dict[int, sqlite3.Row] = {}
-        for t in conn.execute(
-            """
-            SELECT t1.program_id, t1.academic_year_start, t1.full_amount_minor, t1.net_amount_minor, t1.currency
-            FROM annual_tuition t1
-            WHERE t1.snapshot_id = ?
-              AND t1.academic_year_start = (
-                  SELECT MAX(t2.academic_year_start)
-                  FROM annual_tuition t2
-                  WHERE t2.snapshot_id = t1.snapshot_id AND t2.program_id = t1.program_id
-              )
-            """,
-            (snapshot_id,),
-        ).fetchall():
+        if tuition_cutoff_year is not None:
+            tuit_rows = conn.execute(
+                """
+                SELECT t1.program_id, t1.academic_year_start, t1.full_amount_minor, t1.net_amount_minor, t1.currency
+                FROM annual_tuition t1
+                WHERE t1.snapshot_id = ?
+                  AND t1.academic_year_start <= ?
+                  AND t1.academic_year_start = (
+                      SELECT MAX(t2.academic_year_start)
+                      FROM annual_tuition t2
+                      WHERE t2.snapshot_id = t1.snapshot_id
+                        AND t2.program_id = t1.program_id
+                        AND t2.academic_year_start <= ?
+                  )
+                """,
+                (snapshot_id, tuition_cutoff_year, tuition_cutoff_year),
+            ).fetchall()
+        else:
+            tuit_rows = conn.execute(
+                """
+                SELECT t1.program_id, t1.academic_year_start, t1.full_amount_minor, t1.net_amount_minor, t1.currency
+                FROM annual_tuition t1
+                WHERE t1.snapshot_id = ?
+                  AND t1.academic_year_start = (
+                      SELECT MAX(t2.academic_year_start)
+                      FROM annual_tuition t2
+                      WHERE t2.snapshot_id = t1.snapshot_id AND t2.program_id = t1.program_id
+                  )
+                """,
+                (snapshot_id,),
+            ).fetchall()
+        for t in tuit_rows:
             tuit_map[t["program_id"]] = t
 
     offerings: list[ProgramOffering] = []
@@ -525,12 +568,18 @@ def load_programs_from_sqlite_snapshot(
             capacity = max(0, int(quota))
             status = "open" if capacity > 0 else "closed"
 
-        success_rank = adm["success_rank"] if adm is not None and adm["success_rank"] is not None else None
-        if success_rank is None:
-            fallback_rk = prior_rank_map.get(pid)
-            if fallback_rk is not None:
-                success_rank = fallback_rk
+        if ex_ante:
+            # Ex-ante mode must never read the target year's realized cutoff rank.
+            success_rank = prior_rank_map.get(pid)
+            if success_rank is not None:
                 prior_year_rank_fallback_count += 1
+        else:
+            success_rank = adm["success_rank"] if adm is not None and adm["success_rank"] is not None else None
+            if success_rank is None:
+                fallback_rk = prior_rank_map.get(pid)
+                if fallback_rk is not None:
+                    success_rank = fallback_rk
+                    prior_year_rank_fallback_count += 1
         if success_rank is None:
             missing_rank_count += 1
             prestige = 0.22
@@ -596,6 +645,12 @@ def load_programs_from_sqlite_snapshot(
         "verification_status": snap["verification_status"],
         "admission_year": target_year,
         "available_admission_years": years,
+        "temporal_mode": temporal_mode,
+        "as_of_year": effective_as_of,
+        "strict_temporal": strict_temporal,
+        "rank_cutoff_year": rank_cutoff_year,
+        "tuition_cutoff_year": tuition_cutoff_year,
+        "future_leakage_prevented": ex_ante,
         "programs_loaded": len(offerings),
         "skipped_missing_score_type": skipped_missing_score_type,
         "missing_quota_count": missing_quota_count,
@@ -604,3 +659,61 @@ def load_programs_from_sqlite_snapshot(
         "prior_year_rank_fallback_count": prior_year_rank_fallback_count,
     }
     return offerings, meta
+
+
+def load_realized_admissions_for_year(
+    db_path: Path,
+    snapshot_id: str,
+    admission_year: int,
+) -> dict[str, dict[str, Any]]:
+    """Load ground-truth realized quota, placed_students, and success_rank for a target year."""
+    with _open_existing(db_path) as conn:
+        _require_snapshot(conn, snapshot_id)
+        years = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT admission_year FROM annual_admissions WHERE snapshot_id=? ORDER BY admission_year ASC",
+                (snapshot_id,),
+            ).fetchall()
+        ]
+        if admission_year not in years:
+            raise invalid(
+                "unknown_admission_year",
+                f"Admission year {admission_year} has no rows in snapshot '{snapshot_id}' (available: {years}).",
+            )
+        rows = conn.execute(
+            """
+            SELECT p.program_code, p.score_type,
+                   u.university_key, u.name_original AS university_name, u.university_type,
+                   a.admission_year, a.quota, a.placed_students, a.success_rank
+            FROM annual_admissions a
+            JOIN programs p ON p.program_id = a.program_id AND p.snapshot_id = a.snapshot_id
+            JOIN universities u ON p.university_id = u.university_id AND p.snapshot_id = u.snapshot_id
+            WHERE a.snapshot_id = ? AND a.admission_year = ?
+            ORDER BY p.program_code ASC
+            """,
+            (snapshot_id, admission_year),
+        ).fetchall()
+
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        quota = int(r["quota"]) if r["quota"] is not None else None
+        placed = int(r["placed_students"]) if r["placed_students"] is not None else None
+        fill_rate = (
+            round(placed / quota, 6)
+            if quota is not None and quota > 0 and placed is not None
+            else None
+        )
+        out[str(r["program_code"])] = {
+            "program_code": str(r["program_code"]),
+            "score_type": _map_score_type(r["score_type"]),
+            "university_key": str(r["university_key"]),
+            "university_name": str(r["university_name"]),
+            "university_type": _map_university_type(r["university_type"]),
+            "admission_year": int(r["admission_year"]),
+            "quota": quota,
+            "placed_students": placed,
+            "success_rank": int(r["success_rank"]) if r["success_rank"] is not None else None,
+            "fill_rate": fill_rate,
+        }
+    return out

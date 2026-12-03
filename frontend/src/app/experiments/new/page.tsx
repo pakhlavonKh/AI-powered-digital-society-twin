@@ -30,6 +30,8 @@ const MODEL_PRESETS = [
   "openai/gpt-4o",
   "anthropic/claude-3-5-sonnet-latest",
   "gemini/gemini-2.5-flash",
+  "vllm/Qwen2.5-7B-Instruct",
+  "ollama/qwen2.5:7b",
 ];
 
 const STRATA_OPTIONS = [
@@ -716,7 +718,7 @@ function Builder({ populationId }: { populationId: string }) {
                 value={`${d.model.backend}:${d.model.transport}`}
                 onChange={(e) => {
                   setEngineTouched(true);
-                  const [backend, transport] = e.target.value.split(":") as ["stub" | "matraix", "fake" | "live"];
+                  const [backend, transport] = e.target.value.split(":") as ["stub" | "matraix" | "native_async", "fake" | "live"];
                   patch("model", {
                     backend,
                     transport,
@@ -724,6 +726,12 @@ function Builder({ populationId }: { populationId: string }) {
                   });
                 }}
               >
+                <option value="native_async:fake">
+                  Native Async Router (Simulated · Zero cost · 3-Engine)
+                </option>
+                <option value="native_async:live">
+                  Native Async Router (Live LLM / vLLM · Logprobs · 3-Engine)
+                </option>
                 <option
                   value="matraix:fake"
                   disabled={!caps.data?.backends.matraix_fake.available}
@@ -1227,6 +1235,49 @@ function Builder({ populationId }: { populationId: string }) {
                       })
                     }
                   />
+                </div>
+                <div className="field">
+                  <label htmlFor="adv-paraphrases">Paraphrase variants (Rao-Wu variance)</label>
+                  <input
+                    id="adv-paraphrases"
+                    type="number"
+                    min={1}
+                    max={4}
+                    value={d.execution.paraphrase_variants ?? 1}
+                    onChange={(e) =>
+                      patch("execution", {
+                        paraphrase_variants: Math.min(4, Math.max(1, Number(e.target.value) || 1)),
+                      })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="adv-temp-scale">Post-hoc temperature scale (T)</label>
+                  <input
+                    id="adv-temp-scale"
+                    type="number"
+                    min={0.05}
+                    max={10}
+                    step={0.05}
+                    placeholder="1.0 (unscaled)"
+                    value={d.model.temperature_scale ?? ""}
+                    onChange={(e) =>
+                      patch("model", {
+                        temperature_scale: e.target.value === "" ? null : Number(e.target.value),
+                      })
+                    }
+                  />
+                </div>
+                <div className="field" style={{ justifyContent: "flex-end" }}>
+                  <label className="check">
+                    <input
+                      id="adv-socioeconomic"
+                      type="checkbox"
+                      checked={Boolean(d.persona?.include_socioeconomic)}
+                      onChange={(e) => patch("persona", { include_socioeconomic: e.target.checked })}
+                    />
+                    <span>Enrich with TÜİK socioeconomic priors (HBA / SILC / Law 4736)</span>
+                  </label>
                 </div>
               </div>
             </div>

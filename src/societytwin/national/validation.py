@@ -25,6 +25,7 @@ from societytwin.national import geography as geo
 from societytwin.national.constraints import check_records
 from societytwin.national.controls import TABLE_KINDS, ControlStore
 from societytwin.national.vocab import NOT_APPLICABLE, VOCABULARIES, ValueStatus
+from societytwin.uncertainty.calibration import jensen_shannon_divergence
 
 METHOD_VERSION = "national-source-fit-1.0"
 
@@ -52,10 +53,7 @@ def _z_threshold(cells: int, alpha: float) -> float:
 
 
 def _jsd(p: list[float], q: list[float]) -> float:
-    def kl(a, b):
-        return math.fsum(x * math.log2(x / y) for x, y in zip(a, b) if x > 0)
-    m = [(x + y) / 2 for x, y in zip(p, q)]
-    return max(0.0, 0.5 * kl(p, m) + 0.5 * kl(q, m))
+    return jensen_shannon_divergence(p, q)
 
 
 def _compare(table_id: str, source: dict, synth_w: dict, synth_n: dict, group_dims: list[int], calibrated: bool,
@@ -288,7 +286,11 @@ def _table_fit(tid, sel, columns, idx, attribute, calibrated, tol, national_acc,
                      "shares within sex, not the source's absolute counts.")
     fit["notes"] = notes
     if attribute:
-        fit["evidence"] = profile["fields"][attribute]["evidence"]
+        fit["evidence"] = (
+            profile.get("fields", {}).get(attribute, {}).get("evidence", "HELD_OUT")
+            if isinstance(profile, dict)
+            else "HELD_OUT"
+        )
     acc = national_acc.setdefault(tid, {"source": {}, "w": {}, "n": {}, "group_dims": group_dims, "calibrated_count": 0,
                                         "attribute": attribute, "provinces": set(), "dropped": [], "empty": [], "scales": [],
                                         "min_age": min_age})
@@ -328,6 +330,110 @@ def _cross_source(store: ControlStore, p: geo.Province, year: int, root_sel) -> 
                        "difference": expected - row.value, "passed": abs(expected - row.value) < 0.5,
                        "detail": f"Age × sex table total vs {row.label_en} from {row.source_ref}"})
     return checks
+
+
+def validate_heldout_tables(
+    columns: dict,
+    manifest: dict,
+    store: ControlStore,
+    tol: ValidationTolerances | None = None,
+    *,
+    target_reference_year: int | None = None,
+    province_codes: list[str] | None = None,
+) -> dict:
+    """Validate synthetic records against genuinely uncalibrated or cross-year held-out control tables."""
+    tol = tol or ValidationTolerances()
+    profiles = manifest.get("profiles", {})
+    base_ref_year = manifest["reference_year"]
+    eval_year = target_reference_year if target_reference_year is not None else base_ref_year
+    cross_year = eval_year != base_ref_year
+
+    calibrated_tables = {
+        c["province_code"]: set(c.get("margins", [])) if c.get("calibrated") else {"population_age_sex"}
+        for c in manifest.get("calibration", [])
+    }
+    dropped = {
+        c["province_code"]: {d["margin"]: d for d in c.get("margins_not_calibrated", [])}
+        for c in manifest.get("calibration", [])
+    }
+
+    by_province: dict[str, list[int]] = {}
+    for i, code in enumerate(columns["province_code"]):
+        if province_codes and code not in province_codes:
+            continue
+        by_province.setdefault(code, []).append(i)
+
+    scopes, heldout_acc = [], {}
+    for code, idx in sorted(by_province.items()):
+        p = geo.province(code)
+        prof = profiles.get(f"prov-{code}", {})
+        cal_for_prov = set() if cross_year else calibrated_tables.get(code, set())
+        dropped_for_prov = dropped.get(code, {})
+        tables = []
+
+        for tid, meta in sorted(store.tables.items()):
+            # Only tables excluded from raking (or from a held-out future year) qualify
+            is_dropped = tid in dropped_for_prov
+            if tid in cal_for_prov and not is_dropped:
+                continue
+            sel = store.best(tid, p, eval_year)
+            if sel is None or sel.geo_level != "province":
+                continue
+            if target_reference_year is not None and sel.year != eval_year:
+                continue
+            kind = TABLE_KINDS.get(meta.kind)
+            if kind is None:
+                continue
+            fit = _table_fit(tid, sel, columns, idx, kind.attribute, False, tol, heldout_acc, prof)
+            fit["heldout_reason"] = (
+                f"cross_year_evaluation ({base_ref_year}->{eval_year})"
+                if cross_year
+                else ("dropped_from_raking" if is_dropped else "excluded_from_calibration_margins")
+            )
+            tables.append(fit)
+
+        scopes.append({
+            "scope": "province",
+            "province_code": code,
+            "province_name": p.name,
+            "records": len(idx),
+            "tables": tables,
+        })
+
+    national = []
+    tvd_vals: list[float] = []
+    jsd_vals: list[float] = []
+    srmse_vals: list[float] = []
+    for tid, acc in sorted(heldout_acc.items()):
+        fit = _compare(tid, acc["source"], acc["w"], acc["n"], acc["group_dims"], False, tol)
+        fit.update(
+            attribute=acc["attribute"],
+            provinces=sorted(acc["provinces"]),
+            heldout_mode="cross_year_heldout" if cross_year else "uncalibrated_margins_heldout",
+        )
+        summary_s = fit["summary"]
+        if summary_s.get("tvd_weighted") is not None:
+            tvd_vals.append(float(summary_s["tvd_weighted"]))
+        if summary_s.get("jsd_weighted") is not None:
+            jsd_vals.append(float(summary_s["jsd_weighted"]))
+        if summary_s.get("srmse_weighted") is not None:
+            srmse_vals.append(float(summary_s["srmse_weighted"]))
+        national.append(fit)
+
+    return {
+        "population_id": manifest.get("population_id"),
+        "base_reference_year": base_ref_year,
+        "evaluation_year": eval_year,
+        "evaluation_mode": "cross_year_heldout" if cross_year else "uncalibrated_margins_heldout",
+        "heldout_table_count": len(national),
+        "summary": {
+            "mean_tvd_weighted": round(math.fsum(tvd_vals) / len(tvd_vals), 6) if tvd_vals else None,
+            "mean_jsd_weighted": round(math.fsum(jsd_vals) / len(jsd_vals), 6) if jsd_vals else None,
+            "mean_srmse_weighted": round(math.fsum(srmse_vals) / len(srmse_vals), 6) if srmse_vals else None,
+        },
+        "national_tables": national,
+        "provinces": scopes,
+    }
 
 
 def summarize(report: dict) -> dict:

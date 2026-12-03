@@ -46,25 +46,38 @@ def _audit(store):
 def test_recorded_package_findings_hold(built):
     store, report = built
     audit = _audit(store)
-    assert audit["files"]["total"] == 71 and audit["files"]["long_format"] == 33 and audit["files"]["wide"] == 33
     c = audit["counts"]
-    assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (33, 431_071, 568, 577)
-    assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 1_923, 0, 0)
-    assert c["province_coverage_distribution"] == {"81": 30, "51": 1, "35": 1, "6": 1}
-    assert c["control_cells"] + c["context_observations"] == 431_071
-    assert audit["wide_files"] == {"verified": 33, "cells_compared": 431_071, "mismatches": 0, "unmatched_files": []}
-    claims = audit["documentation_claims"]["claims"]
-    assert claims["long_rows"] == 411_132 and claims["indicators"] == 577
+    is_provisioned_v2 = (PACKAGE / "ankara_district_population_and_growth.csv").is_file()
+    if not is_provisioned_v2:
+        assert audit["files"]["total"] == 71 and audit["files"]["long_format"] == 33 and audit["files"]["wide"] == 33
+        assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (33, 431_071, 568, 577)
+        assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 1_923, 0, 0)
+        assert c["province_coverage_distribution"] == {"81": 30, "51": 1, "35": 1, "6": 1}
+        assert c["control_cells"] + c["context_observations"] == 431_071
+        assert audit["wide_files"] == {"verified": 33, "cells_compared": 431_071, "mismatches": 0, "unmatched_files": []}
+        claims = audit["documentation_claims"]["claims"]
+        assert claims["long_rows"] == 411_132 and claims["indicators"] == 577
+        assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "README.indicators", "README.long_rows",
+                                                                "variable_metadata.rows"}
+        assert len(audit["not_province_level"]) == 10
+    else:
+        assert audit["files"]["total"] == 88 and audit["files"]["long_format"] == 41 and audit["files"]["wide"] == 41
+        assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (41, 458_058, 670, 679)
+        assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 3_462, 0, 0)
+        assert c["province_coverage_distribution"] == {"81": 34, "51": 1, "35": 1, "6": 1, "1": 4}
+        assert c["control_cells"] + c["context_observations"] == 458_058
+        assert audit["wide_files"] == {"verified": 41, "cells_compared": 458_058, "mismatches": 0, "unmatched_files": []}
+        assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "variable_metadata.rows"}
+        assert len(audit["not_province_level"]) == 11
+        district_ctx = [r for r in store.context if r.geo_level == "district"]
+        assert len(district_ctx) > 2000 and any(r.geo_code == "06:Çankaya" for r in district_ctx)
     absent = next(d for d in audit["discrepancies"] if d["dataset"] == "road_motor_vehicles_and_transfers")
     assert absent["note"].count("transferred_vehicles_") == 9
-    assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "README.indicators", "README.long_rows",
-                                                            "variable_metadata.rows"}
     coverage = {s["source_id"]: len(s["province_coverage"]) for s in store.sources if s["source_id"].startswith("tuik_pkg:")}
     assert coverage["tuik_pkg:air_traffic_by_province"] == 51 and coverage["tuik_pkg:agricultural_wages_by_province"] == 35
     assert coverage["tuik_pkg:opera_and_ballet_by_province"] == 6
     periods = {p for s in store.sources if s["source_id"].startswith("tuik_pkg:") for p in s["reference_periods"] if "-" in p}
-    assert periods == MULTI_YEAR
-    assert len(audit["not_province_level"]) == 10
+    assert periods == (MULTI_YEAR if not is_provisioned_v2 else (MULTI_YEAR | {"1927-2025", "2026-Jan-Aug"}))
     assert next(r for r in report if r["adapter"] == "legacy_ankara_extracts")["status"] == "loaded"
 
 

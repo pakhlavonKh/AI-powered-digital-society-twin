@@ -20,8 +20,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.4", "httpx>=0.28"]
-llm = ["openai>=1.0"]
+dev = ["pytest>=8.4", "httpx>=0.28", "ruff>=0.9"]
+llm = ["openai>=1.0", "litellm>=1.0"]
+ml = ["pandas>=2.2", "scipy>=1.14", "scikit-learn>=1.5", "lightgbm>=4.5", "duckdb>=1.1"]
+qlora = [
+  "torch>=2.7",
+  "transformers>=4.46",
+  "peft>=0.14",
+  "accelerate>=1.0",
+  "bitsandbytes>=0.45",
+  "trl>=0.12",
+  "datasets>=3.0",
+]
 
 [tool.setuptools.packages.find]
 # The societytwin and scenarios packages are installed. The research-phase placeholder

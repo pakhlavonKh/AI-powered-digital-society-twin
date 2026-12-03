@@ -104,6 +104,13 @@ class UniversityPolicyIntervention(BaseModel):
     target_university_ids: list[str] = Field(default_factory=list)
     target_program_ids: list[str] = Field(default_factory=list)
     target_department_names: list[str] = Field(default_factory=list)
+    rival_response_enabled: bool = False
+    rival_response_elasticity: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        description="Partial strategic best-response matching elasticity of rival universities when rival_response_enabled=True.",
+    )
 
     # Exogenous ranking/prestige levers (unrelated to ÖSYM baraj max_rank_override)
     ranking_change_pct: float | None = Field(

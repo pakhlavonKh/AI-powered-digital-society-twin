@@ -66,9 +66,19 @@ def resolve_university_llm_client_spec(model: str | None = None) -> tuple[str, s
             raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY is not configured on the server.")
         return provider, model_name, api_key, "https://generativelanguage.googleapis.com/v1beta/openai/"
 
+    if provider == "vllm":
+        base_url = (os.environ.get("VLLM_BASE_URL") or "http://localhost:8000/v1").rstrip("/")
+        api_key = os.environ.get("VLLM_API_KEY") or "EMPTY"
+        return provider, model_name, api_key, base_url
+
+    if provider == "ollama":
+        base_url = (os.environ.get("OLLAMA_BASE_URL") or "http://localhost:11434/v1").rstrip("/")
+        api_key = os.environ.get("OLLAMA_API_KEY") or "ollama"
+        return provider, model_name, api_key, base_url
+
     raise ValueError(
         f"Provider '{provider}' is not supported for University Sim LLM execution. "
-        "Select an OpenAI (openai/gpt-4o-mini, openai/gpt-4o) or Gemini (gemini/gemini-2.5-flash) model."
+        "Select OpenAI (openai/gpt-4o-mini), Gemini (gemini/gemini-2.5-flash), vLLM (vllm/...), or Ollama (ollama/...)."
     )
 
 
@@ -216,6 +226,7 @@ def run_llm_applicant_panel(
         f"- baseline_action: one of {list(allowed_actions)}\n"
         f"- policy_action: one of {list(allowed_actions)}\n"
         "- chosen_program: short department/program name string or null\n"
+        "- confidence: float in [0.0, 1.0] reflecting decision certainty\n"
         "- rationale: 1-2 concise first-person sentences explaining how the policy affected your decision."
     )
 
@@ -244,16 +255,20 @@ def run_llm_applicant_panel(
         }
         try:
             client = make_client(api_key, base_url)
-            resp = client.chat.completions.create(
-                model=model_name,
-                messages=[
+            call_kwargs: dict[str, Any] = {
+                "model": model_name,
+                "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
                 ],
-                response_format={"type": "json_object"},
-                temperature=0.2,
-                max_tokens=260,
-            )
+                "response_format": {"type": "json_object"},
+                "temperature": 0.2,
+                "max_tokens": 280,
+            }
+            try:
+                resp = client.chat.completions.create(**call_kwargs, logprobs=True, top_logprobs=5)
+            except TypeError:
+                resp = client.chat.completions.create(**call_kwargs)
             raw = resp.choices[0].message.content or ""
             parsed = json.loads(raw)
             b_act = str(parsed.get("baseline_action") or "").strip()
@@ -262,6 +277,12 @@ def run_llm_applicant_panel(
                 raise ValueError(f"Invalid LLM action values: baseline={b_act!r}, policy={p_act!r}")
             rationale = str(parsed.get("rationale") or "").strip()[:500]
             chosen = parsed.get("chosen_program")
+            conf_raw = parsed.get("confidence")
+            confidence = (
+                round(max(0.0, min(1.0, float(conf_raw))), 4)
+                if isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool)
+                else None
+            )
             usage = getattr(resp, "usage", None)
             in_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
             out_tok = int(getattr(usage, "completion_tokens", 0) or 0)
@@ -277,6 +298,7 @@ def run_llm_applicant_panel(
                 "baseline_action": b_act,
                 "policy_action": p_act,
                 "chosen_program": str(chosen)[:120] if chosen else None,
+                "confidence": confidence,
                 "rationale": rationale,
                 "error": None,
                 "input_tokens": in_tok,
@@ -295,6 +317,7 @@ def run_llm_applicant_panel(
                 "baseline_action": None,
                 "policy_action": None,
                 "chosen_program": None,
+                "confidence": None,
                 "rationale": None,
                 "error": str(exc)[:240],
                 "input_tokens": 0,

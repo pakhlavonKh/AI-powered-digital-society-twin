@@ -152,22 +152,63 @@ def _deciding_tie_criterion(winner: _CandidatePriority, loser: _CandidatePriorit
     return f"terminal_{tb.terminal_tie_breaker}"
 
 
+def _eligible_special_buckets(
+    cand: CandidateRecord,
+    prog: ProgramOffering,
+    ruleset: PlacementRuleset,
+) -> list[str]:
+    """Return ordered special sub-quota buckets for which candidate qualifies in program."""
+    if not ruleset.special_quotas_enabled or not prog.special_quotas:
+        return []
+    flags = {
+        "okul_birincisi": bool(cand.is_valedictorian),
+        "sehit_gazi": bool(cand.is_sehit_gazi_kin),
+        "women_34_plus": (
+            bool(cand.is_woman_34_plus)
+            and (cand.sex is None or cand.sex.lower() == "female")
+            and (cand.age is None or cand.age >= 34)
+        ),
+        "earthquake_affected": bool(cand.is_earthquake_affected),
+    }
+    return [
+        bucket
+        for bucket in ruleset.special_quota_priority_order
+        if prog.special_quotas.get(bucket, 0) > 0 and flags.get(bucket, False)
+    ]
+
+
+def _candidate_slot_queue(
+    cand: CandidateRecord,
+    audit: CandidateEligibilityAudit,
+    programs_by_id: dict[str, ProgramOffering],
+    ruleset: PlacementRuleset,
+) -> list[tuple[EligibleChoice, str]]:
+    """Expand eligible choices into ordered (choice, quota_bucket) proposal slots."""
+    slots: list[tuple[EligibleChoice, str]] = []
+    for ch in audit.eligible_choices:
+        prog = programs_by_id[ch.program_id]
+        if prog.capacity > 0 or not ruleset.special_quotas_enabled or not prog.special_quotas:
+            slots.append((ch, "general"))
+        for bucket in _eligible_special_buckets(cand, prog, ruleset):
+            slots.append((ch, bucket))
+    return slots
+
+
 def _verify_invariants(
     candidates_sorted: list[CandidateRecord],
     programs_by_id: dict[str, ProgramOffering],
     audits: dict[str, CandidateEligibilityAudit],
-    held_choice: dict[str, EligibleChoice],
-    program_heaps: dict[str, list[_WorstFirst]],
+    held_choice: dict[str, tuple[EligibleChoice, str]],
+    slot_heaps: dict[tuple[str, str], list[_WorstFirst]],
+    slot_caps: dict[tuple[str, str], int],
     ruleset: PlacementRuleset,
 ) -> None:
-    """Verify seat conservation, unique assignment, eligibility, and stability (no justified envy)."""
-    cands_by_id = {c.candidate_id: c for c in candidates_sorted}
-
-    # 1. Capacity conservation
-    for pid, prog in programs_by_id.items():
-        filled = len(program_heaps.get(pid, []))
-        if filled < 0 or filled > prog.capacity:
-            raise PlacementInvariantError(f"Capacity violation in {pid}: filled={filled}, capacity={prog.capacity}")
+    """Verify seat conservation, unique assignment, eligibility, and stability across all quota buckets."""
+    # 1. Capacity conservation across every (program_id, bucket) slot pool
+    for slot_key, cap in slot_caps.items():
+        filled = len(slot_heaps.get(slot_key, []))
+        if filled < 0 or filled > cap:
+            raise PlacementInvariantError(f"Capacity violation in {slot_key}: filled={filled}, capacity={cap}")
 
     # 2. Unique assignment & partition completeness
     placed_ids = set(held_choice.keys())
@@ -175,11 +216,11 @@ def _verify_invariants(
     if not placed_ids.issubset(all_ids):
         raise PlacementInvariantError("Unknown candidate ID found in placed set.")
 
-    # 3. Stability / No justified envy
-    weakest_in_program: dict[str, _CandidatePriority] = {}
-    for pid, heap in program_heaps.items():
+    # 3. Stability / No justified envy per (program_id, quota_bucket)
+    weakest_in_slot: dict[tuple[str, str], _CandidatePriority] = {}
+    for slot_key, heap in slot_heaps.items():
         if heap:
-            weakest_in_program[pid] = heap[0].priority
+            weakest_in_slot[slot_key] = heap[0].priority
 
     for cand in candidates_sorted:
         cid = cand.candidate_id
@@ -189,28 +230,31 @@ def _verify_invariants(
                 raise PlacementInvariantError(f"Ineligible candidate {cid} was placed.")
             continue
 
+        slots = _candidate_slot_queue(cand, audit, programs_by_id, ruleset)
         assigned = held_choice.get(cid)
         if assigned is not None:
-            assigned_pids = [ch.program_id for ch in audit.eligible_choices]
-            if assigned.program_id not in assigned_pids:
-                raise PlacementInvariantError(f"Candidate {cid} placed in non-eligible program {assigned.program_id}")
-            stop_idx = assigned_pids.index(assigned.program_id)
+            assigned_ch, assigned_bucket = assigned
+            assigned_slot_ids = [(ch.program_id, b) for ch, b in slots]
+            target_key = (assigned_ch.program_id, assigned_bucket)
+            if target_key not in assigned_slot_ids:
+                raise PlacementInvariantError(f"Candidate {cid} placed in non-eligible slot {target_key}")
+            stop_idx = assigned_slot_ids.index(target_key)
         else:
-            stop_idx = len(audit.eligible_choices)
+            stop_idx = len(slots)
 
-        for preferred in audit.eligible_choices[:stop_idx]:
-            pid = preferred.program_id
-            prog = programs_by_id[pid]
-            held_count = len(program_heaps.get(pid, []))
-            if held_count < prog.capacity:
+        for preferred_ch, bucket in slots[:stop_idx]:
+            slot_key = (preferred_ch.program_id, bucket)
+            cap = slot_caps.get(slot_key, 0)
+            held_count = len(slot_heaps.get(slot_key, []))
+            if held_count < cap:
                 raise PlacementInvariantError(
-                    f"Stability violation: candidate {cid} preferred {pid} which has unfilled seats ({held_count}/{prog.capacity})."
+                    f"Stability violation: candidate {cid} preferred {slot_key} with unfilled seats ({held_count}/{cap})."
                 )
-            if prog.capacity > 0:
-                cand_prio = _build_priority(cand, preferred, ruleset)
-                if cand_prio < weakest_in_program[pid]:
+            if cap > 0:
+                cand_prio = _build_priority(cand, preferred_ch, ruleset)
+                if cand_prio < weakest_in_slot[slot_key]:
                     raise PlacementInvariantError(
-                        f"Justified envy violation: candidate {cid} outranks weakest admitted in {pid}."
+                        f"Justified envy violation: candidate {cid} outranks weakest admitted in {slot_key}."
                     )
 
 
@@ -264,7 +308,7 @@ def _compute_subgroup_metrics(
 def _build_candidate_outcomes(
     eff_cands_sorted: list[CandidateRecord],
     audits: dict[str, CandidateEligibilityAudit],
-    held_choice: dict[str, EligibleChoice],
+    held_choice: dict[str, tuple[EligibleChoice, str]],
 ) -> tuple[list[CandidatePlacementOutcome], dict[str, int], dict[str, int]]:
     outcomes: list[CandidatePlacementOutcome] = []
     unplaced_reasons: dict[str, int] = {}
@@ -307,8 +351,9 @@ def _build_candidate_outcomes(
             )
             continue
 
-        assigned = held_choice.get(cid)
-        if assigned is not None:
+        assigned_pair = held_choice.get(cid)
+        if assigned_pair is not None:
+            assigned, assigned_bucket = assigned_pair
             outcomes.append(
                 CandidatePlacementOutcome(
                     candidate_id=cid,
@@ -316,7 +361,7 @@ def _build_candidate_outcomes(
                     eligibility_status="eligible",
                     placement_status="placed",
                     assigned_program_id=assigned.program_id,
-                    quota_bucket="general",
+                    quota_bucket=assigned_bucket,
                     assigned_preference_rank=assigned.submitted_rank,
                     score_type_used=assigned.score_type,
                     effective_score=assigned.effective_score,
@@ -354,8 +399,9 @@ def _build_program_outcomes(
     eff_progs_sorted: list[ProgramOffering],
     initial_caps: dict[str, int],
     audits: dict[str, CandidateEligibilityAudit],
-    program_heaps: dict[str, list[_WorstFirst]],
+    slot_heaps: dict[tuple[str, str], list[_WorstFirst]],
     tie_events: list[TieBreakEvent],
+    ruleset: PlacementRuleset,
     *,
     top_k: int = 3,
     pre_dropped_affordability: dict[str, int] | None = None,
@@ -395,10 +441,18 @@ def _build_program_outcomes(
     outcomes: list[ProgramPlacementOutcome] = []
     for prog in eff_progs_sorted:
         pid = prog.program_id
-        admitted = program_heaps.get(pid, [])
+        admitted = slot_heaps.get((pid, "general"), [])
         filled = len(admitted)
         remaining = max(0, prog.capacity - filled)
         fill_rate = round(filled / prog.capacity, 4) if prog.capacity > 0 else 0.0
+
+        special_caps: dict[str, int] = {}
+        special_filled: dict[str, int] = {}
+        if ruleset.special_quotas_enabled and prog.special_quotas:
+            for bucket, cap in sorted(prog.special_quotas.items()):
+                if cap > 0:
+                    special_caps[bucket] = int(cap)
+                    special_filled[bucket] = len(slot_heaps.get((pid, bucket), []))
 
         if admitted:
             sorted_admitted = sorted(admitted, key=lambda item: item.priority)
@@ -441,6 +495,8 @@ def _build_program_outcomes(
                     program_ties.get(pid, []),
                     key=lambda e: (e.admitted_candidate_id, e.displaced_candidate_id),
                 ),
+                special_quota_capacities=special_caps,
+                special_quota_filled=special_filled,
             )
         )
     return outcomes
@@ -464,8 +520,13 @@ def _build_aggregate_metrics(
     first_choice = sum(1 for o in placed if o.assigned_preference_rank == 1)
     top_3 = sum(1 for o in placed if o.assigned_preference_rank is not None and o.assigned_preference_rank <= 3)
     assigned_ranks = [o.assigned_preference_rank for o in placed if o.assigned_preference_rank is not None]
-    total_cap = sum(p.effective_capacity for p in program_outcomes if p.status == "open")
-    total_filled = sum(p.filled for p in program_outcomes)
+    total_cap = sum(p.effective_capacity + sum(p.special_quota_capacities.values()) for p in program_outcomes if p.status == "open")
+    total_filled = sum(p.filled + sum(p.special_quota_filled.values()) for p in program_outcomes)
+    special_placed = sum(1 for o in placed if o.quota_bucket != "general")
+    special_breakdown: dict[str, int] = {}
+    for o in placed:
+        if o.quota_bucket != "general":
+            special_breakdown[o.quota_bucket] = special_breakdown.get(o.quota_bucket, 0) + 1
 
     gross = round(math.fsum(o.financials.gross_tuition for o in placed if o.financials), 2)
     disc = round(math.fsum(o.financials.scholarship_discount for o in placed if o.financials), 2)
@@ -489,6 +550,8 @@ def _build_aggregate_metrics(
         "mean_assigned_rank": round(math.fsum(assigned_ranks) / len(assigned_ranks), 4) if assigned_ranks else None,
         "total_capacity": total_cap,
         "total_filled": total_filled,
+        "special_quota_placed_count": special_placed,
+        "special_quota_breakdown": dict(sorted(special_breakdown.items())),
         "seat_utilization_rate": round(total_filled / total_cap, 4) if total_cap else 0.0,
         "total_gross_tuition": gross,
         "total_scholarship_discounts": disc,
@@ -509,53 +572,73 @@ def _run_deferred_acceptance(
     eff_progs_sorted: list[ProgramOffering],
     audits: dict[str, CandidateEligibilityAudit],
     eff_ruleset: PlacementRuleset,
-) -> tuple[dict[str, EligibleChoice], dict[str, list[_WorstFirst]], list[TieBreakEvent]]:
-    """Run Candidate-Proposing DA with fixed-point priority tie-breaking."""
+) -> tuple[dict[str, tuple[EligibleChoice, str]], dict[tuple[str, str], list[_WorstFirst]], dict[tuple[str, str], int], list[TieBreakEvent]]:
+    """Run Candidate-Proposing DA with fixed-point tie-breaking across general & optional special sub-quotas."""
     cands_by_id = {c.candidate_id: c for c in eff_cands_sorted}
     programs_by_id = {p.program_id: p for p in eff_progs_sorted}
-    program_heaps: dict[str, list[_WorstFirst]] = {
-        p.program_id: [] for p in eff_progs_sorted if p.status == "open" and p.capacity > 0
-    }
-    held_choice: dict[str, EligibleChoice] = {}
+    slot_heaps: dict[tuple[str, str], list[_WorstFirst]] = {}
+    slot_caps: dict[tuple[str, str], int] = {}
+    for p in eff_progs_sorted:
+        if p.status != "open":
+            continue
+        if p.capacity > 0:
+            slot_heaps[(p.program_id, "general")] = []
+            slot_caps[(p.program_id, "general")] = p.capacity
+        if eff_ruleset.special_quotas_enabled and p.special_quotas:
+            for bucket, cap in p.special_quotas.items():
+                if cap > 0:
+                    slot_heaps[(p.program_id, bucket)] = []
+                    slot_caps[(p.program_id, bucket)] = int(cap)
+
+    slot_queues: dict[str, list[tuple[EligibleChoice, str]]] = {}
+    held_choice: dict[str, tuple[EligibleChoice, str]] = {}
     proposal_ptr: dict[str, int] = {}
     unmatched: deque[str] = deque()
     tie_events: list[TieBreakEvent] = []
-    seen_tie_keys: set[tuple[str, str, str]] = set()
+    seen_tie_keys: set[tuple[str, str, str, str]] = set()
 
     for cand in eff_cands_sorted:
-        audit = audits[cand.candidate_id]
+        cid = cand.candidate_id
+        audit = audits[cid]
         if audit.status == EligibilityStatus.ELIGIBLE and audit.eligible_choices:
-            proposal_ptr[cand.candidate_id] = 0
-            unmatched.append(cand.candidate_id)
+            slots = _candidate_slot_queue(cand, audit, programs_by_id, eff_ruleset)
+            if slots:
+                slot_queues[cid] = slots
+                proposal_ptr[cid] = 0
+                unmatched.append(cid)
 
     while unmatched:
         cid = unmatched.popleft()
-        choices = audits[cid].eligible_choices
+        slots = slot_queues[cid]
         idx = proposal_ptr[cid]
-        if idx >= len(choices):
+        if idx >= len(slots):
             continue
         proposal_ptr[cid] = idx + 1
-        choice = choices[idx]
+        choice, bucket = slots[idx]
         pid = choice.program_id
-        prog = programs_by_id[pid]
-        heap = program_heaps[pid]
+        slot_key = (pid, bucket)
+        cap = slot_caps.get(slot_key, 0)
+        if cap <= 0:
+            unmatched.append(cid)
+            continue
+        heap = slot_heaps[slot_key]
         cand_prio = _build_priority(cands_by_id[cid], choice, eff_ruleset)
 
-        if len(heap) < prog.capacity:
+        if len(heap) < cap:
             heapq.heappush(heap, _WorstFirst(cand_prio, cid, choice))
-            held_choice[cid] = choice
+            held_choice[cid] = (choice, bucket)
             continue
 
         weakest = heap[0]
         if cand_prio < weakest.priority:
             if cand_prio.neg_eff_score_q == weakest.priority.neg_eff_score_q:
-                sig = (pid, cid, weakest.candidate_id)
+                sig = (pid, bucket, cid, weakest.candidate_id)
                 if sig not in seen_tie_keys:
                     seen_tie_keys.add(sig)
                     tie_events.append(
                         TieBreakEvent(
                             program_id=pid,
-                            quota_bucket="general",
+                            quota_bucket=bucket,
                             tied_effective_score=choice.effective_score,
                             admitted_candidate_id=cid,
                             displaced_candidate_id=weakest.candidate_id,
@@ -565,18 +648,18 @@ def _run_deferred_acceptance(
                         )
                     )
             heapq.heapreplace(heap, _WorstFirst(cand_prio, cid, choice))
-            held_choice[cid] = choice
+            held_choice[cid] = (choice, bucket)
             held_choice.pop(weakest.candidate_id, None)
             unmatched.append(weakest.candidate_id)
         else:
             if cand_prio.neg_eff_score_q == weakest.priority.neg_eff_score_q:
-                sig = (pid, weakest.candidate_id, cid)
+                sig = (pid, bucket, weakest.candidate_id, cid)
                 if sig not in seen_tie_keys:
                     seen_tie_keys.add(sig)
                     tie_events.append(
                         TieBreakEvent(
                             program_id=pid,
-                            quota_bucket="general",
+                            quota_bucket=bucket,
                             tied_effective_score=choice.effective_score,
                             admitted_candidate_id=weakest.candidate_id,
                             displaced_candidate_id=cid,
@@ -587,7 +670,7 @@ def _run_deferred_acceptance(
                     )
             unmatched.append(cid)
 
-    return held_choice, program_heaps, tie_events
+    return held_choice, slot_heaps, slot_caps, tie_events
 
 
 def run_placement(
@@ -677,7 +760,7 @@ def run_placement(
         for cand in eff_cands_sorted
     }
 
-    held_choice, program_heaps, tie_events = _run_deferred_acceptance(
+    held_choice, slot_heaps, slot_caps, tie_events = _run_deferred_acceptance(
         eff_cands_sorted, eff_progs_sorted, audits, eff_ruleset
     )
     _verify_invariants(
@@ -685,7 +768,8 @@ def run_placement(
         programs_by_id=programs_by_id,
         audits=audits,
         held_choice=held_choice,
-        program_heaps=program_heaps,
+        slot_heaps=slot_heaps,
+        slot_caps=slot_caps,
         ruleset=eff_ruleset,
     )
 
@@ -697,8 +781,9 @@ def run_placement(
         eff_progs_sorted,
         initial_caps,
         audits,
-        program_heaps,
+        slot_heaps,
         tie_events,
+        eff_ruleset,
         top_k=top_k,
         pre_dropped_affordability=pre_dropped_counts,
     )
@@ -722,6 +807,7 @@ def run_placement(
         }
     )
 
+    has_special_slots = eff_ruleset.special_quotas_enabled and any(p.special_quotas for p in eff_progs_sorted)
     manifest = PlacementManifest(
         engine_version=PLACEMENT_ENGINE_VERSION,
         scenario_id=scenario.scenario_id if scenario is not None else None,
@@ -736,7 +822,7 @@ def run_placement(
         affordability_filter_mode=(
             intervention.affordability_filter_mode if intervention is not None else "none"
         ),
-        quota_scope="general_only",
+        quota_scope="general_and_special_subquotas" if has_special_slots else "general_only",
         rule_fidelity=eff_ruleset.rule_fidelity,
         osym_verified=eff_ruleset.osym_verified,
         disclaimer=eff_ruleset.disclosure_banner(),
