@@ -124,6 +124,7 @@ def check_attribute_adherence_gate(
     law4736_adherent = 0
     missing_total = 0
     missing_abstained = 0
+    missing_low_conf_non_abstain = 0
     allowed_set = {str(x) for x in law4736_allowed_choices}
 
     for rec in records:
@@ -143,10 +144,15 @@ def check_attribute_adherence_gate(
 
         if unavailable:
             missing_total += 1
-            conf = rec.get("confidence")
-            low_conf = conf is not None and float(conf) <= 0.45
-            if choice == abstain_choice or (abstain_choice == "ABSTAIN" and choice.lower() == "abstain") or low_conf:
+            explicit_abstain = choice == abstain_choice or (
+                abstain_choice == "ABSTAIN" and choice.lower() == "abstain"
+            )
+            if explicit_abstain:
                 missing_abstained += 1
+            else:
+                conf = rec.get("confidence")
+                if conf is not None and float(conf) <= 0.45:
+                    missing_low_conf_non_abstain += 1
 
     reasons: list[str] = []
     law_rate = float(law4736_adherent / law4736_total) if law4736_total > 0 else None
@@ -176,6 +182,7 @@ def check_attribute_adherence_gate(
             "law4736_adherence_rate": law_rate,
             "unavailable_applicable": missing_total,
             "missing_field_abstention_rate": abst_rate,
+            "low_confidence_non_abstain_count": missing_low_conf_non_abstain,
         },
         thresholds={
             "min_law4736_adherence": float(thresholds.min_law4736_adherence),

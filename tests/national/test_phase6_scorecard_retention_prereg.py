@@ -222,6 +222,7 @@ def test_scorecard_and_phase6_api_routes(national_client, population_id: str) ->
     assert r_sc.status_code == 200
     assert r_sc.json()["overall_confidence_tier"] == "PARTIAL_CALIBRATED"
     assert r_sc.json()["pillars"]["demographic_forecasting"]["status"] == "VALIDATED_MARGINALS"
+    assert any("GPU" in b for b in r_sc.json()["blocking_criteria_for_empirical_tier"])
 
     # 3. Pre-registration POST / GET / POST score
     r_pre = national_client.post(
@@ -266,3 +267,81 @@ def test_scorecard_and_phase6_api_routes(national_client, population_id: str) ->
     assert r_bt.status_code == 200
     assert r_bt.json()["coefficients_calibrated"] is True
     assert "retention_rate" in r_bt.json()["conformal"]
+
+
+def test_prospective_2026_cqr_forecast_and_approved_gpu_blocker_text(tmp_path: Path) -> None:
+    from societytwin.agents.matraix_runtime import MatraixRuntime
+    from societytwin.config import load_settings
+    from societytwin.national.service import NationalService
+    from societytwin.registry.store import Registry
+
+    tuik_dir = Path("data/raw/tuik_package")
+    if (tuik_dir / "population_by_age_sex.csv").is_file():
+        from societytwin.forecasting import forecast_tuik_demographics_prospective
+
+        pro = forecast_tuik_demographics_prospective(tuik_dir, as_of_year=2025, alpha=0.10, model_backend="ridge")
+        assert pro["temporal_protocol"]["target_year"] == 2026
+        assert pro["temporal_protocol"]["future_leakage_prevented"] is True
+        assert pro["n_provinces"] == 81
+        for row in pro["province_forecasts"]:
+            assert row["ci_lower"] <= row["predicted_total"] <= row["ci_upper"]
+
+    # When gpu_benchmarks/latest.json exists with APPROVED gates, scorecard should not claim GPU benchmark is missing.
+    state_dir = tmp_path / "state"
+    bench_path = state_dir / "gpu_benchmarks" / "latest.json"
+    bench_path.parent.mkdir(parents=True, exist_ok=True)
+    bench_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "gpu-qlora-benchmark-v1",
+                "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
+                "gates_report": {"release_decision": "APPROVED"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = load_settings().with_overrides(
+        state_dir=state_dir,
+        national_controls_dir=tmp_path / "empty_controls",
+        populations_dir=tmp_path / "empty_pops",
+    )
+    svc = NationalService(settings, Registry(settings.registry_path), MatraixRuntime(settings))
+    sc_before = compute_project_confidence_scorecard(svc)
+    assert all("Execute QLoRA" not in b and "BLOCKED" not in b for b in sc_before["blocking_criteria_for_empirical_tier"])
+    assert "scoring_formula" in sc_before
+    p5_before = sc_before["pillars"]["gates_and_preregistration"]["score"]
+    assert sc_before["pillars"]["survey_behavioral"]["score"] == pytest.approx(0.40)
+
+    # Committing an UNSCORED pre-registration must NOT raise Pillar 5 or overall readiness.
+    prereg_db = state_dir / "preregistration.sqlite3"
+    reg = register_prospective_forecast(
+        prereg_db,
+        domain="demographics",
+        as_of_year=2025,
+        target_year=2026,
+        model_id="naive_locf",
+        metrics=[{"metric_name": "total_population", "entity_id": "06", "point": 5900000.0}],
+    )
+    sc_unscored = compute_project_confidence_scorecard(svc)
+    assert sc_unscored["pillars"]["gates_and_preregistration"]["score"] == pytest.approx(p5_before)
+    assert sc_unscored["overall_readiness_score"] == pytest.approx(sc_before["overall_readiness_score"])
+
+    # Only POST-RELEASE SCORING raises Pillar 5.
+    score_prospective_forecast(prereg_db, reg["record_id"], {"total_population::06": 5910000.0})
+    sc_scored = compute_project_confidence_scorecard(svc)
+    assert sc_scored["pillars"]["gates_and_preregistration"]["score"] > p5_before
+
+    # BLOCKED GPU benchmark yields lower Pillar 4 score than APPROVED GPU benchmark.
+    bench_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "gpu-qlora-benchmark-v1",
+                "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
+                "gates_report": {"release_decision": "BLOCKED"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    sc_blocked = compute_project_confidence_scorecard(svc)
+    assert sc_blocked["pillars"]["survey_behavioral"]["score"] == pytest.approx(0.30)
+    assert any("BLOCKED" in b for b in sc_blocked["blocking_criteria_for_empirical_tier"])

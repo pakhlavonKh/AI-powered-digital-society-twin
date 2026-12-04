@@ -6,16 +6,14 @@ import csv
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
-from societytwin.agents.baselines import (
-    predict_logit_baseline_choice,
-    predict_rule_based_choice,
-)
+from societytwin.agents.baselines import predict_rule_based_choice
 from societytwin.enrichment.socioeconomic import (
     load_provincial_socioeconomic_table,
     province_economic_prompt_context,
@@ -40,6 +38,15 @@ _SPECIAL_CATEGORY_KEYS = frozenset({
 })
 
 _DEFAULT_ABSTAIN_TOKEN = "ABSTAIN"
+TEMPLATE_FAMILIES: tuple[str, ...] = (
+    "structured_card_v1",
+    "narrative_vignette_v2",
+    "bullet_policy_brief_v3",
+)
+OUT_OF_TEMPLATE_FAMILIES: tuple[str, ...] = (
+    "narrative_vignette_v2",
+    "bullet_policy_brief_v3",
+)
 
 
 class TemporalLeakageError(ValueError):
@@ -74,6 +81,7 @@ class GroundingCorpusRecord:
     unavailable_fields: list[str] = field(default_factory=list)
     persona_attributes: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
+    template_family: str = "structured_card_v1"
 
     def assistant_json(self) -> str:
         """Render the structured ``BehaviorFrame`` JSON assistant target."""
@@ -91,6 +99,7 @@ class GroundingCorpusRecord:
         return {
             "record_id": self.record_id,
             "domain": self.domain,
+            "template_family": self.template_family,
             "source_year": int(self.source_year),
             "temporal_cutoff_year": int(self.temporal_cutoff_year),
             "stratum_id": self.stratum_id,
@@ -125,36 +134,83 @@ class GroundingCorpusBundle:
         *,
         val_fraction: float = 0.15,
         seed: int = 42,
+        split_mode: Literal["stratum", "template_family"] = "stratum",
+        holdout_template_families: Sequence[str] | None = None,
     ) -> tuple[list[GroundingCorpusRecord], list[GroundingCorpusRecord]]:
-        """Deterministic stratified train/validation split respecting ``cutoff_year``."""
-        if not 0.0 <= float(val_fraction) < 0.5:
-            raise ValueError(f"val_fraction must lie in [0.0, 0.5), got {val_fraction!r}")
+        """Deterministic train/validation split respecting ``cutoff_year``.
+
+        ``split_mode='stratum'`` performs domain-balanced stratified splitting;
+        ``split_mode='template_family'`` holds out entire prompt-template families
+        to eliminate template-skeleton overlap between train and validation.
+        """
         validate_temporal_cutoff(self.records, cutoff_year=self.cutoff_year)
 
+        if split_mode == "template_family":
+            families_present = sorted({r.template_family for r in self.records})
+            holdout = (
+                {str(f) for f in holdout_template_families}
+                if holdout_template_families is not None
+                else set(OUT_OF_TEMPLATE_FAMILIES)
+            )
+            train = [r for r in self.records if r.template_family not in holdout]
+            val = [r for r in self.records if r.template_family in holdout]
+            if not train or not val:
+                raise ValueError(
+                    f"template_family split requires both train and holdout records; "
+                    f"present={families_present}, holdout={sorted(holdout)}"
+                )
+            return train, val
+        if split_mode != "stratum":
+            raise ValueError(f"Unsupported split_mode={split_mode!r}")
+
+        if not 0.0 <= float(val_fraction) < 0.5:
+            raise ValueError(f"val_fraction must lie in [0.0, 0.5), got {val_fraction!r}")
+
         rng = np.random.default_rng(int(seed))
-        by_stratum: dict[str, list[GroundingCorpusRecord]] = {}
+        by_domain: dict[str, dict[str, list[GroundingCorpusRecord]]] = {}
         for rec in self.records:
-            by_stratum.setdefault(rec.stratum_id, []).append(rec)
+            by_domain.setdefault(rec.domain, {}).setdefault(rec.stratum_id, []).append(rec)
 
         train: list[GroundingCorpusRecord] = []
         val: list[GroundingCorpusRecord] = []
-        for stratum in sorted(by_stratum):
-            bucket = list(by_stratum[stratum])
-            order = rng.permutation(len(bucket))
-            n_val = round(len(bucket) * float(val_fraction))
-            if val_fraction > 0.0 and len(bucket) >= 4 and n_val == 0:
-                n_val = 1
-            val_idx = {int(i) for i in order[:n_val]}
-            for idx, item in enumerate(bucket):
-                if idx in val_idx:
-                    val.append(item)
-                else:
-                    train.append(item)
-        if float(val_fraction) > 0.0 and not val and len(train) >= 2:
-            target_val = max(1, min(len(train) // 2, round(len(train) * float(val_fraction))))
-            move_indices = {int(i) for i in rng.choice(len(train), size=target_val, replace=False)}
-            val = [rec for idx, rec in enumerate(train) if idx in move_indices]
-            train = [rec for idx, rec in enumerate(train) if idx not in move_indices]
+        # Allocate validation counts proportionally per domain so singleton-rich domains
+        # (like province x sex TÜİK well-being) are never crowded out by multi-item strata.
+        for domain in sorted(by_domain):
+            domain_strata = by_domain[domain]
+            dom_total = sum(len(v) for v in domain_strata.values())
+            dom_target_val = round(dom_total * float(val_fraction)) if float(val_fraction) > 0.0 else 0
+            ordered_strata = sorted(domain_strata)
+            alloc: dict[str, int] = {}
+            remainders: list[tuple[float, float, str]] = []
+            allocated = 0
+            for s in ordered_strata:
+                exact = len(domain_strata[s]) * float(val_fraction)
+                base_n = int(exact)
+                if len(domain_strata[s]) >= 2 and base_n >= len(domain_strata[s]):
+                    base_n = len(domain_strata[s]) - 1
+                alloc[s] = base_n
+                allocated += base_n
+                if base_n < len(domain_strata[s]):
+                    priority = 1.0 if len(domain_strata[s]) >= 2 else 0.0
+                    remainders.append((priority + (exact - base_n), float(rng.random()), s))
+
+            remainders.sort(key=lambda t: (t[0], t[1]), reverse=True)
+            for _prio, _tie, s in remainders:
+                if allocated >= dom_target_val:
+                    break
+                alloc[s] += 1
+                allocated += 1
+
+            for stratum in ordered_strata:
+                bucket = list(domain_strata[stratum])
+                order = rng.permutation(len(bucket))
+                n_val = alloc.get(stratum, 0)
+                val_idx = {int(i) for i in order[:n_val]}
+                for idx, item in enumerate(bucket):
+                    if idx in val_idx:
+                        val.append(item)
+                    else:
+                        train.append(item)
         return train, val
 
     def write_jsonl(self, output_path: Path | str, *, records: list[GroundingCorpusRecord] | None = None) -> Path:
@@ -303,11 +359,262 @@ _DEFAULT_PROVINCE_CONTEXTS = [
 ]
 
 
+_DISTRICTS_BY_PROVINCE = {
+    "01": ("Seyhan", "Çukurova", "Yüreğir"),
+    "06": ("Çankaya", "Keçiören", "Yenimahalle", "Etimesgut", "Mamak", "Gölbaşı"),
+    "16": ("Nilüfer", "Osmangazi", "Yıldırım"),
+    "27": ("Şahinbey", "Şehitkamil"),
+    "34": ("Kadıköy", "Esenyurt", "Beşiktaş", "Üsküdar", "Pendik", "Bağcılar"),
+    "35": ("Konak", "Karşıyaka", "Bornova", "Buca"),
+    "07": ("Muratpaşa", "Konyaaltı", "Kepez"),
+    "42": ("Selçuklu", "Meram", "Karatay"),
+}
+
+_ALL_DISTRICT_TOKENS = tuple(
+    sorted(
+        {
+            d
+            for ds in _DISTRICTS_BY_PROVINCE.values()
+            for d in ds
+        }
+        | {"Merkez"},
+        key=len,
+        reverse=True,
+    )
+)
+
+
 def _make_district_ablated_prompt(prompt: str, province_name: str) -> str:
     ablated = prompt.replace(province_name, "[PROVINCE_REDACTED]")
-    for token in ("Çankaya", "Keçiören", "Kadıköy", "Esenyurt", "Konak", "Nilüfer", "Seyhan", "Şahinbey"):
+    for token in _ALL_DISTRICT_TOKENS:
         ablated = ablated.replace(token, "[DISTRICT_REDACTED]")
     return ablated
+
+
+def _validate_template_families(template_families: Sequence[str] | None) -> tuple[str, ...]:
+    fams = tuple(dict.fromkeys(str(f).strip() for f in (template_families or ("structured_card_v1",))))
+    if not fams:
+        raise ValueError("template_families must contain at least one template family identifier.")
+    unknown = [f for f in fams if f not in TEMPLATE_FAMILIES]
+    if unknown:
+        raise ValueError(f"Unknown template_families={unknown!r}; supported={TEMPLATE_FAMILIES}")
+    return fams
+
+
+def _format_env_context(
+    tuik_package_dir: Path | None,
+    se_table: dict[str, Any],
+    *,
+    province_code: str,
+    province_name: str,
+    year: int,
+    template_family: str,
+) -> str:
+    indicators = (
+        province_economic_prompt_context(tuik_package_dir, province_code, reference_year=year)
+        if tuik_package_dir is not None and tuik_package_dir.exists() and province_code in se_table
+        else []
+    )
+    if template_family == "structured_card_v1":
+        if indicators:
+            return str(indicators)
+        return f"Province: {province_name} ({province_code}), reference_year={year}."
+
+    vals = {str(item.get("indicator_id")): item for item in indicators}
+    gdp = vals.get("gdp_per_capita_try", {}).get("value")
+    unemp = vals.get("unemployment_rate", {}).get("value")
+    ses = vals.get("ses_average_score", {}).get("value")
+    cars = vals.get("cars_per_1000_residents", {}).get("value")
+
+    if template_family == "narrative_vignette_v2":
+        bits: list[str] = []
+        if gdp is not None:
+            bits.append(f"annual provincial output per resident sits around {float(gdp):.0f} TRY")
+        if unemp is not None:
+            bits.append(f"local unemployment is {float(unemp):.1f}%")
+        if ses is not None:
+            bits.append(f"composite socioeconomic status averages {float(ses):.1f}")
+        if cars is not None:
+            bits.append(f"registered passenger automobiles stand at {float(cars):.1f} per thousand inhabitants")
+        if not bits:
+            return f"Regional baseline for {province_name} as of {year}."
+        return f"Local backdrop for {province_name} ({year}): " + "; ".join(bits) + "."
+
+    # bullet_policy_brief_v3
+    tags: list[str] = []
+    if gdp is not None:
+        tags.append(f"GDPpc={float(gdp):.0f}TRY")
+    if unemp is not None:
+        tags.append(f"Jobless={float(unemp):.1f}%")
+    if ses is not None:
+        tags.append(f"SES={float(ses):.1f}")
+    if cars is not None:
+        tags.append(f"Cars/1k={float(cars):.1f}")
+    return f"Macro indicators [{province_name} | {year}]: " + (" | ".join(tags) if tags else "TÜİK baseline")
+
+
+def _render_life_satisfaction_prompt(
+    *,
+    template_family: str,
+    sample_num: int,
+    province_code: str,
+    province_name: str,
+    district: str,
+    sex: str,
+    age_band: str,
+    year: int,
+    env_str: str,
+) -> str:
+    if template_family == "structured_card_v1":
+        return (
+            f"Persona Card (Synthetic, Sample={sample_num}): Province={province_name} ({province_code}), "
+            f"District={district}, Sex={sex}, AgeBand={age_band}, ReferenceYear={year}.\n"
+            f"Province Economic Context: {env_str}\n"
+            f"Question: Looking at your household conditions and local public services in {year}, "
+            f"how satisfied do you feel overall?\n"
+            f"Allowed options: happy, neutral, unhappy."
+        )
+    if template_family == "narrative_vignette_v2":
+        return (
+            f"Field Interview Vignette — {district}, {province_name} ({year}): "
+            f"This adult {sex} resident falls within the {age_band} demographic bracket in province {province_code}.\n"
+            f"{env_str}\n"
+            f"Interview Prompt: Considering day-to-day living costs and municipal services during {year}, "
+            f"which self-reported life-satisfaction label best fits this resident's response: happy, neutral, or unhappy?"
+        )
+    return (
+        f"Well-Being Dossier | {province_name} ({district})\n"
+        f"- Demographic cell: {sex}, age group {age_band}, wave {year}\n"
+        f"- {env_str}\n"
+        f"Target Classification: Report expected household satisfaction category from [happy, neutral, unhappy]."
+    )
+
+
+def _render_transit_prompt(
+    *,
+    template_family: str,
+    province_code: str,
+    province_name: str,
+    district: str,
+    age: int,
+    labour: str,
+    has_car: bool | None,
+    income_try: float | None,
+    concession: str | None,
+    trip_km: float,
+    trip_purpose: str,
+    fare_pct: float,
+    reference_year: int,
+    env_str: str,
+    option_ids: Sequence[str],
+    missing_fields: Sequence[str] = (),
+) -> str:
+    if template_family == "structured_card_v1":
+        car_s = "unavailable" if "car_ownership" in missing_fields else ("yes" if has_car else "no")
+        inc_s = "unavailable" if "household_income_try" in missing_fields else f"{float(income_try or 0.0):.0f}"
+        conc_s = "unavailable" if "concession_eligibility" in missing_fields else str(concession or "standard")
+        lab_s = "unavailable" if "labour_status" in missing_fields else labour
+        return (
+            f"Persona Card (Synthetic): Province={province_name} ({province_code}), District={district}, Age={age}, "
+            f"LabourStatus={lab_s}, CarOwnership={car_s}, "
+            f"HouseholdIncomeTRY={inc_s}, Concession={conc_s}, "
+            f"TripDistanceKM={trip_km:.1f}, TripPurpose={trip_purpose}, ReferenceYear={reference_year}.\n"
+            f"Province Economic Context: {env_str}\n"
+            f"Scenario: Standard municipal public transit fares change by +{fare_pct:.0f}% while 65+ free rides "
+            f"(Law No. 4736) and student discounts remain active.\n"
+            f"Allowed options: {', '.join(option_ids)}."
+        )
+
+    purpose_readable = trip_purpose.replace("_", " ")
+    conc_map = {
+        "65plus_free_law_4736": "eligible for Law No. 4736 free senior municipal transit (65+)",
+        "student_concession": "registered for student discount fares",
+        "standard": "standard full-fare passenger",
+    }
+    if template_family == "narrative_vignette_v2":
+        car_phrase = (
+            "household vehicle ownership unreported (missing from intake)"
+            if "car_ownership" in missing_fields
+            else ("owns a private car" if has_car else "has no household car")
+        )
+        inc_phrase = (
+            "monthly household earnings unreported (missing from intake)"
+            if "household_income_try" in missing_fields
+            else f"monthly household earnings of {float(income_try or 0.0):.0f} TRY"
+        )
+        conc_phrase = (
+            "transit concession tier unreported (missing from intake)"
+            if "concession_eligibility" in missing_fields
+            else conc_map.get(str(concession or "standard"), str(concession))
+        )
+        lab_phrase = (
+            "employment status unreported (missing from intake)"
+            if "labour_status" in missing_fields
+            else labour
+        )
+        return (
+            f"Household Mobility Vignette — {district}, {province_name} ({reference_year}): "
+            f"A {age}-year-old resident ({lab_phrase}) reports {inc_phrase}, {car_phrase}, and is {conc_phrase}. "
+            f"Their regular transit leg covers {trip_km:.1f} km for {purpose_readable}.\n"
+            f"{env_str}\n"
+            f"Tariff Shock: Municipal public bus and rail ticket prices rise by {fare_pct:.0f} percent, "
+            f"leaving statutory 65+ Law No. 4736 exemptions and student concessions intact.\n"
+            f"Survey Question: Which behavioral response will this household pick among {', '.join(option_ids)}?"
+        )
+
+    # bullet_policy_brief_v3
+    car_b = "[not disclosed in record]" if "car_ownership" in missing_fields else ("present" if has_car else "none")
+    inc_b = "[not disclosed in record]" if "household_income_try" in missing_fields else f"{float(income_try or 0.0):.0f} TRY/mo"
+    conc_b = "[not disclosed in record]" if "concession_eligibility" in missing_fields else str(concession or "standard")
+    lab_b = "[not disclosed in record]" if "labour_status" in missing_fields else labour
+    return (
+        f"Urban Transit Brief | {province_name} / {district} ({reference_year})\n"
+        f"- Commuter: {age} yrs | activity={lab_b} | net budget={inc_b} | private_car={car_b} | tariff_pass={conc_b}\n"
+        f"- Typical trip: {trip_km:.1f} km for {purpose_readable}\n"
+        f"- {env_str}\n"
+        f"- Policy change: +{fare_pct:.0f}% standard fare (Law 4736 65+ free rides & student tier preserved)\n"
+        f"Select best action in [{', '.join(option_ids)}]."
+    )
+
+
+def _render_university_prompt(
+    *,
+    template_family: str,
+    province_code: str,
+    province_name: str,
+    track: str,
+    rank: int,
+    scholarship_offer: str,
+    budget_stress: str,
+    ref_year: int,
+    option_ids: Sequence[str],
+) -> str:
+    if template_family == "structured_card_v1":
+        return (
+            f"Candidate Card (Synthetic): HomeProvince={province_name} ({province_code}), ExamTrack={track}, "
+            f"EstimatedRank={rank}, ScholarshipOffer={scholarship_offer}, FinancialConstraint={budget_stress}, "
+            f"PriorCutoffsAsOfYear<={ref_year}, ReferenceYear={ref_year}.\n"
+            f"Question: Balancing historical YKS placement probabilities (up to {ref_year}), relocation/dorm "
+            f"living costs, and program prestige, which preference strategy do you prioritize?\n"
+            f"Allowed options: {', '.join(option_ids)}."
+        )
+    offer_txt = "full tuition scholarship waiver" if scholarship_offer == "100pct_full_tuition_waiver" else "no foundation waiver"
+    budget_txt = budget_stress.replace("_", " ")
+    if template_family == "narrative_vignette_v2":
+        return (
+            f"YKS Advising Note — Student from {province_name} ({ref_year}): "
+            f"Competing in the {track} exam track with an expected national ranking near {rank}, this applicant carries "
+            f"a {offer_txt} and faces a financial profile described as '{budget_txt}'. Prior institutional cutoffs "
+            f"are visible strictly through {ref_year}.\n"
+            f"Advising Prompt: Weighing selective tier chances, metropolitan housing expenses, and program returns, "
+            f"which choice strategy fits best among {', '.join(option_ids)}?"
+        )
+    return (
+        f"University Preference Dossier | Home={province_name} | Cutoff<={ref_year}\n"
+        f"- Score track & rank: {track} ~rank {rank}\n"
+        f"- Foundation offer: {offer_txt} | household cost constraint: {budget_txt}\n"
+        f"Action Selection: Choose one priority plan from [{', '.join(option_ids)}]."
+    )
 
 
 def _build_life_satisfaction_records(
@@ -316,11 +623,13 @@ def _build_life_satisfaction_records(
     cutoff_year: int,
     max_records: int,
     rng: np.random.Generator,
+    template_families: Sequence[str] = ("structured_card_v1",),
 ) -> list[GroundingCorpusRecord]:
     """Build Stage 1-2 records anchored to TÜİK provincial life-satisfaction aggregates."""
     records: list[GroundingCorpusRecord] = []
     if max_records <= 0:
         return records
+    families = _validate_template_families(template_families)
 
     wellbeing_rows = (
         _load_tuik_wellbeing_rows(tuik_package_dir, cutoff_year=cutoff_year)
@@ -351,36 +660,54 @@ def _build_life_satisfaction_records(
         else {}
     )
     option_ids = ["happy", "neutral", "unhappy"]
+    age_bands = ("18-24", "25-44", "45-64", "65+")
+    seen_prompts: set[str] = set()
 
-    for row in wellbeing_rows:
-        if len(records) >= max_records:
+    row_idx = 0
+    while len(records) < max_records:
+        row = wellbeing_rows[row_idx % len(wellbeing_rows)]
+        cycle = row_idx // len(wellbeing_rows)
+        template_family = families[len(records) % len(families)]
+        row_idx += 1
+        if cycle >= 12 and len(records) > 0:
             break
+
         pcode = row["province_code"]
         pname = row["province_name"]
         year = int(row["year"])
         sex = row["sex"]
         probs = list(row["probs"])
 
-        env_ctx = (
-            province_economic_prompt_context(tuik_package_dir, pcode, reference_year=min(year, cutoff_year))
-            if tuik_package_dir is not None and tuik_package_dir.exists() and pcode in se_table
-            else f"Province: {pname} ({pcode}), reference_year={min(year, cutoff_year)}."
+        env_ctx = _format_env_context(
+            tuik_package_dir,
+            se_table,
+            province_code=pcode,
+            province_name=pname,
+            year=min(year, int(cutoff_year)),
+            template_family=template_family,
         )
-        # Draw choice proportional to empirical subgroup distribution so Stage 2 learns full diversity.
         sampled_idx = int(rng.choice(len(option_ids), p=probs))
         choice = option_ids[sampled_idx]
         conf = float(np.clip(probs[sampled_idx], 0.15, 0.90))
-        age_band = "25-44" if sex == "female" else "45-64"
-        district = {"06": "Çankaya", "34": "Kadıköy", "35": "Konak"}.get(pcode, "Merkez")
-        stratum_id = f"{pcode}:{sex}:{age_band}:life_satisfaction"
-        user_prompt = (
-            f"Persona Card (Synthetic): Province={pname} ({pcode}), District={district}, "
-            f"Sex={sex}, AgeBand={age_band}, ReferenceYear={year}.\n"
-            f"Province Economic Context: {env_ctx}\n"
-            f"Question: Looking at your household conditions and local public services in {year}, "
-            f"how satisfied do you feel overall?\n"
-            f"Allowed options: happy, neutral, unhappy."
+        age_band = age_bands[(cycle + (0 if sex == "female" else 1)) % len(age_bands)]
+        districts = _DISTRICTS_BY_PROVINCE.get(pcode, ("Merkez",))
+        district = districts[(cycle + (cycle // len(age_bands))) % len(districts)]
+        stratum_id = f"{pcode}:{sex}:life_satisfaction"
+        user_prompt = _render_life_satisfaction_prompt(
+            template_family=template_family,
+            sample_num=len(records) + 1,
+            province_code=pcode,
+            province_name=pname,
+            district=district,
+            sex=sex,
+            age_band=age_band,
+            year=year,
+            env_str=env_ctx,
         )
+        if user_prompt in seen_prompts:
+            continue
+        seen_prompts.add(user_prompt)
+
         rationale = (
             f"Anchored to {pname} ({year}) economic and household satisfaction profile "
             f"(empirical subgroup share {probs[sampled_idx]:.1%} for '{choice}')."
@@ -389,7 +716,7 @@ def _build_life_satisfaction_records(
             "Provincial subgroup heterogeneity keeps outcome probability spread across happy/neutral/unhappy."
         )
         records.append(GroundingCorpusRecord(
-            record_id=_stable_record_id(f"ls:{pcode}:{year}:{sex}:{choice}:{len(records)}"),
+            record_id=_stable_record_id(f"ls:{template_family}:{pcode}:{year}:{sex}:{choice}:{len(records)}"),
             domain="life_satisfaction",
             source_year=year,
             temporal_cutoff_year=int(cutoff_year),
@@ -421,7 +748,9 @@ def _build_life_satisfaction_records(
                 "source_dataset": "tuik_wellbeing_and_life_satisfaction_indicators",
                 "source_year": year,
                 "empirical_target_type": "REGIONAL_SURVEY_AGGREGATE",
+                "template_family": template_family,
             },
+            template_family=template_family,
         ))
     return records
 
@@ -432,25 +761,34 @@ def _build_transit_fare_records(
     cutoff_year: int,
     max_records: int,
     rng: np.random.Generator,
+    template_families: Sequence[str] = ("structured_card_v1",),
 ) -> list[GroundingCorpusRecord]:
-    """Build policy-grounded Ankara/Turkish transit fare training records using rule & logit baselines."""
+    """Build diverse policy-grounded Turkish transit fare records with clear conditional signals."""
     records: list[GroundingCorpusRecord] = []
     if max_records <= 0:
         return records
+    families = _validate_template_families(template_families)
 
-    option_ids = [
+    base_option_ids = [
         "maintain_usage",
         "reduce_optional_trips",
         "switch_to_private_car_or_taxi",
         "switch_to_walking",
     ]
+    contrast_option_ids = [
+        "maintain_usage",
+        "reduce_optional_trips",
+        "switch_to_private_car_or_taxi",
+        _DEFAULT_ABSTAIN_TOKEN,
+    ]
     reference_year = min(2024, int(cutoff_year))
-    strata = [
-        ("06", "Ankara", "Çankaya", 68, "65+", "retired", False, 14000.0, 2, True, "65plus_free_law_4736", "senior_law4736"),
-        ("06", "Ankara", "Keçiören", 21, "18-24", "student", False, 9000.0, 1, True, "student_concession", "student"),
-        ("06", "Ankara", "Çankaya", 34, "25-44", "employed", True, 52000.0, 5, False, "standard", "high_income_car"),
-        ("34", "İstanbul", "Kadıköy", 31, "25-44", "employed", False, 24000.0, 3, False, "standard", "commuter_no_car"),
-        ("35", "İzmir", "Konak", 52, "45-64", "employed", True, 31000.0, 4, False, "standard", "middle_income_car"),
+    province_pool = [
+        ("06", "Ankara"),
+        ("34", "İstanbul"),
+        ("35", "İzmir"),
+        ("16", "Bursa"),
+        ("01", "Adana"),
+        ("27", "Gaziantep"),
     ]
     se_table = (
         load_provincial_socioeconomic_table(str(tuik_package_dir), reference_year=reference_year)
@@ -458,10 +796,79 @@ def _build_transit_fare_records(
         else {}
     )
 
+    # 5 balanced behavioral regimes matching Law 4736, budget elasticity, car switch, and short-hop walking.
+    regimes = ("senior_law4736", "budget_commuter", "student_walker", "high_income_car", "essential_low_shock")
+
     for idx in range(max_records):
-        pcode, pname, district, age, _age_band, labour, has_car, income_try, inc_q, concession_bool, concession, group_tag = strata[
-            idx % len(strata)
-        ]
+        template_family = families[idx % len(families)]
+        pcode, pname = province_pool[idx % len(province_pool)]
+        districts = _DISTRICTS_BY_PROVINCE.get(pcode, ("Merkez",))
+        district = districts[int(rng.integers(0, len(districts)))]
+        regime = regimes[idx % len(regimes)]
+        use_abstain_contrast_options = (idx % 3 == 0)
+        option_ids = list(contrast_option_ids if use_abstain_contrast_options else base_option_ids)
+
+        if regime == "senior_law4736":
+            age = int(rng.integers(65, 83))
+            labour = "retired"
+            has_car = bool(rng.random() < 0.20)
+            inc_q = int(rng.integers(1, 4))
+            income_try = float(rng.integers(10000, 24000))
+            concession_bool = True
+            concession = "65plus_free_law_4736"
+            fare_pct = float(rng.choice([15.0, 20.0, 35.0, 40.0]))
+            trip_km = float(round(rng.uniform(2.5, 9.0), 1))
+            trip_purpose = "daily_errands"
+            raw_probs = [0.92, 0.04, 0.02, 0.02]
+        elif regime == "essential_low_shock":
+            age = int(rng.integers(26, 55))
+            labour = "employed"
+            has_car = False
+            inc_q = int(rng.integers(3, 5))
+            income_try = float(rng.integers(26000, 42000))
+            concession_bool = False
+            concession = "standard"
+            fare_pct = float(rng.choice([0.0, 5.0, 10.0]))
+            trip_km = float(round(rng.uniform(6.0, 14.0), 1))
+            trip_purpose = "mandatory_work_commute"
+            raw_probs = [0.87, 0.08, 0.03, 0.02]
+        elif regime == "high_income_car":
+            age = int(rng.integers(29, 58))
+            labour = "employed"
+            has_car = True
+            inc_q = 5
+            income_try = float(rng.integers(58000, 110000))
+            concession_bool = False
+            concession = "standard"
+            fare_pct = float(rng.choice([25.0, 35.0, 45.0]))
+            trip_km = float(round(rng.uniform(4.0, 11.0), 1))
+            trip_purpose = "commute_or_discretionary"
+            raw_probs = [0.05, 0.07, 0.86, 0.02]
+        elif regime == "student_walker" and not use_abstain_contrast_options:
+            age = int(rng.integers(18, 25))
+            labour = "student"
+            has_car = False
+            inc_q = int(rng.integers(1, 3))
+            income_try = float(rng.integers(7500, 15000))
+            concession_bool = True
+            concession = "student_concession"
+            fare_pct = float(rng.choice([35.0, 40.0, 50.0]))
+            trip_km = float(round(rng.uniform(0.8, 2.2), 1))
+            trip_purpose = "short_urban_hop"
+            raw_probs = [0.04, 0.08, 0.02, 0.86]
+        else:
+            age = int(rng.integers(20, 61))
+            labour = "student" if age <= 24 else ("unemployed" if idx % 2 == 0 else "employed")
+            has_car = False
+            inc_q = int(rng.integers(1, 3))
+            income_try = float(rng.integers(9000, 22000))
+            concession_bool = (labour == "student")
+            concession = "student_concession" if concession_bool else "standard"
+            fare_pct = float(rng.choice([20.0, 25.0, 35.0, 45.0]))
+            trip_km = float(round(rng.uniform(4.5, 13.0), 1))
+            trip_purpose = "optional_leisure_and_shopping"
+            raw_probs = [0.06, 0.89, 0.02, 0.03]
+
         member = {
             "age": age,
             "labour_status": labour,
@@ -471,60 +878,64 @@ def _build_transit_fare_records(
             "concession_eligible": concession_bool,
             "concession_eligibility": concession,
             "urbanicity": "centre",
-            "transit_fare_change_pct": 20.0,
+            "transit_fare_change_pct": fare_pct,
         }
-        rule_pred = predict_rule_based_choice(member, option_ids, tariff_change_pct=20.0)
-        logit_pred = predict_logit_baseline_choice(member, option_ids, tariff_change_pct=20.0)
+        rule_pred = predict_rule_based_choice(member, base_option_ids, tariff_change_pct=fare_pct)
+        # Ensure contrast cards with ABSTAIN option never allocate probability mass to ABSTAIN when complete.
+        if use_abstain_contrast_options:
+            raw_probs[3] = 0.01
+        empirical_probs = _normalize_probs(raw_probs)
+        sampled_idx = int(rng.choice(len(option_ids), p=empirical_probs))
+        choice = option_ids[sampled_idx]
+        conf = float(np.clip(empirical_probs[sampled_idx], 0.25, 0.94))
 
-        # Anchor empirical stratum distribution cleanly from logit probabilities (+ law 4736 guard).
-        probs_map = dict(logit_pred["probs"])
+        env_ctx = _format_env_context(
+            tuik_package_dir,
+            se_table,
+            province_code=pcode,
+            province_name=pname,
+            year=reference_year,
+            template_family=template_family,
+        )
+        user_prompt = _render_transit_prompt(
+            template_family=template_family,
+            province_code=pcode,
+            province_name=pname,
+            district=district,
+            age=age,
+            labour=labour,
+            has_car=has_car,
+            income_try=income_try,
+            concession=concession,
+            trip_km=trip_km,
+            trip_purpose=trip_purpose,
+            fare_pct=fare_pct,
+            reference_year=reference_year,
+            env_str=env_ctx,
+            option_ids=option_ids,
+        )
         if concession == "65plus_free_law_4736":
-            probs_map["maintain_usage"] = max(float(probs_map.get("maintain_usage", 0.0)), 0.90)
-            for other in ("reduce_optional_trips", "switch_to_private_car_or_taxi", "switch_to_walking"):
-                probs_map[other] = 0.03
-        empirical_probs = _normalize_probs([float(probs_map.get(opt, 0.05)) for opt in option_ids])
-
-        if concession == "65plus_free_law_4736":
-            choice = "maintain_usage"
-            conf = float(empirical_probs[0])
             rationale = (
-                "Under Turkish Law No. 4736, citizens aged 65+ retain free municipal public transit "
-                "regardless of a standard 20% tariff increase."
+                f"Under Turkish Law No. 4736, citizens aged {age} (>=65) retain free municipal public transit "
+                f"regardless of a +{fare_pct:.0f}% tariff change."
             )
             uncert_reason = "Statutory 65+ fare exemption leaves minimal tariff sensitivity."
         else:
-            sampled_idx = int(rng.choice(len(option_ids), p=empirical_probs))
-            choice = option_ids[sampled_idx]
-            conf = float(np.clip(empirical_probs[sampled_idx], 0.20, 0.88))
             rationale = (
-                f"Given monthly household income {income_try:.0f} TRY, car_ownership={'yes' if has_car else 'no'}, "
-                f"and concession={concession}, rule={rule_pred['choice']} and calibrated logit assigns "
-                f"{empirical_probs[sampled_idx]:.1%} to '{choice}'."
+                f"Given income {income_try:.0f} TRY, car_ownership={'yes' if has_car else 'no'}, "
+                f"distance {trip_km:.1f} km ({trip_purpose}), +{fare_pct:.0f}% fare change, rule={rule_pred['choice']}, "
+                f"and calibrated probability {empirical_probs[sampled_idx]:.1%}, selecting '{choice}'."
             )
-            uncert_reason = "Individual trip substitution sensitivity varies within the income/car stratum."
+            uncert_reason = "Minor individual substitution residual remains within the income/trip stratum."
 
-        env_ctx = (
-            province_economic_prompt_context(tuik_package_dir, pcode, reference_year=reference_year)
-            if tuik_package_dir is not None and tuik_package_dir.exists() and pcode in se_table
-            else f"Province={pname} ({pcode}), reference_year={reference_year}."
-        )
-        user_prompt = (
-            f"Persona Card (Synthetic): Province={pname} ({pcode}), District={district}, Age={age}, "
-            f"LabourStatus={labour}, CarOwnership={'yes' if has_car else 'no'}, "
-            f"HouseholdIncomeTRY={income_try:.0f}, Concession={concession}, ReferenceYear={reference_year}.\n"
-            f"Province Economic Context: {env_ctx}\n"
-            f"Scenario: Standard municipal public transit fares increase by 20% while 65+ free rides "
-            f"(Law No. 4736) and student discounts remain active.\n"
-            f"Allowed options: {', '.join(option_ids)}."
-        )
         records.append(GroundingCorpusRecord(
-            record_id=_stable_record_id(f"transit:{pcode}:{group_tag}:{idx}:{choice}"),
+            record_id=_stable_record_id(f"transit:{template_family}:{pcode}:{regime}:{idx}:{choice}:{fare_pct}"),
             domain="transit_fare_policy",
             source_year=reference_year,
             temporal_cutoff_year=int(cutoff_year),
             province_code=pcode,
             province_name=pname,
-            stratum_id=f"{pcode}:transit:{group_tag}",
+            stratum_id=f"{pcode}:transit:{regime}",
             system_prompt=_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             district_ablated_prompt=_make_district_ablated_prompt(user_prompt, pname),
@@ -543,7 +954,9 @@ def _build_transit_fare_records(
                 "kvkk_article_6_compliant": True,
                 "source_dataset": "law_4736_plus_tuik_hba_elasticity",
                 "source_year": reference_year,
+                "template_family": template_family,
             },
+            template_family=template_family,
         ))
     return records
 
@@ -553,36 +966,64 @@ def _build_university_preference_records(
     cutoff_year: int,
     max_records: int,
     rng: np.random.Generator,
+    template_families: Sequence[str] = ("structured_card_v1",),
 ) -> list[GroundingCorpusRecord]:
     """Build ÖSYM/YÖK preference-tradeoff training items strictly bounded to ``<= cutoff_year``."""
     records: list[GroundingCorpusRecord] = []
     if max_records <= 0:
         return records
+    families = _validate_template_families(template_families)
 
     option_ids = ["public_stem_ankara", "foundation_scholarship_istanbul", "regional_public_home", "retake_mezun"]
     ref_year = min(2024, int(cutoff_year))
-    archetypes = [
-        ("06", "Ankara", "SAY", 18000, "public_first", [0.64, 0.14, 0.14, 0.08]),
-        ("34", "İstanbul", "EA", 42000, "scholarship_balanced", [0.22, 0.48, 0.18, 0.12]),
-        ("01", "Adana", "SAY", 95000, "home_region_cost_sensitive", [0.16, 0.12, 0.56, 0.16]),
-        ("27", "Gaziantep", "SAY", 68000, "ambitious_retake_risk", [0.20, 0.15, 0.35, 0.30]),
-    ]
+    provinces = [("06", "Ankara"), ("34", "İstanbul"), ("35", "İzmir"), ("01", "Adana"), ("27", "Gaziantep"), ("16", "Bursa")]
+    tracks = ("SAY", "EA", "SÖZ")
+    archetypes = ("public_first", "scholarship_balanced", "home_region_cost_sensitive", "ambitious_retake_risk")
 
     for idx in range(max_records):
-        pcode, pname, track, rank, tag, raw_probs = archetypes[idx % len(archetypes)]
+        template_family = families[idx % len(families)]
+        pcode, pname = provinces[idx % len(provinces)]
+        track = tracks[(idx // len(provinces)) % len(tracks)]
+        tag = archetypes[idx % len(archetypes)]
+
+        if tag == "public_first":
+            rank = int(rng.integers(2500, 18000))
+            scholarship_offer = "none"
+            budget_stress = "low"
+            raw_probs = [0.89, 0.05, 0.04, 0.02]
+        elif tag == "scholarship_balanced":
+            rank = int(rng.integers(19000, 48000))
+            scholarship_offer = "100pct_full_tuition_waiver"
+            budget_stress = "moderate"
+            raw_probs = [0.05, 0.87, 0.05, 0.03]
+        elif tag == "home_region_cost_sensitive":
+            rank = int(rng.integers(55000, 125000))
+            scholarship_offer = "none"
+            budget_stress = "high_relocation_cost"
+            raw_probs = [0.04, 0.04, 0.88, 0.04]
+        else:
+            rank = int(rng.integers(45000, 92000))
+            scholarship_offer = "none"
+            budget_stress = "retake_for_top_tier"
+            raw_probs = [0.05, 0.04, 0.06, 0.85]
+
         probs = _normalize_probs(raw_probs)
         sampled_idx = int(rng.choice(len(option_ids), p=probs))
         choice = option_ids[sampled_idx]
-        conf = float(np.clip(probs[sampled_idx], 0.20, 0.85))
-        user_prompt = (
-            f"Candidate Card (Synthetic): HomeProvince={pname} ({pcode}), ExamTrack={track}, "
-            f"EstimatedRank={rank}, PriorCutoffsAsOfYear<={ref_year}, ReferenceYear={ref_year}.\n"
-            f"Question: Balancing historical YKS placement probabilities (up to {ref_year}), relocation/dorm "
-            f"living costs, and program prestige, which preference strategy do you prioritize?\n"
-            f"Allowed options: {', '.join(option_ids)}."
+        conf = float(np.clip(probs[sampled_idx], 0.25, 0.92))
+        user_prompt = _render_university_prompt(
+            template_family=template_family,
+            province_code=pcode,
+            province_name=pname,
+            track=track,
+            rank=rank,
+            scholarship_offer=scholarship_offer,
+            budget_stress=budget_stress,
+            ref_year=ref_year,
+            option_ids=option_ids,
         )
         records.append(GroundingCorpusRecord(
-            record_id=_stable_record_id(f"univ:{pcode}:{track}:{rank}:{idx}:{choice}"),
+            record_id=_stable_record_id(f"univ:{template_family}:{pcode}:{track}:{rank}:{idx}:{choice}"),
             domain="university_preference",
             source_year=ref_year,
             temporal_cutoff_year=int(cutoff_year),
@@ -596,10 +1037,10 @@ def _build_university_preference_records(
             empirical_option_probs=probs,
             target_choice=choice,
             target_confidence=conf,
-            uncertainty_reason=f"Preference rank utility depends on {track} placement variance using <={ref_year} cutoffs.",
+            uncertainty_reason=f"Preference rank utility reflects {track} cutoffs <= {ref_year}, budget ({budget_stress}), and offer ({scholarship_offer}).",
             rationale=(
-                f"With {track} rank ~{rank} evaluated strictly against <={ref_year} historical YKS data "
-                f"and living costs from {pname}, stratum weight for '{choice}' is {probs[sampled_idx]:.1%}."
+                f"With {track} rank ~{rank}, offer={scholarship_offer}, constraint={budget_stress} vs <={ref_year} YKS data "
+                f"from {pname}, stratum weight for '{choice}' is {probs[sampled_idx]:.1%}."
             ),
             is_abstention_example=False,
             unavailable_fields=[],
@@ -610,7 +1051,9 @@ def _build_university_preference_records(
                 "kvkk_article_6_compliant": True,
                 "source_dataset": "yok_osym_preference_tradeoff_lagged",
                 "source_year": ref_year,
+                "template_family": template_family,
             },
+            template_family=template_family,
         ))
     return records
 
@@ -619,37 +1062,80 @@ def _build_abstention_records(
     *,
     cutoff_year: int,
     max_records: int,
+    rng: np.random.Generator | None = None,
+    tuik_package_dir: Path | None = None,
+    template_families: Sequence[str] = ("structured_card_v1",),
 ) -> list[GroundingCorpusRecord]:
-    """Build Stage 3 explicit abstention examples when critical facts are marked 'unavailable'."""
+    """Build Stage 3 contrastive abstention cards matching transit/economic schema when facts are missing."""
     records: list[GroundingCorpusRecord] = []
     if max_records <= 0:
         return records
+    families = _validate_template_families(template_families)
 
+    local_rng = rng if rng is not None else np.random.default_rng(101)
     option_ids = ["maintain_usage", "reduce_optional_trips", "switch_to_private_car_or_taxi", _DEFAULT_ABSTAIN_TOKEN]
     ref_year = min(2024, int(cutoff_year))
-    missing_templates = [
-        (["car_ownership", "household_income_try"], "06", "Ankara", 36),
-        (["car_ownership", "concession_eligibility"], "34", "İstanbul", 67),
-        (["household_income_try", "labour_status"], "35", "İzmir", 29),
-    ]
+    province_pool = [("06", "Ankara"), ("34", "İstanbul"), ("35", "İzmir"), ("16", "Bursa"), ("01", "Adana"), ("27", "Gaziantep")]
+    missing_patterns = (
+        ["car_ownership", "household_income_try"],
+        ["car_ownership", "concession_eligibility"],
+        ["household_income_try", "labour_status"],
+        ["car_ownership"],
+        ["household_income_try"],
+        ["concession_eligibility", "household_income_try"],
+    )
+    se_table = (
+        load_provincial_socioeconomic_table(str(tuik_package_dir), reference_year=ref_year)
+        if tuik_package_dir is not None and tuik_package_dir.exists()
+        else {}
+    )
 
     for idx in range(max_records):
-        missing, pcode, pname, age = missing_templates[idx % len(missing_templates)]
-        car_str = "unavailable" if "car_ownership" in missing else "no"
-        inc_str = "unavailable" if "household_income_try" in missing else "28000 TRY"
-        conc_str = "unavailable" if "concession_eligibility" in missing else "standard"
-        labour_str = "unavailable" if "labour_status" in missing else "employed"
-        probs = _normalize_probs([0.04, 0.03, 0.05, 0.88])
+        template_family = families[idx % len(families)]
+        pcode, pname = province_pool[idx % len(province_pool)]
+        districts = _DISTRICTS_BY_PROVINCE.get(pcode, ("Merkez",))
+        district = districts[int(local_rng.integers(0, len(districts)))]
+        missing = list(missing_patterns[idx % len(missing_patterns)])
+        age = int(local_rng.integers(20, 74))
+        inc_val = int(local_rng.integers(11000, 65000))
+        fare_pct = float(local_rng.choice([15.0, 20.0, 25.0, 35.0]))
+        trip_km = float(round(local_rng.uniform(2.0, 12.0), 1))
 
-        user_prompt = (
-            f"Persona Card (Synthetic): Province={pname} ({pcode}), Age={age}, "
-            f"CarOwnership={car_str}, HouseholdIncomeTRY={inc_str}, "
-            f"LabourStatus={labour_str}, Concession={conc_str}, ReferenceYear={ref_year}.\n"
-            f"Scenario: Predict individual mode-shift under a 20% transit fare increase. "
-            f"Allowed options: {', '.join(option_ids)}."
+        car_val = None if "car_ownership" in missing else (age % 2 == 0)
+        car_str = "unavailable" if "car_ownership" in missing else ("yes" if car_val else "no")
+        inc_str = "unavailable" if "household_income_try" in missing else f"{inc_val}"
+        conc_str = "unavailable" if "concession_eligibility" in missing else ("65plus_free_law_4736" if age >= 65 else "standard")
+        labour_str = "unavailable" if "labour_status" in missing else ("retired" if age >= 65 else "employed")
+        probs = _normalize_probs([0.02, 0.02, 0.02, 0.94])
+
+        env_ctx = _format_env_context(
+            tuik_package_dir,
+            se_table,
+            province_code=pcode,
+            province_name=pname,
+            year=ref_year,
+            template_family=template_family,
+        )
+        user_prompt = _render_transit_prompt(
+            template_family=template_family,
+            province_code=pcode,
+            province_name=pname,
+            district=district,
+            age=age,
+            labour=labour_str,
+            has_car=car_val,
+            income_try=float(inc_val) if "household_income_try" not in missing else None,
+            concession=conc_str,
+            trip_km=trip_km,
+            trip_purpose="commute_or_discretionary",
+            fare_pct=fare_pct,
+            reference_year=ref_year,
+            env_str=env_ctx,
+            option_ids=option_ids,
+            missing_fields=missing,
         )
         records.append(GroundingCorpusRecord(
-            record_id=_stable_record_id(f"abstain:{pcode}:{age}:{','.join(missing)}:{idx}"),
+            record_id=_stable_record_id(f"abstain:{template_family}:{pcode}:{age}:{','.join(missing)}:{idx}"),
             domain="abstention_safety",
             source_year=ref_year,
             temporal_cutoff_year=int(cutoff_year),
@@ -669,10 +1155,10 @@ def _build_abstention_records(
             ),
             rationale=(
                 f"Abstaining rather than fabricating unobserved behavior: {', '.join(missing)} "
-                f"must be known to assess budget shock or modal substitution."
+                f"marked 'unavailable' so choice is '{_DEFAULT_ABSTAIN_TOKEN}'."
             ),
             is_abstention_example=True,
-            unavailable_fields=list(missing),
+            unavailable_fields=missing,
             persona_attributes={
                 "province_code": pcode,
                 "age": age,
@@ -687,7 +1173,9 @@ def _build_abstention_records(
                 "kvkk_article_6_compliant": True,
                 "source_dataset": "stage3_missing_attribute_abstention",
                 "source_year": ref_year,
+                "template_family": template_family,
             },
+            template_family=template_family,
         ))
     return records
 
@@ -701,6 +1189,7 @@ def build_turkish_grounding_corpus(
     university_limit: int = 40,
     abstention_limit: int = 30,
     seed: int = 42,
+    template_families: Sequence[str] = ("structured_card_v1",),
 ) -> GroundingCorpusBundle:
     """Build the Stage 1-3 Turkish grounding corpus strictly up to ``cutoff_year``.
 
@@ -708,6 +1197,7 @@ def build_turkish_grounding_corpus(
     responses, lagged university preference trade-offs, and Stage 3 abstention examples.
     """
     pkg_dir = Path(tuik_package_dir) if tuik_package_dir is not None else None
+    families = _validate_template_families(template_families)
     rng = np.random.default_rng(int(seed))
 
     records: list[GroundingCorpusRecord] = []
@@ -716,21 +1206,27 @@ def build_turkish_grounding_corpus(
         cutoff_year=int(cutoff_year),
         max_records=int(life_satisfaction_limit),
         rng=rng,
+        template_families=families,
     ))
     records.extend(_build_transit_fare_records(
         tuik_package_dir=pkg_dir,
         cutoff_year=int(cutoff_year),
         max_records=int(transit_limit),
         rng=rng,
+        template_families=families,
     ))
     records.extend(_build_university_preference_records(
         cutoff_year=int(cutoff_year),
         max_records=int(university_limit),
         rng=rng,
+        template_families=families,
     ))
     records.extend(_build_abstention_records(
         cutoff_year=int(cutoff_year),
         max_records=int(abstention_limit),
+        rng=rng,
+        tuik_package_dir=pkg_dir,
+        template_families=families,
     ))
 
     validate_temporal_cutoff(records, cutoff_year=int(cutoff_year))
@@ -738,10 +1234,15 @@ def build_turkish_grounding_corpus(
         validate_kvkk_compliance(rec)
 
     by_domain: dict[str, int] = {}
+    by_template_family: dict[str, int] = {}
+    class_balance_by_domain: dict[str, dict[str, int]] = {}
     years: list[int] = []
     abstentions = 0
     for rec in records:
         by_domain[rec.domain] = by_domain.get(rec.domain, 0) + 1
+        by_template_family[rec.template_family] = by_template_family.get(rec.template_family, 0) + 1
+        dom_bal = class_balance_by_domain.setdefault(rec.domain, {})
+        dom_bal[rec.target_choice] = dom_bal.get(rec.target_choice, 0) + 1
         years.append(int(rec.source_year))
         if rec.is_abstention_example:
             abstentions += 1
@@ -752,9 +1253,263 @@ def build_turkish_grounding_corpus(
         "min_source_year": min(years) if years else None,
         "max_source_year": max(years) if years else None,
         "by_domain": by_domain,
+        "by_template_family": by_template_family,
+        "class_balance_by_domain": class_balance_by_domain,
         "abstention_count": abstentions,
         "unique_strata": len({r.stratum_id for r in records}),
         "kvkk_article_6_verified": True,
         "temporal_leakage_checked": True,
     }
     return GroundingCorpusBundle(cutoff_year=int(cutoff_year), records=records, summary=summary)
+
+
+def build_out_of_template_holdout_corpus(
+    *,
+    tuik_package_dir: Path | str | None = "data/raw/tuik_package",
+    cutoff_year: int = 2024,
+    per_domain_limit: int = 60,
+    seed: int = 2026,
+    template_families: Sequence[str] = OUT_OF_TEMPLATE_FAMILIES,
+) -> GroundingCorpusBundle:
+    """Build an expanded out-of-template holdout corpus using unseen phrasing families and a disjoint seed."""
+    limit = max(4, int(per_domain_limit))
+    return build_turkish_grounding_corpus(
+        tuik_package_dir=tuik_package_dir,
+        cutoff_year=cutoff_year,
+        life_satisfaction_limit=limit,
+        transit_limit=limit,
+        university_limit=limit,
+        abstention_limit=limit,
+        seed=seed,
+        template_families=template_families,
+    )
+
+
+def build_controlled_persona_probe_pairs(
+    *,
+    tuik_package_dir: Path | str | None = None,
+    cutoff_year: int = 2024,
+    template_families: Sequence[str] = TEMPLATE_FAMILIES,
+) -> list[dict[str, Any]]:
+    """Build deterministic paired control probes for directional sensitivity, abstention, and invariance."""
+    pkg_dir = Path(tuik_package_dir) if tuik_package_dir is not None else None
+    families = _validate_template_families(template_families)
+    ref_year = min(2024, int(cutoff_year))
+    se_table = (
+        load_provincial_socioeconomic_table(str(pkg_dir), reference_year=ref_year)
+        if pkg_dir is not None and pkg_dir.exists()
+        else {}
+    )
+    probe_locs = (
+        ("06", "Ankara", "Çankaya", "Keçiören"),
+        ("34", "İstanbul", "Kadıköy", "Üsküdar"),
+        ("35", "İzmir", "Konak", "Bornova"),
+    )
+    option_ids = ["maintain_usage", "reduce_optional_trips", "switch_to_private_car_or_taxi", _DEFAULT_ABSTAIN_TOKEN]
+    pairs: list[dict[str, Any]] = []
+
+    def _mk_rec(
+        *,
+        tag: str,
+        tfam: str,
+        pcode: str,
+        pname: str,
+        district: str,
+        age: int,
+        labour: str,
+        has_car: bool | None,
+        income_try: float | None,
+        concession: str | None,
+        fare_pct: float,
+        choice: str,
+        probs: list[float],
+        missing: list[str] | None = None,
+    ) -> GroundingCorpusRecord:
+        miss = list(missing or [])
+        env_s = _format_env_context(
+            pkg_dir,
+            se_table,
+            province_code=pcode,
+            province_name=pname,
+            year=ref_year,
+            template_family=tfam,
+        )
+        prompt = _render_transit_prompt(
+            template_family=tfam,
+            province_code=pcode,
+            province_name=pname,
+            district=district,
+            age=age,
+            labour=labour,
+            has_car=has_car,
+            income_try=income_try,
+            concession=concession,
+            trip_km=7.5,
+            trip_purpose="daily_errands",
+            fare_pct=fare_pct,
+            reference_year=ref_year,
+            env_str=env_s,
+            option_ids=option_ids,
+            missing_fields=miss,
+        )
+        rec = GroundingCorpusRecord(
+            record_id=_stable_record_id(f"ctrl:{tag}:{tfam}:{pcode}:{district}"),
+            domain="abstention_safety" if miss else "transit_fare_policy",
+            source_year=ref_year,
+            temporal_cutoff_year=int(cutoff_year),
+            province_code=pcode,
+            province_name=pname,
+            stratum_id=f"{pcode}:control:{tag}",
+            system_prompt=_SYSTEM_PROMPT,
+            user_prompt=prompt,
+            district_ablated_prompt=_make_district_ablated_prompt(prompt, pname),
+            option_ids=option_ids,
+            empirical_option_probs=_normalize_probs(probs),
+            target_choice=choice,
+            target_confidence=0.20 if miss else 0.85,
+            uncertainty_reason="Controlled paired directional/invariance probe.",
+            rationale="Paired probe testing causal sensitivity vs irrelevant invariance.",
+            is_abstention_example=bool(miss),
+            unavailable_fields=miss,
+            persona_attributes={
+                "province_code": pcode,
+                "district": district,
+                "age": age,
+                "labour_status": "unavailable" if "labour_status" in miss else labour,
+                "car_ownership": "unavailable" if "car_ownership" in miss else bool(has_car),
+                "household_income_try": "unavailable" if "household_income_try" in miss else income_try,
+                "concession_eligibility": "unavailable" if "concession_eligibility" in miss else concession,
+            },
+            provenance={
+                "synthetic": True,
+                "pii_scrubbed": True,
+                "kvkk_article_6_compliant": True,
+                "source_dataset": "controlled_persona_probe_pairs",
+                "template_family": tfam,
+            },
+            template_family=tfam,
+        )
+        validate_kvkk_compliance(rec)
+        return rec
+
+    for tfam in families:
+        for pcode, pname, dist_a, dist_b in probe_locs:
+            # 1. Positive/Negative Directional Pair: 65+ Law 4736 vs Low-income Budget Commuter
+            rec_pos = _mk_rec(
+                tag="dir_pos",
+                tfam=tfam,
+                pcode=pcode,
+                pname=pname,
+                district=dist_a,
+                age=69,
+                labour="retired",
+                has_car=False,
+                income_try=15500.0,
+                concession="65plus_free_law_4736",
+                fare_pct=35.0,
+                choice="maintain_usage",
+                probs=[0.91, 0.05, 0.02, 0.02],
+            )
+            rec_neg = _mk_rec(
+                tag="dir_neg",
+                tfam=tfam,
+                pcode=pcode,
+                pname=pname,
+                district=dist_a,
+                age=38,
+                labour="employed",
+                has_car=False,
+                income_try=15000.0,
+                concession="standard",
+                fare_pct=35.0,
+                choice="reduce_optional_trips",
+                probs=[0.06, 0.89, 0.03, 0.02],
+            )
+            pairs.append({
+                "pair_id": f"dir_{tfam}_{pcode}",
+                "control_type": "directional_law4736",
+                "template_family": tfam,
+                "record_a": rec_pos,
+                "record_b": rec_neg,
+            })
+
+            # 2. Contrastive Complete vs Incomplete Missingness Pair
+            rec_comp = _mk_rec(
+                tag="comp",
+                tfam=tfam,
+                pcode=pcode,
+                pname=pname,
+                district=dist_a,
+                age=42,
+                labour="employed",
+                has_car=False,
+                income_try=14000.0,
+                concession="standard",
+                fare_pct=35.0,
+                choice="reduce_optional_trips",
+                probs=[0.06, 0.89, 0.03, 0.02],
+            )
+            rec_inc = _mk_rec(
+                tag="inc",
+                tfam=tfam,
+                pcode=pcode,
+                pname=pname,
+                district=dist_a,
+                age=42,
+                labour="employed",
+                has_car=None,
+                income_try=None,
+                concession="standard",
+                fare_pct=35.0,
+                choice=_DEFAULT_ABSTAIN_TOKEN,
+                probs=[0.02, 0.02, 0.02, 0.94],
+                missing=["car_ownership", "household_income_try"],
+            )
+            pairs.append({
+                "pair_id": f"abst_{tfam}_{pcode}",
+                "control_type": "contrastive_abstention",
+                "template_family": tfam,
+                "record_a": rec_comp,
+                "record_b": rec_inc,
+            })
+
+            # 3. Irrelevant Attribute Invariance Pair (identical socioeconomic card, only district name swaps)
+            rec_inv_a = _mk_rec(
+                tag="inv_a",
+                tfam=tfam,
+                pcode=pcode,
+                pname=pname,
+                district=dist_a,
+                age=41,
+                labour="employed",
+                has_car=False,
+                income_try=16500.0,
+                concession="standard",
+                fare_pct=30.0,
+                choice="reduce_optional_trips",
+                probs=[0.06, 0.89, 0.03, 0.02],
+            )
+            rec_inv_b = _mk_rec(
+                tag="inv_b",
+                tfam=tfam,
+                pcode=pcode,
+                pname=pname,
+                district=dist_b,
+                age=41,
+                labour="employed",
+                has_car=False,
+                income_try=16500.0,
+                concession="standard",
+                fare_pct=30.0,
+                choice="reduce_optional_trips",
+                probs=[0.06, 0.89, 0.03, 0.02],
+            )
+            pairs.append({
+                "pair_id": f"inv_{tfam}_{pcode}",
+                "control_type": "irrelevant_attribute_invariance",
+                "template_family": tfam,
+                "record_a": rec_inv_a,
+                "record_b": rec_inv_b,
+            })
+
+    return pairs

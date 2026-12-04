@@ -8,33 +8,37 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from scenarios.schema import ScenarioConfig
 from societytwin.errors import WorkbenchError, conflict, invalid, not_found
+from societytwin.experiments.multi_model_lab import PairedExperimentRequest
+from societytwin.national.candidates_v2_service import CandidateV2RunRequest
 from societytwin.national.cohorts import CohortDefinitionRequest, CohortSampleRequest
-from societytwin.national.experiments import ExperimentDefinition, example_fare_definition
+from societytwin.national.experiments import (
+    ExperimentDefinition,
+    example_fare_definition,
+)
 from societytwin.national.generator import MAX_SIZE, GenerationConfig
 from societytwin.national.rng import MAX_SEED
 from societytwin.national.service import NationalService
 from societytwin.national.store import MAX_PAGE, SORTABLE, PopulationFilter
-from societytwin.national.candidates_v2_service import CandidateV2RunRequest
 from societytwin.national.university_service import (
     BehavioralGatesRequest,
     DemographicForecastBacktestRequest,
     PlacementCompareRequest,
     PlacementRunRequest,
+    ProspectiveForecastRegisterRequest,
+    ProspectiveForecastScoreRequest,
     UniversityBacktestRequest,
     UniversityCalibrateRequest,
     UniversityQueryPlanRequest,
     UniversityQueryRunRequest,
-    UniversityRunRequest,
     UniversityRetentionBacktestRequest,
     UniversityRetentionCalibrateRequest,
+    UniversityRunRequest,
     UniversitySweepRequest,
-    ProspectiveForecastRegisterRequest,
-    ProspectiveForecastScoreRequest,
 )
 
 
@@ -258,7 +262,12 @@ def build_router() -> APIRouter:
         question_id: Annotated[str | None, Query()] = None,
         seed: Annotated[int, Query()] = 7,
     ):
-        from scenarios.adapter import get_scenario, scenario_dirs_for_state, scenario_to_experiment_definition, UnsupportedQuestionTypeError
+        from scenarios.adapter import (
+            UnsupportedQuestionTypeError,
+            get_scenario,
+            scenario_dirs_for_state,
+            scenario_to_experiment_definition,
+        )
         from scenarios.schema import UnknownQuestionError
         search_dirs, _ = scenario_dirs_for_state(_state_dir(request))
         try:
@@ -274,7 +283,11 @@ def build_router() -> APIRouter:
     @r.post("/scenarios", status_code=201, tags=["experiments"],
            description="Create and register a custom policy scenario definition.")
     def create_scenario(body: ScenarioConfig, request: Request):
-        from scenarios.adapter import save_custom_scenario, scenario_dirs_for_state, ScenarioConflictError
+        from scenarios.adapter import (
+            ScenarioConflictError,
+            save_custom_scenario,
+            scenario_dirs_for_state,
+        )
         search_dirs, save_dir = scenario_dirs_for_state(_state_dir(request))
         try:
             saved = save_custom_scenario(body, target_dir=save_dir, search_dirs=search_dirs)
@@ -287,8 +300,12 @@ def build_router() -> APIRouter:
     @r.post("/scenarios/from-prompt", status_code=201, tags=["experiments"],
            description="Compile a natural language prompt into a validated policy scenario.")
     def create_scenario_from_prompt(body: ScenarioPromptRequest, request: Request):
+        from scenarios.adapter import (
+            ScenarioConflictError,
+            save_custom_scenario,
+            scenario_dirs_for_state,
+        )
         from scenarios.compiler import compile_scenario_from_prompt
-        from scenarios.adapter import ScenarioConflictError, save_custom_scenario, scenario_dirs_for_state
         search_dirs, save_dir = scenario_dirs_for_state(_state_dir(request))
         try:
             scenario = compile_scenario_from_prompt(body.prompt, model=body.model)
@@ -307,7 +324,11 @@ def build_router() -> APIRouter:
            description="The demonstration design with explicitly HYPOTHETICAL fare parameters.")
     def example(cohort_id: str, request: Request):
         try:
-            from scenarios.adapter import get_scenario, scenario_dirs_for_state, scenario_to_experiment_definition
+            from scenarios.adapter import (
+                get_scenario,
+                scenario_dirs_for_state,
+                scenario_to_experiment_definition,
+            )
             search_dirs, _ = scenario_dirs_for_state(_state_dir(request))
             scenario = get_scenario("transport_fare_001", custom_dirs=search_dirs)
             return scenario_to_experiment_definition(scenario, cohort_id)
@@ -479,6 +500,49 @@ def build_router() -> APIRouter:
            description="Aggregate the 5 empirical confidence pillars into an honest structural vs empirical readiness scorecard.")
     def project_confidence_scorecard(s: S, population_id: str | None = None):
         return s.project_confidence_scorecard(population_id=population_id)
+
+    # ------------------------------------------------------------------ Multi-Model Simulation Lab (MatrAIx x TR)
+    @r.get("/lab/overview", tags=["multi-model-lab"],
+           description="List strictly separated TR_SYNTHETIC & MATRAIX_REFERENCE cohorts, agents, scenarios, and runs.")
+    def lab_overview(s: S, seed: Annotated[int, Query(ge=0, le=MAX_SEED)] = 42):
+        return s.lab_overview(seed=seed)
+
+    @r.get("/lab/cohorts", tags=["multi-model-lab"],
+           description="List separated persona cohorts with attribute coverage and provenance disclosures.")
+    def lab_cohorts(s: S, seed: Annotated[int, Query(ge=0, le=MAX_SEED)] = 42):
+        return s.lab_cohorts(seed=seed)
+
+    @r.get("/lab/agents", tags=["multi-model-lab"],
+           description="List unified BehavioralAgent adapters with capabilities and health checks.")
+    def lab_agents(s: S):
+        return s.lab_agents()
+
+    @r.post("/lab/experiments", status_code=201, tags=["multi-model-lab"],
+            description="Execute a reproducible paired multi-model experiment across cohorts without silent attribute imputation.")
+    def lab_run_experiment(body: PairedExperimentRequest, s: S):
+        return s.lab_run_experiment(body)
+
+    @r.get("/lab/experiments", tags=["multi-model-lab"],
+           description="List persisted paired multi-model experiments.")
+    def lab_list_experiments(s: S):
+        return s.lab_list_experiments()
+
+    @r.get("/lab/experiments/{experiment_id}", tags=["multi-model-lab"],
+           description="Retrieve a full paired multi-model experiment artifact and normalized predictions.")
+    def lab_get_experiment(experiment_id: str, s: S):
+        return s.lab_get_experiment(experiment_id)
+
+    @r.get("/lab/experiments/{experiment_id}/comparison", tags=["multi-model-lab"],
+           description="Retrieve independent paired comparison metrics for a stored lab experiment.")
+    def lab_get_experiment_comparison(experiment_id: str, s: S):
+        doc = s.lab_get_experiment(experiment_id)
+        return {
+            "experiment_id": doc["experiment_id"],
+            "run_id": doc["run_id"],
+            "spec_sha256": doc["spec_sha256"],
+            "scenario": doc["scenario"],
+            "comparison": doc["comparison"],
+        }
 
     # ------------------------------------------------------------------ read-only university SQLite registry & candidates
     @r.get("/university-registry/status", tags=["university-registry"],

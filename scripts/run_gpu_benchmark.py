@@ -9,7 +9,9 @@ from pathlib import Path
 from societytwin.config import load_settings
 from societytwin.training import (
     QLoRATrainingConfig,
+    build_out_of_template_holdout_corpus,
     build_turkish_grounding_corpus,
+    evaluate_out_of_template_qlora_adapter,
     run_real_gpu_qlora_benchmark,
 )
 
@@ -20,24 +22,54 @@ def main() -> int:
     parser.add_argument("--cutoff-year", type=int, default=2024, help="Strict temporal cutoff year (<= value).")
     parser.add_argument("--epochs", type=int, default=3, help="Fine-tuning epochs.")
     parser.add_argument("--lr", type=float, default=2e-4, help="QLoRA learning rate.")
-    parser.add_argument("--batch-size", type=int, default=1, help="Per-device batch size (1 recommended for 8 GB VRAM).")
+    parser.add_argument("--lora-r", type=int, default=16, help="LoRA rank.")
+    parser.add_argument("--batch-size", type=int, default=1, help="Per-device batch size (1-2 recommended for 8 GB VRAM).")
     parser.add_argument("--grad-accum", type=int, default=4, help="Gradient accumulation steps.")
-    parser.add_argument("--max-seq-len", type=int, default=512, help="Max token sequence length.")
-    parser.add_argument("--eval-limit", type=int, default=32, help="Held-out records scored for Base vs QLoRA.")
+    parser.add_argument("--max-seq-len", type=int, default=768, help="Max token sequence length (>=768 avoids prompt truncation).")
+    parser.add_argument("--eval-limit", type=int, default=64, help="Held-out records scored for Base vs QLoRA.")
+    parser.add_argument("--life-limit", type=int, default=120)
+    parser.add_argument("--transit-limit", type=int, default=120)
+    parser.add_argument("--univ-limit", type=int, default=100)
+    parser.add_argument("--abstention-limit", type=int, default=100)
     parser.add_argument("--output-dir", default=None, help="Output directory (defaults to state_dir/gpu_benchmarks/<run>).")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--template-families",
+        default="structured_card_v1",
+        help="Comma-separated prompt template families for corpus generation.",
+    )
+    parser.add_argument(
+        "--split-mode",
+        choices=("stratum", "template_family"),
+        default="stratum",
+        help="Split mode for train/val ('template_family' enforces 0%% skeleton overlap).",
+    )
+    parser.add_argument(
+        "--holdout-families",
+        default="",
+        help="Comma-separated template families held out when --split-mode=template_family.",
+    )
+    parser.add_argument(
+        "--out-of-template-eval",
+        action="store_true",
+        help="Evaluate the saved adapter against an expanded 0%%-overlap out-of-template holdout.",
+    )
+    parser.add_argument("--oot-per-domain", type=int, default=60)
     args = parser.parse_args()
 
     settings = load_settings()
     tuik_dir = settings.tuik_package_dir if settings.tuik_package_dir.is_dir() else None
+    families = tuple(f.strip() for f in str(args.template_families).split(",") if f.strip())
+    holdout_fams = tuple(f.strip() for f in str(args.holdout_families).split(",") if f.strip()) or None
     bundle = build_turkish_grounding_corpus(
         tuik_package_dir=tuik_dir,
         cutoff_year=int(args.cutoff_year),
-        life_satisfaction_limit=120,
-        transit_limit=60,
-        university_limit=40,
-        abstention_limit=60,
+        life_satisfaction_limit=int(args.life_limit),
+        transit_limit=int(args.transit_limit),
+        university_limit=int(args.univ_limit),
+        abstention_limit=int(args.abstention_limit),
         seed=int(args.seed),
+        template_families=families,
     )
 
     out_dir = (
@@ -51,24 +83,55 @@ def main() -> int:
         base_model=args.model,
         cutoff_year=int(args.cutoff_year),
         load_in_4bit=True,
-        lora_r=16,
-        lora_alpha=32,
+        lora_r=int(args.lora_r),
+        lora_alpha=int(args.lora_r) * 2,
         lora_dropout=0.05,
         learning_rate=float(args.lr),
         max_seq_len=int(args.max_seq_len),
         num_train_epochs=int(args.epochs),
         per_device_train_batch_size=int(args.batch_size),
         gradient_accumulation_steps=int(args.grad_accum),
+        val_fraction=0.20,
+        split_mode=str(args.split_mode),
+        holdout_template_families=holdout_fams,
         gradient_checkpointing=True,
         optim="paged_adamw_8bit",
         seed=int(args.seed),
     )
+    if args.out_of_template_eval:
+        oot_bundle = build_out_of_template_holdout_corpus(
+            tuik_package_dir=tuik_dir,
+            cutoff_year=int(args.cutoff_year),
+            per_domain_limit=int(args.oot_per_domain),
+            seed=int(args.seed) + 2000,
+        )
+        prior_t = None
+        if latest_path.is_file():
+            prior_json = json.loads(latest_path.read_text(encoding="utf-8"))
+            prior_t = prior_json.get("base_vs_qlora", {}).get("posthoc_temperature_scaling", {}).get("temperature")
+        oot_state_path = Path(settings.state_dir) / "gpu_benchmarks" / "out_of_template_latest.json"
+        report = evaluate_out_of_template_qlora_adapter(
+            train_bundle=bundle,
+            oot_bundle=oot_bundle,
+            config=cfg,
+            adapter_dir=out_dir / "adapter",
+            output_dir=out_dir,
+            eval_limit=int(args.oot_per_domain) * 2,
+            ablation_limit=36,
+            frozen_temperature=float(prior_t) if prior_t else None,
+            require_zero_skeleton_overlap=True,
+            evaluate_controls=True,
+            tuik_package_dir=tuik_dir,
+            state_oot_path=oot_state_path,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
     report = run_real_gpu_qlora_benchmark(
         bundle,
         cfg,
         output_dir=out_dir,
         eval_limit=int(args.eval_limit),
-        ablation_limit=12,
+        ablation_limit=24,
         state_latest_path=latest_path,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))

@@ -13,6 +13,7 @@ import {
   HeldoutValidationPanel,
   ProjectScorecardPanel,
 } from "@/components/national/ValidationSuites";
+import { MultiModelLabPanel } from "@/components/national/MultiModelLabPanel";
 import { v2, type TableFit, type ValidationReport } from "@/lib/api/v2";
 import { fmtInt, fmtPct, fmtPp } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
@@ -65,7 +66,7 @@ function TableCard({ t, label }: { t: TableFit; label: (field: string, code: str
 }
 
 function Validation({ populationId }: { populationId: string }) {
-  const [activeTab, setActiveTab] = useState<"source" | "heldout" | "cqr" | "gates" | "scorecard">("source");
+  const [activeTab, setActiveTab] = useState<"source" | "heldout" | "cqr" | "gates" | "scorecard" | "lab">("source");
   const [province, setProvince] = useState("");
   const labels = useLabels();
   const report = useApi(`v2:val:${populationId}`, (signal) => v2<ValidationReport>(`/populations/${populationId}/validation`, { signal }));
@@ -93,12 +94,16 @@ function Validation({ populationId }: { populationId: string }) {
         <button type="button" role="tab" aria-selected={activeTab === "scorecard"} className={activeTab === "scorecard" ? "button primary" : "button"} onClick={() => setActiveTab("scorecard")}>
           Project Scorecard &amp; Pre-Registration
         </button>
+        <button type="button" role="tab" aria-selected={activeTab === "lab"} className={activeTab === "lab" ? "button primary" : "button"} onClick={() => setActiveTab("lab")}>
+          Multi-Model Lab (MatrAIx × TR)
+        </button>
       </div>
 
       {activeTab === "heldout" ? <HeldoutValidationPanel populationId={populationId} /> : null}
       {activeTab === "cqr" ? <DemographicBacktestPanel /> : null}
       {activeTab === "gates" ? <BehavioralGatesPanel /> : null}
       {activeTab === "scorecard" ? <ProjectScorecardPanel populationId={populationId} /> : null}
+      {activeTab === "lab" ? <MultiModelLabPanel /> : null}
 
       {activeTab === "source" && r ? (
         <div className="stack">

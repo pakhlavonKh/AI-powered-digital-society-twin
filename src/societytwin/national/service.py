@@ -1354,6 +1354,66 @@ class NationalService:
             limit=limit,
         )
 
+    # ================================================================ multi-model lab
+    def _lab_runs_dir(self) -> Path:
+        return Path(self.settings.state_dir) / "multi_model_lab" / "runs"
+
+    def lab_overview(self, *, seed: int = 42) -> dict:
+        from societytwin.experiments.multi_model_lab import (
+            LAB_SCENARIOS,
+            build_lab_agents,
+            build_lab_cohorts,
+            list_lab_experiments,
+        )
+
+        cohorts = build_lab_cohorts(self.settings, seed=seed)
+        agents = build_lab_agents(self.settings)
+        return {
+            "cohorts": [entry["profile"] for entry in cohorts.values()],
+            "agents": [agent.metadata_dict() for agent in agents.values()],
+            "scenarios": list(LAB_SCENARIOS.values()),
+            "recent_experiments": list_lab_experiments(self._lab_runs_dir()),
+        }
+
+    def lab_cohorts(self, *, seed: int = 42) -> dict:
+        from societytwin.experiments.multi_model_lab import build_lab_cohorts
+
+        cohorts = build_lab_cohorts(self.settings, seed=seed)
+        return {"items": [entry["profile"] for entry in cohorts.values()]}
+
+    def lab_agents(self) -> dict:
+        from societytwin.experiments.multi_model_lab import build_lab_agents
+
+        agents = build_lab_agents(self.settings)
+        return {"items": [agent.metadata_dict() for agent in agents.values()]}
+
+    def lab_run_experiment(self, req) -> dict:
+        from societytwin.experiments.multi_model_lab import (
+            execute_paired_multi_model_experiment,
+        )
+
+        try:
+            return execute_paired_multi_model_experiment(
+                req,
+                settings=self.settings,
+                persist_dir=self._lab_runs_dir(),
+            )
+        except (KeyError, ValueError) as exc:
+            raise invalid("invalid_lab_experiment", str(exc)) from exc
+
+    def lab_list_experiments(self) -> dict:
+        from societytwin.experiments.multi_model_lab import list_lab_experiments
+
+        return {"items": list_lab_experiments(self._lab_runs_dir())}
+
+    def lab_get_experiment(self, experiment_id: str) -> dict:
+        from societytwin.experiments.multi_model_lab import get_lab_experiment
+
+        doc = get_lab_experiment(self._lab_runs_dir(), experiment_id)
+        if doc is None:
+            raise not_found("unknown_lab_experiment", f"Unknown multi-model lab experiment '{experiment_id}'.")
+        return doc
+
 
 def _sum(values) -> float | None:
     values = list(values)

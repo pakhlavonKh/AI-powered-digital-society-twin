@@ -19,6 +19,17 @@ if TYPE_CHECKING:
 ReadinessTier = Literal["PROTOTYPE_STRUCTURAL", "PARTIAL_CALIBRATED", "CALIBRATED_EMPIRICAL"]
 
 
+def _is_live_provider_run(run: dict[str, Any]) -> bool:
+    """Return True only when a completed experiment actually invoked a live LLM provider."""
+    summary = run.get("summary") or {}
+    backend = str(summary.get("backend") or "")
+    if backend in ("stub", ""):
+        return False
+    provider_calls = int(summary.get("provider_calls") or 0)
+    transport = str(summary.get("transport") or "").lower()
+    return provider_calls > 0 or transport == "live"
+
+
 def _prereg_db_path(service: NationalService) -> Path:
     return Path(service.settings.state_dir) / "preregistration.sqlite3"
 
@@ -153,9 +164,11 @@ def compute_project_confidence_scorecard(
     # ------------------------------------------------------------------ Pillar 4: Survey & Behavioral Calibration
     n_exps = len(experiments)
     completed_runs = [r for r in exp_runs if r.get("state") in ("completed", "completed_with_errors")]
-    non_stub_runs = [
-        r for r in completed_runs
-        if str((r.get("summary") or {}).get("backend") or "") not in ("stub", "")
+    live_provider_runs = [r for r in completed_runs if _is_live_provider_run(r)]
+    synthetic_placeholder_runs = [
+        r
+        for r in completed_runs
+        if not _is_live_provider_run(r) and str((r.get("summary") or {}).get("backend") or "") not in ("stub", "")
     ]
     has_live_llm = any(
         bool(v.get("available"))
@@ -172,6 +185,10 @@ def compute_project_confidence_scorecard(
                 gpu_bench = loaded_gb
         except (OSError, ValueError):
             gpu_bench = None
+    gpu_gates_approved = (
+        gpu_bench is not None
+        and (gpu_bench.get("gates_report") or {}).get("release_decision") == "APPROVED"
+    )
 
     p4_gaps: list[str] = [
         "Empirical human survey benchmark validation remains UNAVAILABLE (behavioral traits are ASSUMED/TÜİK-margin constrained).",
@@ -179,19 +196,22 @@ def compute_project_confidence_scorecard(
     if gpu_bench is None:
         p4_gaps.append("Persona QLoRA vs base-LLM held-out cross-wave evaluation benchmark not yet executed.")
     else:
+        dec_status = (gpu_bench.get("gates_report") or {}).get("release_decision", "UNKNOWN")
         p4_gaps.append(
-            f"GPU QLoRA vs base benchmark executed on {gpu_bench.get('base_model')} "
-            "(TÜİK-margin corpus; external human survey wave still UNAVAILABLE)."
+            f"GPU QLoRA benchmark executed on {gpu_bench.get('base_model')} (gates={dec_status}; "
+            "evaluated on synthetic-rule/TÜİK corpus; external human survey wave remains UNAVAILABLE)."
         )
-    if not non_stub_runs:
-        p4_gaps.append("All completed survey experiment runs (if any) used deterministic stub backend.")
+    if not live_provider_runs:
+        p4_gaps.append(
+            "No completed survey experiment run executed live LLM provider calls "
+            f"(stub/zero-cost simulation runs={len(completed_runs)})."
+        )
 
     p4_score = (
-        0.25  # Rao-Wu survey bootstrap + 3-engine Rule/Logit/LLM comparison implemented
-        + (0.15 if gpu_bench is not None else 0.0)
-        + (0.15 if has_live_llm or bool(completed_runs) else 0.0)
-        + (0.10 if non_stub_runs else 0.0)
-        # Remaining 0.35 reserved strictly for empirical human wave ground-truth validation
+        0.25  # Rao-Wu survey bootstrap + 3-engine Rule/Logit/LLM comparison architecture
+        + (0.15 if gpu_gates_approved else (0.05 if gpu_bench is not None else 0.0))
+        + (0.10 if live_provider_runs else 0.0)
+        # Remaining 0.50 reserved strictly for external human-survey ground-truth validation
     )
     p4_status = "UNAVAILABLE_EMPIRICAL_GROUND_TRUTH"
 
@@ -207,13 +227,12 @@ def compute_project_confidence_scorecard(
     if prereg_total == 0:
         p5_gaps.append("No prospective ex-ante forecasts have been pre-registered yet.")
     elif prereg_scored == 0:
-        p5_gaps.append("Pre-registered forecasts exist, but none have been scored post-release yet.")
+        p5_gaps.append("Pre-registered forecasts exist, but none have been scored post-release yet (unscored commitments do not add readiness points).")
 
     p5_score = (
         0.45  # All 6 automated pre-publish validation gates implemented
         + (0.25 if integrity_ok else 0.0)
-        + (0.15 if prereg_total > 0 else 0.0)
-        + (0.15 if prereg_scored > 0 and integrity_ok else 0.0)
+        + (0.30 if (prereg_scored > 0 and integrity_ok) else 0.0)
     )
     p5_status = (
         "VERIFIED_WITH_SCORED_FORECASTS"
@@ -234,8 +253,8 @@ def compute_project_confidence_scorecard(
         (0.25 * (1.0 if (controls_built and uni_snapshots > 0) else 0.0))
         + (0.20 * min(1.0, (0.6 if any_pref_calibrated else 0.25) + (0.4 if any_osym_verified else 0.0)))
         + (0.25 * (0.0))  # Institutional retention transcripts & individual stated-choice panels unavailable
-        + (0.20 * (0.35 if non_stub_runs else 0.0))
-        + (0.10 * (1.0 if (prereg_scored > 0 and integrity_ok) else (0.35 if prereg_total > 0 else 0.0))),
+        + (0.20 * (0.35 if live_provider_runs else 0.0))
+        + (0.10 * (1.0 if (prereg_scored > 0 and integrity_ok) else 0.0)),
         4,
     )
     overall_score = round(0.5 * structural_score + 0.5 * empirical_score, 4)
@@ -247,7 +266,7 @@ def compute_project_confidence_scorecard(
         and wide_mismatches == 0
         and integrity_ok
         and any_osym_verified
-        and bool(non_stub_runs)
+        and bool(live_provider_runs)
         and prereg_scored > 0
     )
     if not controls_built:
@@ -259,9 +278,18 @@ def compute_project_confidence_scorecard(
 
     blocking_for_empirical = [
         "Ingest and pass external human survey validation benchmark (currently UNAVAILABLE).",
-        "Execute QLoRA persona vs base-LLM held-out wave evaluation benchmark on GPU.",
         "Obtain institutional student-level transcript/retention panel or calibrated university tuition-aid survey.",
     ]
+    if gpu_bench is None:
+        blocking_for_empirical.insert(
+            1, "Execute QLoRA persona vs base-LLM held-out wave evaluation benchmark on GPU."
+        )
+    elif (gpu_bench.get("gates_report") or {}).get("release_decision") != "APPROVED":
+        blocking_for_empirical.insert(
+            1,
+            "Resolve blocked Phase 4 behavioral/calibration gates on the QLoRA GPU adapter "
+            f"(currently {(gpu_bench.get('gates_report') or {}).get('release_decision', 'BLOCKED')}).",
+        )
     if not any_osym_verified:
         blocking_for_empirical.append("Load verified official ÖSYM kılavuz ruleset checksum (`osym_verified=True`).")
     if prereg_scored == 0:
@@ -331,7 +359,9 @@ def compute_project_confidence_scorecard(
                     "behavioral_ground_truth_status": "UNAVAILABLE",
                     "experiments_count": n_exps,
                     "completed_runs": len(completed_runs),
-                    "non_stub_runs": len(non_stub_runs),
+                    "non_stub_runs": len(live_provider_runs),
+                    "live_provider_runs": len(live_provider_runs),
+                    "synthetic_placeholder_runs": len(synthetic_placeholder_runs),
                     "live_llm_configured": has_live_llm,
                     "gpu_benchmark_executed": gpu_bench is not None,
                     "gpu_benchmark": (
@@ -364,4 +394,25 @@ def compute_project_confidence_scorecard(
             },
         },
         "blocking_criteria_for_empirical_tier": blocking_for_empirical,
+        "scoring_formula": {
+            "overall_readiness_score": "0.5 * structural_integrity_score + 0.5 * empirical_external_validation_score",
+            "structural_weights": {
+                "data_grounding_integrity": 0.28,
+                "demographic_marginal_validation": 0.22,
+                "placement_da_and_smm_architecture": 0.20,
+                "survey_uncertainty_and_gates_architecture": 0.15,
+                "sha256_prereg_ledger_integrity": 0.15,
+            },
+            "empirical_weights": {
+                "official_tuik_and_osym_snapshots": 0.25,
+                "placement_smm_and_osym_verified": 0.20,
+                "human_student_transcript_and_stated_choice_panels": 0.25,
+                "live_provider_survey_runs": 0.20,
+                "scored_preregistered_forecasts": 0.10,
+            },
+            "pillar_rules": {
+                "survey_behavioral": "0.25 architecture + (0.15 if GPU gates APPROVED else 0.05 if GPU bench ran) + 0.10 live provider calls; 0.50 reserved strictly for human ground truth.",
+                "gates_and_preregistration": "0.45 gates + 0.25 SHA-256 ledger integrity + 0.30 post-release scored forecasts; unscored commitments add 0.00.",
+            },
+        },
     }

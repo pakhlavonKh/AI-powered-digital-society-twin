@@ -1,5 +1,7 @@
 import { ApiError, toApiError } from "./client";
 
+export { ApiError, toApiError };
+
 /**
  * Typed client for /api/v2 (the national pipeline). Requests go to the page's own origin; Next forwards
  * them to the local API. The types mirror societytwin.national.service; null always means "unknown".
@@ -1441,6 +1443,158 @@ export type ProjectConfidenceScorecardResponse = {
   honest_disclosure: string;
   pillars: Record<string, ProjectScorecardPillar>;
   blocking_criteria_for_empirical_tier: string[];
+};
+
+export type LabCohortProfile = {
+  cohort_id: string;
+  label: string;
+  cohort_type: string;
+  n_personas: number;
+  unique_personas: number;
+  datasets: string[];
+  source_populations: string[];
+  licenses: string[];
+  turkish_representative_claim: boolean;
+  provenance_disclosure: string;
+  attribute_coverage: Record<
+    string,
+    {
+      available_count: number;
+      missing_count: number;
+      coverage_rate: number;
+      statuses: Record<string, number>;
+    }
+  >;
+};
+
+export type LabAgentInfo = {
+  agent_id: string;
+  agent_type: string;
+  model_name: string;
+  model_version: string;
+  prompt_version: string | null;
+  capabilities: Record<string, unknown>;
+  health: {
+    available: boolean;
+    detail?: string;
+    [k: string]: unknown;
+  };
+};
+
+export type LabScenarioSpec = {
+  scenario_id: string;
+  version: string;
+  domain: string;
+  title: string;
+  description: string;
+  question: string;
+  option_ids: string[];
+  required_attributes: string[];
+  hypothetical: boolean;
+};
+
+export type LabExperimentSummary = {
+  experiment_id: string;
+  run_id: string;
+  created_at: string;
+  spec_sha256: string;
+  scenario_id: string;
+  cohorts_evaluated: string[];
+  agents_evaluated: string[];
+  n_predictions: number;
+};
+
+export type LabOverviewResponse = {
+  cohorts: LabCohortProfile[];
+  agents: LabAgentInfo[];
+  scenarios: LabScenarioSpec[];
+  recent_experiments: LabExperimentSummary[];
+};
+
+export type LabExperimentResult = {
+  schema_version: string;
+  experiment_id: string;
+  run_id: string;
+  created_at: string;
+  spec_sha256: string;
+  scenario: LabScenarioSpec;
+  cohorts: Record<string, LabCohortProfile>;
+  agents: LabAgentInfo[];
+  paired_rows: Array<{
+    persona_id: string;
+    cohort_id: string;
+    cohort_type: string;
+    demographics: Record<string, unknown>;
+    missing_attributes_count: number;
+    predictions_by_agent: Record<
+      string,
+      {
+        status: string;
+        choice: string | null;
+        abstained: boolean;
+        eligible: boolean;
+        probabilities: Record<string, number> | null;
+        latency_ms: number | null;
+      }
+    >;
+  }>;
+  comparison: {
+    schema_version: string;
+    cohorts_evaluated: string[];
+    agents_evaluated: string[];
+    by_cohort: Record<
+      string,
+      {
+        n_personas: number;
+        per_agent: Record<
+          string,
+          {
+            n_total: number;
+            n_answered_non_abstain: number;
+            n_abstained: number;
+            n_ineligible: number;
+            n_provider_unavailable: number;
+            eligible_rate: number;
+            abstention_rate: number;
+            distribution: Record<string, number>;
+            counts: Record<string, number>;
+            mean_latency_ms: number | null;
+          }
+        >;
+        pairwise_comparisons: Array<{
+          agent_a: string;
+          agent_b: string;
+          n_paired: number;
+          agreement_rate: number | null;
+          cohens_kappa: number | null;
+          abstention_disagreement_count: number;
+          distribution_tvd: number;
+          distribution_jsd: number;
+        }>;
+      }
+    >;
+    cross_cohort_sensitivity: Record<
+      string,
+      Array<{
+        cohort_a: string;
+        cohort_b: string;
+        tvd: number;
+        jsd: number;
+        abstention_rate_diff_pp: number;
+        eligible_rate_diff_pp: number;
+      }>
+    >;
+    model_independence: {
+      shared_backbone_groups: Record<string, string[]>;
+      correlated_agents_detected: boolean;
+      note: string;
+    };
+    scientific_guardrails: {
+      agreement_is_not_ground_truth: boolean;
+      cohorts_kept_separate: boolean;
+      note: string;
+    };
+  };
 };
 
 

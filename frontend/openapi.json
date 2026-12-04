@@ -5667,6 +5667,254 @@
         }
       }
     },
+    "/api/v2/lab/overview": {
+      "get": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab Overview",
+        "description": "List strictly separated TR_SYNTHETIC & MATRAIX_REFERENCE cohorts, agents, scenarios, and runs.",
+        "operationId": "lab_overview_api_v2_lab_overview_get",
+        "parameters": [
+          {
+            "name": "seed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "default": 42,
+              "title": "Seed"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/lab/cohorts": {
+      "get": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab Cohorts",
+        "description": "List separated persona cohorts with attribute coverage and provenance disclosures.",
+        "operationId": "lab_cohorts_api_v2_lab_cohorts_get",
+        "parameters": [
+          {
+            "name": "seed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "default": 42,
+              "title": "Seed"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/lab/agents": {
+      "get": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab Agents",
+        "description": "List unified BehavioralAgent adapters with capabilities and health checks.",
+        "operationId": "lab_agents_api_v2_lab_agents_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/lab/experiments": {
+      "get": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab List Experiments",
+        "description": "List persisted paired multi-model experiments.",
+        "operationId": "lab_list_experiments_api_v2_lab_experiments_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab Run Experiment",
+        "description": "Execute a reproducible paired multi-model experiment across cohorts without silent attribute imputation.",
+        "operationId": "lab_run_experiment_api_v2_lab_experiments_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairedExperimentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/lab/experiments/{experiment_id}": {
+      "get": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab Get Experiment",
+        "description": "Retrieve a full paired multi-model experiment artifact and normalized predictions.",
+        "operationId": "lab_get_experiment_api_v2_lab_experiments__experiment_id__get",
+        "parameters": [
+          {
+            "name": "experiment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Experiment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/lab/experiments/{experiment_id}/comparison": {
+      "get": {
+        "tags": [
+          "multi-model-lab"
+        ],
+        "summary": "Lab Get Experiment Comparison",
+        "description": "Retrieve independent paired comparison metrics for a stored lab experiment.",
+        "operationId": "lab_get_experiment_comparison_api_v2_lab_experiments__experiment_id__comparison_get",
+        "parameters": [
+          {
+            "name": "experiment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Experiment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/university-registry/status": {
       "get": {
         "tags": [
@@ -10480,6 +10728,56 @@
           "note"
         ],
         "title": "MutationPolicy"
+      },
+      "PairedExperimentRequest": {
+        "properties": {
+          "scenario_id": {
+            "type": "string",
+            "title": "Scenario Id",
+            "default": "ankara_transit_fare_hike_20pct"
+          },
+          "cohort_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Cohort Ids"
+          },
+          "agent_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Agent Ids"
+          },
+          "sample_size": {
+            "type": "integer",
+            "maximum": 64.0,
+            "minimum": 2.0,
+            "title": "Sample Size",
+            "default": 8
+          },
+          "seed": {
+            "type": "integer",
+            "maximum": 999999.0,
+            "minimum": 0.0,
+            "title": "Seed",
+            "default": 42
+          },
+          "randomized_agent_order": {
+            "type": "boolean",
+            "title": "Randomized Agent Order",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PairedExperimentRequest",
+        "description": "Explicit specification for creating and running a paired multi-model experiment (§6.1)."
       },
       "PersonaArtifact": {
         "properties": {

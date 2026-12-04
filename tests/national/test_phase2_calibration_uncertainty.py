@@ -320,16 +320,24 @@ def test_demographic_cohort_component_and_cqr_backtest(tmp_path: Path, national_
     assert bt["test_metrics"]["n_provinces"] == 12
     assert bt["test_metrics"]["picp"] >= 0.80
     assert bt["test_metrics"]["mape_pct"] < 2.0
+    assert "naive_baselines" in bt["test_metrics"]
+    assert set(bt["test_metrics"]["naive_baselines"]) == {"locf", "prev_growth", "cohort_component_only"}
+    assert "beats_locf_mape" in bt["test_metrics"]["beats_baselines"]
 
     # Real data verification when data/raw/tuik_package is present
     real_dir = Path("data/raw/tuik_package")
     if (real_dir / "population_by_age_sex.csv").is_file():
+        from societytwin.forecasting import forecast_tuik_demographics_rolling_backtest
+
         real_bt = forecast_tuik_demographics_backtest(
             real_dir, train_end_year=2023, calibration_year=2024, test_year=2025, alpha=0.10
         )
         assert real_bt["test_metrics"]["n_provinces"] == 81
         assert real_bt["test_metrics"]["picp"] >= 0.85
         assert real_bt["test_metrics"]["mape_pct"] < 3.0
+        rolling = forecast_tuik_demographics_rolling_backtest(real_dir, test_years=(2022, 2023, 2024, 2025))
+        assert rolling["origin_count"] == 4
+        assert len(rolling["origins"]) == 4
 
     # Test API validation on insufficient fixture range (expect clean 422 / 400 when artificial package lacks multi-year age/sex CSVs)
     api_bt = national_client.post(

@@ -357,4 +357,121 @@ describe("Phase 5 Calibration, Uncertainty & Gates Frontend UI", () => {
     await waitFor(() => expect(screen.getByText(/Multi-Semester Retention SMM/i)).toBeInTheDocument());
     expect(screen.getByText("basis: synthetic_reference_benchmark")).toBeInTheDocument();
   });
+
+  it("renders Multi-Model Lab (MatrAIx x TR) tab on ValidationPage and runs a paired experiment", async () => {
+    v2Mock.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === "/capabilities") {
+        return { vocabularies: {}, evidence_levels: {}, persona_fields: { all: [], default_visible: [] }, groupable: [] };
+      }
+      if (path === "/populations/pop-tr-2025/validation") {
+        return {
+          method_version: "k3-v1",
+          population_id: "pop-tr-2025",
+          statement: "Source fit check.",
+          tolerances: { weighted_tvd: 0.00001 },
+          tolerance_justification: { weighted_tvd: "exact" },
+          national: { scope: "national", province_count: 81, province_reference_count: 81, tables: [] },
+          provinces: [],
+          constraints: [],
+          constraint_violations: 0,
+          weights: { sum: 86092168, mean: 8609, min: 100, max: 50000, cv: 0.42, kish_design_effect: 1.18, definition: "weight" },
+          not_validated: [],
+        };
+      }
+      if (path === "/lab/overview") {
+        return {
+          cohorts: [
+            {
+              cohort_id: "tr_synthetic_ankara_v1",
+              label: "TR_SYNTHETIC",
+              cohort_type: "TR_SYNTHETIC",
+              n_personas: 12,
+              unique_personas: 12,
+              datasets: ["societytwin_tuik_synthetic_population"],
+              source_populations: ["Synthetic Türkiye"],
+              licenses: ["CC-BY"],
+              turkish_representative_claim: false,
+              provenance_disclosure: "Synthetic marginals only.",
+              attribute_coverage: {
+                car_ownership: { available_count: 11, missing_count: 1, coverage_rate: 0.9167, statuses: { inferred: 11, unavailable: 1 } },
+                household_income_try: { available_count: 11, missing_count: 1, coverage_rate: 0.9167, statuses: { inferred: 11, unavailable: 1 } },
+                age_group: { available_count: 12, missing_count: 0, coverage_rate: 1.0, statuses: { synthetic: 12 } },
+              },
+            },
+            {
+              cohort_id: "matraix_reference_v1",
+              label: "MATRAIX_REFERENCE",
+              cohort_type: "MATRAIX_REFERENCE",
+              n_personas: 8,
+              unique_personas: 8,
+              datasets: ["matraix_persona_reference"],
+              source_populations: ["MatrAIx external"],
+              licenses: ["External"],
+              turkish_representative_claim: false,
+              provenance_disclosure: "External MatrAIx reference.",
+              attribute_coverage: {
+                car_ownership: { available_count: 0, missing_count: 8, coverage_rate: 0.0, statuses: { unavailable: 8 } },
+                household_income_try: { available_count: 0, missing_count: 8, coverage_rate: 0.0, statuses: { unavailable: 8 } },
+                age_group: { available_count: 8, missing_count: 0, coverage_rate: 1.0, statuses: { inferred: 8 } },
+              },
+            },
+          ],
+          agents: [
+            { agent_id: "rule_v1", agent_type: "rule_based", model_name: "societytwin-micro-rule", model_version: "1.0", prompt_version: null, capabilities: { supports_probabilities: false, supports_abstention: true }, health: { available: true } },
+            { agent_id: "logit_v1", agent_type: "logit_elasticity", model_name: "societytwin-elasticity-logit", model_version: "1.0", prompt_version: null, capabilities: { supports_probabilities: true, supports_abstention: true }, health: { available: true } },
+          ],
+          scenarios: [
+            { scenario_id: "ankara_transit_fare_hike_20pct", version: "1.0", domain: "transit_fare_policy", title: "Fare +20%", description: "Desc", question: "Q?", option_ids: ["maintain_usage", "ABSTAIN"], required_attributes: ["age"], hypothetical: true },
+          ],
+          recent_experiments: [],
+        };
+      }
+      if (path === "/lab/experiments" && opts?.method === "POST") {
+        return {
+          schema_version: "multi-model-lab-experiment-v1",
+          experiment_id: "mlab_ui_123",
+          run_id: "mrun_ui_123",
+          created_at: "2026-12-04T19:00:00Z",
+          spec_sha256: "abcdef1234567890",
+          scenario: { scenario_id: "ankara_transit_fare_hike_20pct", version: "1.0", domain: "transit_fare_policy", title: "Fare +20%", description: "Desc", question: "Q?", option_ids: ["maintain_usage", "ABSTAIN"], required_attributes: ["age"], hypothetical: true },
+          cohorts: {},
+          agents: [],
+          paired_rows: [],
+          comparison: {
+            schema_version: "paired-comparison-v1",
+            cohorts_evaluated: ["TR_SYNTHETIC", "MATRAIX_REFERENCE"],
+            agents_evaluated: ["rule_v1", "logit_v1"],
+            by_cohort: {
+              TR_SYNTHETIC: {
+                n_personas: 8,
+                per_agent: {
+                  rule_v1: { n_total: 8, n_answered_non_abstain: 7, n_abstained: 1, n_ineligible: 0, n_provider_unavailable: 0, eligible_rate: 1.0, abstention_rate: 0.125, distribution: { maintain_usage: 0.5 }, counts: { maintain_usage: 4, ABSTAIN: 1 }, mean_latency_ms: 0.1 },
+                },
+                pairwise_comparisons: [
+                  { agent_a: "logit_v1", agent_b: "rule_v1", n_paired: 8, agreement_rate: 0.875, cohens_kappa: 0.812, abstention_disagreement_count: 0, distribution_tvd: 0.112, distribution_jsd: 0.0234 },
+                ],
+              },
+            },
+            cross_cohort_sensitivity: {
+              logit_v1: [{ cohort_a: "MATRAIX_REFERENCE", cohort_b: "TR_SYNTHETIC", tvd: 0.625, jsd: 0.412, abstention_rate_diff_pp: 75.0, eligible_rate_diff_pp: 0.0 }],
+            },
+            model_independence: { shared_backbone_groups: {}, correlated_agents_detected: false, note: "Distinct." },
+            scientific_guardrails: { agreement_is_not_ground_truth: true, cohorts_kept_separate: true, note: "Research check." },
+          },
+        };
+      }
+      return { items: [], total: 0 };
+    });
+
+    render(<ValidationPage />);
+    await waitFor(() => expect(screen.getByRole("tab", { name: /Multi-Model Lab/i })).toBeInTheDocument());
+    await userEvent.click(screen.getByRole("tab", { name: /Multi-Model Lab/i }));
+    await waitFor(() => expect(screen.getByText(/Canonical Persona Cohorts/i)).toBeInTheDocument());
+    expect(screen.getByText("Synthetic marginals only.")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /Run Paired Experiment/i }));
+    await waitFor(() => expect(screen.getByText(/mlab_ui_123/)).toBeInTheDocument());
+    expect(screen.getByText("0.812")).toBeInTheDocument();
+    expect(screen.getByText("75.0 pp")).toBeInTheDocument();
+  });
 });

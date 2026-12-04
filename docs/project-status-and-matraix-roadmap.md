@@ -1,7 +1,7 @@
 # SocietyTwin Engineering Report: Completed Architecture, Verified Scores, Confidence Assessment, and Roadmap to MatrAIx-Grade Behavioral Simulation
 
 - **Branch:** `feature/calibration-confidence-validation`
-- **Date:** 2026-12-03
+- **Date:** 2026-12-04
 - **Prepared For:** Engineering Design II — Final Project Defense, Grading Documentation & Next-Phase Execution
 - **Companion Reports:** [`docs/system-mechanics-and-confidence-report.md`](./system-mechanics-and-confidence-report.md) · [`docs/calibration-confidence-and-improvement-roadmap.md`](./calibration-confidence-and-improvement-roadmap.md) · [`docs/matraix-findings-and-implementation-roadmap.md`](./matraix-findings-and-implementation-roadmap.md)
 
@@ -21,16 +21,21 @@ SocietyTwin has evolved from a deterministic census synthesizer with uncalibrate
 
 | Metric / Pillar | Status | Score | Grounding Basis |
 |---|---|---:|---|
-| **Overall Confidence Tier** | `PARTIAL_CALIBRATED` | **`0.685`** | Hard-capped below `CALIBRATED_EMPIRICAL` until human survey & student panels exist |
-| **Structural Integrity Score** | Validated | **`1.000`** | Deterministic accounting, invariants, Conformal math, and fail-closed gates |
-| **Empirical External Validation** | Partial | **`0.370`** | Strong official aggregate/outcome data; missing micro-level human survey waves |
-| **Pillar 1 — TÜİK & ÖSYM Data Grounding** | `STRONG` | **`1.000`** | On-disk `33` datasets (`431,071` rows, `0` errors) + `2` ÖSYM SQLite snapshots *(v2 `41`-dataset / `458,058`-row district loader verified via regression tests)* |
-| **Pillar 2 — Demographic Synthesis & Validation** | `VALIDATED_MARGINALS` | **`1.000`** | 81-province 2025 population (`pop-TR-2025-n10000`, `0` constraint violations) + ex-ante backtest `100%` PICP |
+| **Overall Confidence Tier** | `PARTIAL_CALIBRATED` | **`0.685`** | Hard-capped below `CALIBRATED_EMPIRICAL` (`0.5 × Structural + 0.5 × Empirical`) until human survey & transcript panels exist |
+| **Structural Integrity Score** | Validated | **`1.000`** | Deterministic accounting, invariants, Conformal math, SHA-256 ledger integrity, and fail-closed gates |
+| **Empirical External Validation** | Partial | **`0.370`** | Official `41`-dataset TÜİK + `2` ÖSYM snapshots + `2` live provider runs; unscored `2026` pre-registrations add `0.00` |
+| **Pillar 1 — TÜİK & ÖSYM Data Grounding** | `STRONG` | **`1.000`** | On-disk `41` TÜİK datasets (`458,058` rows, `670` indicators, `0` errors) + `2` ÖSYM SQLite snapshots |
+| **Pillar 2 — Demographic Synthesis & Validation** | `VALIDATED_MARGINALS` | **`1.000`** | 81-province 2025 population (`pop-TR-2025-n10000-s42-b43eeb02`, `0` constraint violations across 4 tables) |
 | **Pillar 3 — University Placement & Retention** | `PARTIAL_STRUCTURAL` | **`0.900`** | Gale–Shapley + Special sub-quotas + SMM + Conformal ready; `osym_verified=False`, synthetic candidate preferences/transcripts |
-| **Pillar 4 — Survey & Behavioral (GPU LLM)** | `UNAVAILABLE_EMPIRICAL_GROUND_TRUTH` (`BLOCKED`) | **`0.650`** | RTX 5060 QLoRA benchmark executed (`NLL`/`ECE`/`KL` improved); Gate 1 (`abstention`) & Gate 4 (`ECE`/`Brier`) blocked release; human waves `UNAVAILABLE` |
-| **Pillar 5 — Gates & Pre-Registration** | `READY_AWAITING_RELEASE` | **`0.700`** | 6 automated gates active; SHA-256 ledger verified (`0` live production forecasts scored post-release yet) |
+| **Pillar 4 — Survey & Behavioral (GPU LLM)** | `UNAVAILABLE_EMPIRICAL_GROUND_TRUTH` (`BLOCKED`) | **`0.400`** | `0.25` arch + `0.05` RTX 5060 bench (`BLOCKED`: Gate 4 all-44 `Brier=0.2769 > 0.25`) + `0.10` live runs (`2` live; `10` zero-call `matraix` placeholders excluded); `0.50` reserved for human truth |
+| **Pillar 5 — Gates & Pre-Registration** | `READY_AWAITING_RELEASE` | **`0.700`** | `0.45` gates + `0.25` SHA-256 ledger (`5` ex-ante `2026` commitments: 2 ML + 3 naive baselines, `0` scored yet) + `0.00` scored |
 
-> **Academic Interpretation:** For a university Engineering Design II project, **the software, statistical rigor, uncertainty quantification, and empirical self-honesty are already benchmark-ready for top marks**—specifically because the system quantifies where its certainty comes from and **blocks itself (`BLOCKED`)** when behavioral calibration or abstention thresholds are not met. To turn it into a *live MatrAIx-grade human behavioral simulator*, the remaining work lies primarily in **training objective refinement (option-level KL/GRPO) and real human survey dataset ingestion**, detailed in Sections 5–6.
+- **Documented Scorecard Formula (`scoring_formula` exposed via API):**
+  - `overall_readiness_score = 0.5 * structural_integrity_score + 0.5 * empirical_external_validation_score`
+  - **Structural weights:** Data Grounding `0.28`, Demographic Marginals `0.22`, Placement DA/SMM Arch `0.20`, Survey Uncertainty/Gates Arch `0.15`, SHA-256 Pre-Reg Integrity `0.15`.
+  - **Empirical weights:** Official TÜİK/ÖSYM Snapshots `0.25`, Verified ÖSYM + SMM (`0.20`), Human Transcript/Stated-Choice Panels (`0.25`), Live Provider Survey Runs (`0.20`, requiring `provider_calls > 0` / live transport), Post-Release Scored Pre-Registrations (`0.10`; unscored commitments earn `0.00`).
+
+> **Academic Interpretation:** SocietyTwin separates verified **Structural Integrity (`1.000`)** from incomplete **Empirical External Validation (`0.370`)**, capping readiness at `PARTIAL_CALIBRATED` (`0.685`). Step 1 statistical hardening exposed two critical empirical boundaries that were previously overstated: (1) evaluated across **all 44 held-out items**, the Option-Logit QLoRA adapter reaches `81.82%` accuracy on synthetic-generator labels (`life_satisfaction` `7/12 = 58.33%`) yet fails Gate 4 (`Brier = 0.2769 > 0.25`, `release_decision = BLOCKED`); (2) in single-year `2025` province forecasting, naive `Cohort-Component Only` (`0.4538%` MAPE), `PrevGrowth` (`0.5559%`), and `LOCF` (`0.6699%`) outperform both ML residual models (`0.6794%` / `0.8052%`). Sections 5–7 detail how out-of-template evaluation, paired MatrAIx/TR experiments, and external human survey ingestion address these gaps.
 
 ---
 
@@ -78,12 +83,35 @@ All metrics below were directly measured on this codebase after final edits:
 - **Ankara sub-provincial handling:** District & EGO/rail series preserved cleanly at `geo_level="district"` (`geo_code="06:Çankaya"`, etc.) alongside intra-year period `"2026-Jan-Aug"`
 - **Ingestion failures:** **`0` rejected rows**, **`0` conflicting duplicate keys**, **`0` wide mismatches** across `458,058` cell comparisons
 
-### 3.2 Demographic Forecasting Backtest (`2016–2023 Train → 2024 Conformal Calib → 2025 Held-Out Test`, 81 Provinces)
+### 3.2 Demographic Forecasting Backtest (`n = 81` Provinces: 2025 Single Origin & 2021–2025 Rolling Origins)
 
-| Model Backend | MAE (Persons) | MAPE (%) | TÜİK Official Projection MAPE (%) | 90% Conformal PICP | Mean Interval Width (MPIW) | Age×Sex TVD / JSD |
-|---|---:|---:|---:|---:|---:|---|
-| **Cohort-Component + Ridge CQR** | **4,892.9** | **`0.6794%`** *(~35% lower error vs TÜİK)* | `1.0519%` | **`100.0%`** (`1.000`) | `51,221.8` (`6.529%` rel.) | `0.0118` / `0.000222` |
-| **Cohort-Component + LightGBM CQR** | **4,382.8** | **`0.8052%`** *(lower MAE & narrower bounds)* | `1.0519%` | **`100.0%`** (`1.000`) | **`46,608.5`** (`5.224%` rel.) | `0.0118` / `0.000222` |
+#### A. Held-Out `2025` Single-Origin Comparison (`2016–2023 Train → 2024 Calib → 2025 Test`, `alpha = 0.10`)
+
+| Model / Baseline | MAE (Persons) | RMSE (Persons) | MAPE (%) | WAPE (%) | 90% PICP | MPIW (Rel. %) |
+|---|---:|---:|---:|---:|---:|---:|
+| **Cohort-Component Only (no ML residual)** | `3,519.4` | `8,132.9` | **`0.4538%`** | `0.3311%` | — | — |
+| **Previous-Year Growth Persistence (`PrevGrowth`)** | **`3,223.9`** | **`5,130.1`** | `0.5559%` | **`0.3033%`** | — | — |
+| **Last Observation Carried Forward (`LOCF`)** | `7,026.5` | `13,169.2` | `0.6699%` | `0.6611%` | — | — |
+| **Cohort-Component + Ridge CQR** | `4,892.9` | `7,722.6` | `0.6794%` | `0.4603%` | `1.000` (`81/81`) | `51,221.8` (`6.529%`) |
+| **Cohort-Component + LightGBM CQR** | `4,382.8` | `6,812.3` | `0.8052%` | `0.4124%` | `1.000` (`81/81`) | `46,608.5` (`5.224%`) |
+
+- **Critical Diagnostic & Disclosure:**
+  1. On `2025` point error, **all three simple baselines outperform both ML CQR models on MAPE** (`beats_locf_mape = false`, `beats_cc_only_mape = false`), and `PrevGrowth` achieves lower MAE and WAPE than Ridge/LightGBM.
+  2. `2025` empirical PICP (`100.0%` vs `90.0%` target) stems from **wide intervals (`5.22%–6.53%`, ~6–11× typical province MAPE)** calibrated on a single post-shock year (`2024`); single calibration years violate exchangeability on annual series.
+  3. **Non-Equivalent Vintage Context:** The published TÜİK official regional projection has `1.0519%` MAPE on `2025`, but uses a fixed earlier projection vintage rather than updated `t - 1` (`2024`) provincial headcounts; it is reported as reference context, not an equal-information head-to-head comparison. (Both CQR backends share the deterministic Cohort-Component age×sex carry-forward shares, giving `mean_age_sex_tvd = 0.011791`, `mean_age_sex_jsd = 0.000222`.)
+
+#### B. Multi-Origin Rolling Backtest (`2021–2025`, `n = 81` Provinces per Origin)
+
+| Origin (`test_year`) | Ridge MAPE | LightGBM MAPE | LOCF MAPE | PrevGrowth MAPE | CC-Only MAPE | Ridge PICP (`MPIW rel`) | LightGBM PICP (`MPIW rel`) |
+|---|---:|---:|---:|---:|---:|---|---|
+| **2021** | `1.0738%` | `1.3099%` | `1.1952%` | `1.3240%` | `1.1981%` | `0.963` (`6.467%`) | `0.951` (`6.150%`) |
+| **2022** | `0.7475%` | `0.7289%` | `0.9030%` | `0.8245%` | `0.6178%` | `0.926` (`5.707%`) | `0.951` (`6.235%`) |
+| **2023** *(earthquake shock)* | `1.7282%` | `1.4360%` | `1.8154%` | `1.7499%` | `1.6716%` | **`0.840`** (`4.611%`) | **`0.840`** (`4.429%`) |
+| **2024** *(rebound year)* | `1.1529%` | `1.0553%` | `1.0341%` | `2.3384%` | `2.3985%` | `0.963` (`6.468%`) | `0.988` (`6.371%`) |
+| **2025** | `0.6794%` | `0.8052%` | `0.6699%` | `0.5559%` | `0.4538%` | `1.000` (`6.529%`) | `1.000` (`5.224%`) |
+| **5-Origin Mean** | **`1.0764%`** | **`1.0671%`** | `1.1235%` | `1.3585%` | `1.2680%` | `0.9383` (`5.956%`) | `0.9457` (`5.682%`) |
+
+- Across `5` origins, **Ridge beats LOCF in `3/5` years (`LightGBM`: `2/5`)** and both beat `Cohort-Component Only` in **`2/5` years** (mean `CC_only` and `PrevGrowth` are penalized by the `2024` post-earthquake demographic rebound). The `2023` earthquake shock dropped both CQR models below nominal `0.90` coverage to **`0.8395`**, confirming finite-sample exchangeability limits under structural breaks.
 
 ### 3.3 University Placement & Retention Calibration Benchmarks
 - **Ex-Ante Placement (`2021–2023 Train → 2024 Calib → 2025 Test`, Ankara Snapshot, `cohort_size = 240`, `192` matched / `144` ranked programs):**
@@ -95,30 +123,66 @@ All metrics below were directly measured on this codebase after final edits:
   - **Discrete Rare-Event Rates (`n=50`):** `dropout_rate` (`MAE = 0.0083`, `PICP = 58.3%`), `stop_out_rate` (`MAE = 0.0050`, `PICP = 75.0%`) due to small-cohort discrete quantization.
 
 ### 3.4 RTX 5060 GPU Compute & Live 4-bit QLoRA Benchmark (`Qwen/Qwen2.5-1.5B-Instruct`)
-Executed on local hardware (`NVIDIA GeForce RTX 5060 Laptop GPU`, Compute Capability `12.0`, `8.55 GB VRAM`, CUDA `12.8`, PyTorch `2.11.0+cu128`), report archived at [`data/results/societytwin_local/gpu_benchmarks/latest.json`](../data/results/societytwin_local/gpu_benchmarks/latest.json):
+Executed on local hardware (`NVIDIA GeForce RTX 5060 Laptop GPU`, Compute Capability `12.0`, `8.55 GB VRAM`, CUDA `12.8`, PyTorch `2.11.0+cu128`), latest report archived at [`data/results/societytwin_local/gpu_benchmarks/latest.json`](../data/results/societytwin_local/gpu_benchmarks/latest.json):
 
-- **Hardware GEMM Speed (`4096 × 4096`):**
-  - `float32`: **`7.42 TFLOPS`** (`18.514 ms`) · `float16`: **`23.56 TFLOPS`** (`5.834 ms`) · `bfloat16`: **`27.15 TFLOPS`** (`5.063 ms`)
-- **4-bit NF4 QLoRA Training (`253` train / `27` val, `cutoff_year <= 2024`, assistant-only loss masking, `gradient_checkpointing=True`, `paged_adamw_8bit`, 3 epochs):**
-  - **Training Loss:** `0.139012` · **Peak VRAM:** **`5,919.21 MB`** (no OOM) · **Train Time:** `444.91s` (`861.02s` total)
+- **Hardware GEMM Speed (`4096 × 4096`, refreshed report):**
+  - `float32`: **`5.41 TFLOPS`** (`25.392 ms`) · `float16`: **`20.71 TFLOPS`** (`6.636 ms`) · `bfloat16`: **`26.41 TFLOPS`** (`5.205 ms`)
+- **Experiment A (Baseline SFT-only, `253` train / `27` val, `max_seq_len=512`):** Next-token JSON loss alone converged (`train_loss=0.139`) and lowered Subgroup KL (`0.9138 -> 0.7621`), **but left choice accuracy at `25.93%`, `abstention=0.0`, `ECE=0.1560`, and triggered `release_decision: BLOCKED`**.
+- **Experiment B (Option-Logit Cross-Entropy + Subgroup KL + Contrastive Abstention, `352` train / `88` val, `max_seq_len=768`, `440/440` Prefix-Trie supervised, `gradient_checkpointing=True`, `paged_adamw_8bit`, 3 epochs):**
+  - **Peak VRAM (re-eval report):** **`5,080.58 MB`** · **Train Time (saved adapter run):** `846.725s` · **Re-Evaluation Elapsed:** `53.646s` · **Held-Out Eval (`n=44` all domains, disjoint `n=44` calib split):**
+  - **Template Overlap & Reference Baselines:** `train_unique_prompts = 352`, `val_unique_prompts = 88`, **`exact_prompt_overlap = 0`**, **`skeleton_overlap = 50 / 85` (`58.82%` of numeric-stripped validation skeletons match training templates)**. Uniform $K=4$ Brier = `0.7500` ($K=4$ NLL = `1.3863`), Uniform $K=3$ Brier = `0.6667`, held-out majority label share = `22.73%`.
 
-| Evaluation Regime (`n=27` Held-Out) | Accuracy | NLL ↓ | Brier ↓ | ECE ↓ | Subgroup KL ↓ | Gate / Status |
+| Evaluation Regime (`Qwen2.5-1.5B-Instruct`) | Accuracy ↑ *(95% CI)* | NLL ↓ *(95% CI)* | Brier ↓ *(95% CI)* | ECE ↓ *(95% CI)* | Subgroup KL ↓ | Gate 4 / Status |
 |---|---:|---:|---:|---:|---:|---|
-| **Base `Qwen2.5-1.5B` (4-bit zero-shot)** | `25.93%` | `1.7270` | `0.9428` | `0.3102` | `0.9138` | Uncalibrated |
-| **QLoRA Adapter (3 epochs)** | `25.93%` | `1.5305` | `0.9115` | `0.3352` | **`0.7621`** | KL `-16.6%` |
-| **QLoRA + Stage 3 Temp Scaling (`T=4.23`)** | `25.93%` | **`1.3688`** | **`0.7483`** | **`0.1560`** | **`0.7621`** | ECE `-49.7%` vs Base |
+| **Base `Qwen2.5-1.5B` (4-bit zero-shot, `n=44`)** | `25.00%` *(Wilson `[14.57%, 39.44%]`)* | `1.4844` | `0.8362` | `0.2920` | `0.9780` | Uncalibrated (`0%` abstain) |
+| **Option-Logit QLoRA (`n=44` all domains)** | **`81.82%`** *(Wilson `[68.04%, 90.49%]`; boot `[70.45%, 93.18%]`)* | `0.5266` *(`[0.3325, 0.7565]`)* | `0.2761` *(`[0.1519, 0.4171]`)* | `0.0611` *(`[0.0523, 0.1797]`)* | **`0.0199`** | `+56.82 pp` acc, KL `-98.0%` |
+| **Temp-Scaled QLoRA (`T=1.2737`, ALL `n=44`)** | `81.82%` | `0.5319` | **`0.2769`** | `0.0609` | `0.0199` | **`BLOCKED`** (`Brier 0.2769 > 0.25`) |
+| *Diagnostic Subset: Decision Domains (`n=32`, ex-life_sat)* | *`[78.12%, 100.0%]`* | *`[0.1519, 0.7057]`* | *`0.1772` (`[0.0316, 0.3694]`)* | *`0.0782` (`[0.0473, 0.1821]`)* | — | *Diagnostic only; does NOT govern Gate 4* |
 
-- **Phase 4 Automated Gate Audit on QLoRA Adapter (`release_decision = BLOCKED`):**
-  - **PASS** `paraphrase_sensitivity` (`max_option_shift = 0.0031 <= 0.05`)
-  - **PASS** `district_bias_ablation` (`TVD = 0.0023 <= 0.05`, `JSD = 0.000004 <= 0.03`)
-  - **PASS** Statutory Law 4736 65+ Free Transit Adherence (`1.00`, `12/12`)
-  - **FAIL** `attribute_adherence` (`missing_field_abstention_rate = 0.0 < 0.85` across 12 incomplete-persona probes)
-  - **FAIL** `calibration_bounds` (`ECE = 0.1560 > 0.08`, `Brier = 0.7483 > 0.25`)
+- **Per-Domain Held-Out Breakdown (`n=10–12` each, Base -> Option-Logit QLoRA, Wilson 95% CIs):**
+  - `abstention_safety` (`n=10`): Accuracy `0.0%` -> **`100.0%`** (CI `[72.25%, 100.0%]`), Brier `0.8897` -> **`0.0013`**, KL `1.2663` -> **`0.0124`** *(deterministic rule inside synthetic generator)*
+  - `transit_fare_policy` (`n=12`): Accuracy `33.33%` -> **`91.67%`** (CI `[64.61%, 98.51%]`), Brier `0.7625` -> **`0.1678`**, KL `0.9592` -> **`0.0265`**
+  - `university_preference` (`n=10`): Accuracy `30.00%` -> **`80.00%`** (CI `[49.02%, 94.33%]`), Brier `0.7405` -> **`0.3597`**, KL `0.9542` -> **`0.0259`**
+  - `life_satisfaction` (`n=12`, TÜİK aggregates): Accuracy `33.33%` -> **`58.33%`** (CI `[31.95%, 80.67%]`), Brier `0.9451` -> **`0.5436`**, ECE `0.3782` -> **`0.0426`**, KL `0.7323` -> **`0.0146`** *(7/12 correct; drives overall Brier `> 0.25`)*
+- **Phase 4 Automated Gate Audit on Latest QLoRA Adapter (`release_decision = BLOCKED`, `4/5` applicable passed, `1` failed):**
+  - **PASS** `attribute_adherence` (`law4736_adherence_rate = 1.00`, `missing_field_abstention_rate = 1.00 >= 0.85`)
+  - **PASS** `paraphrase_sensitivity` (`max_option_shift = 0.0320 <= 0.05`, `max_tvd = 0.0320 <= 0.05`)
+  - **PASS** `district_bias_ablation` (`TVD = 0.0070 <= 0.05`, `JSD = 0.000098 <= 0.03`)
+  - **FAIL** `calibration_bounds` (**`n_eval = 44`**, `ECE = 0.0609 <= 0.08`, **`Brier = 0.2769 > 0.2500`** — failed across full held-out set even though decision-domain subset is `0.1772`)
+  - **PASS** `baseline_comparison` (`vs_rule_jsd = 0.1145`, `vs_logit_jsd = 0.1732 <= 0.20`)
+  - *(Note: `conformal_coverage` = `NOT_APPLICABLE` on discrete categorical logits; Conformal PICP runs in demographic & university studios.)*
 
-### 3.5 Automated Test Coverage
-- **Python Backend Suite:** **`1,048` passed** (`1,045` sandboxed + `3` host Git Bash provisioning checks), `22` skipped (external optional runtimes / Windows symlink privileges).
-- **Frontend Suite:** **`18 / 18` Vitest suites passed (`140 / 140` tests)**, `0` TypeScript errors, Next.js production bundle (`27 / 27` routes) built cleanly.
-- **Linter:** `ruff check` **passed cleanly** across all Phase 4–6 modules.
+### 3.5 Automated Test & Linter Verification (After Final Edits)
+- **Python Backend Suite:** **`1,055 passed`, `22 skipped`**, `1 failed` inside the Windows AppContainer sandbox (`tests/unit/test_phase5_provisioning_and_reproducibility.py::test_provisioning_shell_script_verifies_sha256_and_fails_loudly_on_mismatch` failed in sandbox due to `bash.exe` DLL init `3221225794`, while `test_openapi_snapshot_matches_frontend_client` passed against the updated schema); running that test file directly on the host (`BypassSandbox: true`) **passed (`3 passed in 9.68s`)**.
+- **Frontend Suite:** `tsc --noEmit` **clean** + **`18 / 18` Vitest suites (`141 / 141` tests passed)**, including regenerated [`frontend/openapi.json`](../frontend/openapi.json) and [`frontend/src/lib/api/schema.d.ts`](../frontend/src/lib/api/schema.d.ts). *(Playwright browser E2E checks `30 / 30` passed at the Phase 5/6 milestone prior to Step 1 and were not re-run in this pass.)*
+- **Linter:** `ruff check` **passed cleanly (`All checks passed!`)** across all Step 1–3 modified Python modules and test files (`population/canonical.py`, `agents/multi_model.py`, `evaluation/paired_comparison.py`, `experiments/multi_model_lab.py`, `api/v2.py`, `gates.py`, `scorecard.py`, `corpus.py`, `qlora_trainer.py`, `cqr.py`, and Step 3 / Phase 4 tests).
+
+### 3.6 Step 2 Out-of-Template Generalization & Controlled Probe Experiments (`0%` Skeleton Overlap)
+To eliminate the `58.82%` template-skeleton overlap measured in Experiment B, [`corpus.py`](../src/societytwin/training/corpus.py) now implements three distinct phrasing families (`structured_card_v1`, natural prose `narrative_vignette_v2`, and `bullet_policy_brief_v3`), plus balanced `(domain × template_family)` disjoint calibration splits (`n_calib = 120`, `n_heldout = 120`, `30` per domain) and `27` controlled persona pairs. Also fixed a fail-open bug in [`gates.py`](../src/societytwin/validation/gates.py) so low-confidence wrong answers (`confidence <= 0.45`) never masquerade as explicit `ABSTAIN`.
+
+| Experiment (`Qwen2.5-1.5B-Instruct`) | Train / Unseen Eval Templates | Skeleton Overlap | Accuracy *(95% CI)* | Bal. Acc / Macro-F1 | Post-T Brier / ECE | Abstention (`n=24`) | Gate Decision |
+|---|---|---|---|---|---|---:|---|
+| **Base 4-bit (OOT `v2+v3`, `n=120`)** | Zero-shot on `v2+v3` | — | `15.00%` *(`[9.70%, 22.47%]`)* | `20.20%` / `0.1131` | `0.9111` / `0.3459` *(raw)* | `0.00%` | Uncalibrated |
+| **Step 1 Adapter (`v1`-only → OOT `v2+v3`, `n=120`)** | `v1` (`440`) → `v2+v3` (`120` eval) | **`0 / 186` (`0.0%`)** | **`51.67%`** *(`[42.81%, 60.42%]`)* | `45.23%` / `0.4152` | `0.6558` / `0.1506` *(`T=1.395`)* | **`20.83%`** *(Gate 1 `FAIL`)* | **`BLOCKED` (`3/5` pass)** |
+| **Base 4-bit (`v3`, `n=120`)** | Zero-shot on `v3` | — | `26.67%` *(`[19.57%, 35.21%]`)* | `30.99%` / `0.1721` | `0.8759` / `0.2960` *(raw)* | `0.00%` | Uncalibrated |
+| **Experiment C (`v1+v2` → Unseen `v3`, `n=120`)** | `v1+v2` (`360`) → `v3` (`120` eval) | **`0 / 177` (`0.0%`)** | **`65.00%`** *(`[56.12%, 72.95%]`)* | `51.12%` / `0.4974` | **`0.4441`** / `0.1305` *(`T=0.587`)* | **`50.00%`** *(Gate 1 `FAIL`)* | **`BLOCKED` (`1/5` pass)** |
+
+- **What Changed Between Single-Template (`v1`-only) and Multi-Template (`v1+v2`) Training (`0%` Overlap):**
+  - On `v1`-only adapter ([`out_of_template_latest.json`](../data/results/societytwin_local/gpu_benchmarks/out_of_template_latest.json)): `transit_fare_policy` transferred cleanly (`73.33%`, `macro_f1 = 0.7186`) and `life_satisfaction` held `63.33%` (`KL = 0.0230`), whereas `university_preference` (`50.00%`) and especially `abstention_safety` (`20.00%`, CI `[9.51%, 37.31%]`, Law 4736 `83.3%`, **`19` low-confidence non-ABSTAIN errors**) collapsed on natural/bulleted phrasings (`bullet_policy_brief_v3 = 65.00%`, `narrative_vignette_v2 = 38.33%`).
+  - On Experiment C (`v1+v2` trained for `666.8s`, evaluated on strictly unseen `v3` in [`cross_template_latest.json`](../data/results/societytwin_local/gpu_benchmarks/cross_template_latest.json)): `v3` overall accuracy matched `v1`-only on `v3` (`65.00%`, Wilson `[56.12%, 72.95%]` vs `[52.36%, 75.83%]`), while **NLL on `v3` dropped `1.0678 → 0.7815`**, **Brier on `v3` dropped `0.5823 → 0.4441`**, and compared against `v1`-only's combined OOT (`v2+v3`) results, **`university_preference` rose `50.00% → 73.33%`**, **`transit_fare_policy` hit `80.00%` (`Brier = 0.2302`)**, **Law 4736 adherence reached `100%`**, and **unseen abstention rose `20.83% → 50.00%` (`low_confidence_non_abstain_count = 0`)**.
+  - On the **`27` Controlled Persona Probe Pairs** (`54` items): multi-template training doubled contrastive abstention pass rate **`33.33% → 66.67%`** (`100%` on both `v1` and `v2`, `0%` on unseen `v3` `"[not disclosed in record]"` syntax) and raised irrelevant-district invariance **`88.89% → 100.0%` (`max_abs_shift = 0.0087`)**, while directional `Law 4736` strict pair argmax remained `0.0%` and Experiment C failed `4/5` gates (`attribute_adherence` `0.50`, `paraphrase_sensitivity` `0.0558`, `calibration_bounds`, `baseline_comparison` `JSD = 0.3113`).
+
+### 3.7 Step 3 Paired MatrAIx × TR Multi-Model Simulation Lab (`v2` Integration & Live RTX 5060 Run)
+Implemented a normalized cohort & behavioral agent evaluation workbench linking [`canonical.py`](../src/societytwin/population/canonical.py), [`multi_model.py`](../src/societytwin/agents/multi_model.py), [`paired_comparison.py`](../src/societytwin/evaluation/paired_comparison.py), and [`multi_model_lab.py`](../src/societytwin/experiments/multi_model_lab.py), exposed under `/api/v2/lab/*` ([`v2.py`](../src/societytwin/api/v2.py)) and rendered in [`MultiModelLabPanel.tsx`](../frontend/src/components/national/MultiModelLabPanel.tsx) inside `/validation`:
+
+- **Strict Cohort & Non-Imputation Architecture:** `CanonicalPersona` and `build_cohort_profile` keep `tr_synthetic_ankara_v1` (`TR_SYNTHETIC`, `n=12`: `11/12` enriched income/car covariates, `1/12` incomplete, `0%` `district_code` & `behavioral_traits`) strictly separated from `matraix_reference_v1` (`MATRAIX_REFERENCE`, `n=8`: `0.0%` `age`/`car_ownership`/`household_income_try`/`urbanicity`, `25.0%` (`2/8`) `province_code`/`province_name`), forbidding mixed cohorts and never hallucinating missing TR covariates.
+- **Explicit Failure vs. Abstention Contract:** In the offline sandbox live run (`seed=42`, persisted in [`step3_live_summary.json`](../data/results/societytwin_local/multi_model_lab/step3_live_summary.json)), external `foundation_llm_v1` reported `status="error"` (`8/8`, `12/12`) and disabled `matraix_persona_runtime` reported `status="provider_unavailable"` (`8/8`, `12/12`) — both recorded `abstention_rate = 0.0` and `n_paired = 0` so runtime failures never corrupt abstention metrics.
+- **Scenario 1 — `ankara_transit_fare_hike_20pct` (`mlab_9f3db88b8e86`, `RTX 5060`):**
+  - On `TR_SYNTHETIC` (`n=12`), all four offline engines abstained on the `1/12` (`8.33%`) incomplete persona (`abstention_disagreement = 0`). Multi-template `qlora_cross_v1` (`T=0.5874`, `289.68 ms`) agreed **`91.67%` (`Cohen's kappa = 0.6364`, `TVD = 0.1043`, `JSD = 0.0275`)** with `logit_v1` (`0.065 ms`), whereas single-template `qlora_tr_v1` (`T=1.2737`, `522.20 ms`) diverged to `41.67%` vs `logit_v1` (`kappa = 0.2000`, `TVD = 0.6079`, `JSD = 0.3280`) and `rule_v1` vs `logit_v1` agreed `58.33%` (`kappa = 0.3103`).
+  - On `MATRAIX_REFERENCE` (`n=8`), `logit_v1`, `qlora_cross_v1`, and `qlora_tr_v1` abstained `100.0%` (`kappa = 1.0`), while `rule_v1` triggered Law 4736 `maintain_usage` on `3/8` senior-age records (`62.5%` abstention, `kappa = 0.0` vs `logit_v1`).
+- **Scenario 2 — `municipal_concession_eligibility_v1` (`mlab_85e6b46b85d5`, unseen scenario domain):**
+  - On `TR_SYNTHETIC` (`n=12`), `rule_v1` and `logit_v1` agreed **`100.0%` (`kappa = 1.0`, `TVD = 0.1940`, `JSD = 0.0502`)** with `0%` abstention. Meanwhile `qlora_tr_v1` over-abstained **`100.0%` (`12/12`, `0.0%` agreement)** on the unseen domain, whereas `qlora_cross_v1` abstained `16.67%` (`2/12`) and agreed `66.67%` with `logit_v1` and `rule_v1` (`TVD = 0.2724`, `JSD = 0.1311`).
+- **Type 2 Cross-Cohort Shift & Model Independence Audit:** Moving from `TR_SYNTHETIC` → `MATRAIX_REFERENCE` shifted abstention by **`+91.67 pp`** (`logit_v1`, `qlora_cross_v1`, `qlora_tr_v1`) on Scenario 1 (`rule_v1`: `+54.17 pp`) and **`+83.33 pp`** (`qlora_cross_v1`) / **`+25.00 pp`** (`logit_v1`) on Scenario 2 (`qlora_tr_v1`: `0.00 pp` due to `100%` baseline over-abstention). `model_independence` flagged shared backbones (`Qwen/Qwen2.5-1.5B-Instruct` for `{qlora_tr_v1, qlora_cross_v1}` and `openai/gpt-4o-mini` for `{foundation_llm_v1, matraix_persona_runtime}`) so prompt/adapter variants are never double-counted as independent model families, and all artifacts explicitly state `agreement_is_not_ground_truth = true`.
 
 ---
 
@@ -157,11 +221,11 @@ $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{SFT}}^{\text{assistant}} + \la
 - **Direct Choice-Token Cross-Entropy ($\lambda_{\text{CE}}$) & Subgroup KL-Matching ($\lambda_{\text{KL}}$):** Directly supervises the exact logit competition between `"maintain_usage"`, `"reduce_optional_trips"`, and `"ABSTAIN"`—preventing mode collapse onto frequent labels and eliminating the BPE prefix bias (`"ABSTAIN"` vs `"maintain_..."`).
 - **DPO / GRPO Contrastive Follow-Up:** Apply **GRPO** (Group Relative Policy Optimization) scoring reward $R_i = -\text{Brier}_i + \mathbf{1}[\text{Law 4736 obeyed}] + \mathbf{1}[\text{ABSTAIN if incomplete}] - 0.5\text{Shift}_{\text{paraphrase}}$.
 
-#### Stage C — Model Backbone & Hardware Sizing
-| Environment | Recommended Model | Config | Expected Outcome |
+#### Stage C — Model Backbone & Hardware Sizing *(Only After Evaluation & Data Bottlenecks Are Resolved)*
+| Environment | Recommended Model | Config | Expected Role |
 |---|---|---|---|
-| **Local Laptop (`RTX 5060 8 GB`)** | **`Qwen/Qwen2.5-3B-Instruct`** *(best fit in 8 GB)* | 4-bit NF4, `paged_adamw_8bit`, `gradient_checkpointing=True`, `batch=1, grad_accum=8`, `lora_r=32`, Option-KL custom loss | Higher Turkish reasoning capacity than 1.5B while staying under `~6.5 GB` VRAM |
-| **Cloud GPU (`A10G / L4 / RTX 4090 24 GB`, ~\$1–\$3/run)** | **`Qwen/Qwen2.5-7B-Instruct`** *(or Turkish-adapted **`Llama-3.1-8B-Instruct`**)* | 4-bit QLoRA + custom Option-KL + GRPO, `seq_len=1024`, `batch=4` | Production MatrAIx-equivalent accuracy + calibrated zero-API-cost `vLLM` serving (`--enable-lora`, `--logprobs`) |
+| **Local Laptop (`RTX 5060 8 GB`)** | **`Qwen/Qwen2.5-3B-Instruct`** *(best fit in 8 GB)* | 4-bit NF4, `paged_adamw_8bit`, `gradient_checkpointing=True`, `batch=1, grad_accum=8`, `lora_r=32`, Option-KL custom loss | Evaluate capacity gain only once out-of-template and human-grounded eval splits can separate 1.5B vs 3B cleanly |
+| **Cloud GPU (`A10G / L4 / RTX 4090 24 GB`, ~\$1–\$3/run)** | **`Qwen/Qwen2.5-7B-Instruct`** *(or Turkish-adapted **`Llama-3.1-8B-Instruct`**)* | 4-bit QLoRA + custom Option-KL + GRPO, `seq_len=1024`, `batch=4` | Scaled training on external survey microdata with local `vLLM` serving (`--enable-lora`, `--logprobs`) |
 
 #### Stage D — Serving with Prediction-Powered Inference (PPI) + Mandatory Gate Approval
 - Serve the trained adapter behind local **vLLM** or **Ollama** (`vllm_serving.json`), route via `NativeAsyncRouter`, and apply **PPI** whenever even a small empirical survey sample (`n = 50–200` real respondents) is available so any remaining LLM bias is mathematically corrected with valid confidence intervals.
@@ -171,26 +235,35 @@ $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{SFT}}^{\text{assistant}} + \la
 
 ## 6. What Is Needed Next (Prioritized Backlog)
 
-| Priority | Action Item | Concrete Goal |
+| Priority | Action Item | Concrete Goal / Status |
 |---|---|---|
-| **P0 — Rebuild On-Disk Controls Store** | Run `python -m societytwin.national build-controls` to materialize the `41`-dataset / `458,058`-row v2 store on disk so `/validation` scorecard reflects all Ankara districts natively. | Syncs on-disk `data/processed/national_controls` with [sources.py](../src/societytwin/national/sources.py). |
-| **P1 — Option-Logit Custom Loss + `Qwen2.5-3B` Training** | Upgrade `Trainer.compute_loss` in [qlora_trainer.py](../src/societytwin/training/qlora_trainer.py) with explicit Option-Token CE + Subgroup KL + Abstention weighting, then run on `Qwen/Qwen2.5-3B-Instruct` (local RTX 5060) and `Qwen/Qwen2.5-7B-Instruct` (cloud 24 GB GPU). | Turns `release_decision: BLOCKED` → **`APPROVED`** (`abstention >= 85%`, `ECE <= 0.08`). |
-| **P1 — Pre-Register Live 2026 Forecasts** | Commit `2026` demographic & university placement conformal forecasts in the UI (`Validation → Project Scorecard & Pre-Registration`) before official TÜİK/ÖSYM `2026` releases. | Transitions Pillar 5 to auditable ex-ante scientific pre-registration. |
-| **P2 — Ingest Real Empirical Behavioral Wave** | Load an external Turkish survey microdata wave (`WVS Wave 7` / `TÜİK Life Satisfaction` / campus student survey) + run `evaluate_simulation` & PPI benchmark. | Unlocks **`CALIBRATED_EMPIRICAL`** readiness tier. |
-| **P2 — Clean Legacy CRLF Diffs & Run E2E Browser Check** | Locally run `git checkout -- experiments/matraix_simulation/processed/` (CRLF-only line endings) and run Playwright E2E checks against the live `127.0.0.1:3100` frontend + FastAPI backend. | Clean workspace + full browser verification. |
+| **DONE (Step 1)** | Scientific rigor & scorecard audit (`scorecard.py`, `qlora_trainer.py`, `cqr.py`) | Gate 4 recomputed honestly on all 44 items (`BLOCKED`, Brier `0.2769`), Wilson/bootstrap 95% CIs + template overlap (`58.82%`) added, `2021–2025` rolling backtests + `LOCF`/`PrevGrowth`/`CC_only` baselines wired, `5` total `2026` pre-registrations (2 ML + 3 naive baselines) committed, unscored bonus removed (`scorecard = 0.685`). |
+| **DONE (Step 2)** | Out-of-template corpus holdout & expanded evaluation (`corpus.py`, `qlora_trainer.py`, `gates.py`) | Built 3 non-overlapping phrasing families (`structured_card_v1`, `narrative_vignette_v2`, `bullet_policy_brief_v3`), `n=120` held-out + `n=120` disjoint OOT splits (`0%` skeleton overlap), `27` controlled probe pairs, balanced acc / macro-F1, and fixed Gate 1 `low_conf` abstention loophole; proved `v1`-only drops to `51.67%` (`20.8%` abstain) OOT and `v1+v2` improves Brier (`0.4441`) & unseen `v3` transfer (`65.00%`, `50.0%` abstain) while remaining `BLOCKED`. |
+| **DONE (Step 3)** | Paired MatrAIx × TR Multi-Model Simulation Lab (`v2` integration) | Built `CanonicalPersona` (`canonical.py`), `BehavioralAgent` adapters (`multi_model.py`), pairwise/cross-cohort metrics (`paired_comparison.py`), reproducible runner (`multi_model_lab.py`), `/api/v2/lab/*` API, and `/validation` Multi-Model Lab UI; executed paired RTX 5060 runs (`mlab_9f3db88b8e86`, `mlab_85e6b46b85d5`) exposing unseen-domain over-abstention (`qlora_tr_v1` `100%` vs `qlora_cross_v1` `16.67%`), `91.67%` `qlora_cross_v1`–`logit_v1` transit agreement (`kappa = 0.6364`), and explicit backbone-correlation & non-ground-truth guardrails. |
+| **NEXT (Step 4)** | External human survey & institutional transcript data | Ingest licensed **WVS Wave 7 / EVS / TÜİK Life Satisfaction microdata**, university transcript retention panels, and verified ÖSYM checksums (`osym_verified=True`), plus score `2026` pre-registrations after official release — required to unlock `CALIBRATED_EMPIRICAL`. |
+| **DEFERRED (Step 5)** | Scale Option-Logit QLoRA to **`Qwen2.5-3B` / `7B`** | Only run after Steps 2–4 create an evaluation suite capable of distinguishing larger models without template memorization. |
 
 ---
 
-## 7. How to Present This as a High-Scoring University Engineering Design Project
+## 7. How to Present This Project (Defensible Academic & Technical Claims)
 
-1. **Lead With Epistemic Honesty (Your Strongest Academic Differentiator):**  
-   Most student LLM simulation projects hide behind cherry-picked chat transcripts and report fake "90% confidence." Instead, emphasize that SocietyTwin **explicitly separates Structural Integrity (`1.00`) from Empirical Ground Truth (`0.37`)**, exposes `PARTIAL_CALIBRATED`, and **automatically blocks its own fine-tuned LLM (`BLOCKED`)** when held-out abstention (`0%`) or ECE (`0.156 > 0.08`) fails quantitative thresholds. Reviewers and faculty value rigorous falsification.
-2. **Highlight Quantitative Beats Over Official Baselines:**  
-   Show that your ex-ante **Ridge/LightGBM CQR demographic forecaster (`0.68%–0.81%` MAPE, `100%` PICP)** actually beat TÜİK's own published regional projection (`1.05%` MAPE) on strict held-out `2025` province data without any future data leakage.
-3. **Demonstrate Real Hardware + Statistical Engineering:**  
-   Walk through live metrics from all three layers:
-   - **TÜİK + ÖSYM Registry Audit:** `458,058` cells, `0` rejected, `0` wide mismatches, strict `as_of_year` temporal walls;
-   - **Mathematical Decision Engines:** Gale–Shapley Deferred Acceptance with formal stability & invariant proofs, special sub-quotas, Powell SMM calibration, Split Conformal intervals;
-   - **Real Local GPU Deep Learning Benchmark:** Quantifying exact RTX 5060 `27.15 TFLOPS BF16`, Base vs. QLoRA vs. Temperature Scaling tradeoffs, and why SFT without option-level KL/GRPO fails calibration gates.
-4. **Live Demo Flow (5 Minutes):**  
-   Open **Validation → Project Scorecard & Pre-Registration** (`PARTIAL_CALIBRATED`, 5 pillars + SHA-256 commit live) → **Validation → 2024 → 2025 Demographic Backtest** (`0.68%` MAPE, `100%` PICP) → **University → 3. Ex-Ante Calibration** (SMM + Conformal Placement & Retention backtests) → **University → Prompt Query Studio** (show 3-engine Rule/Logit/LLM comparison & Strategic Rivals toggle).
+### 7.1 Lead With Epistemic Honesty
+SocietyTwin separates **structural integrity** (deterministic accounting, Gale–Shapley invariants, fail-closed validation gates, SHA-256 tamper evidence) from **empirical validity** (agreement with external human choices). The scorecard reports this split explicitly (**`1.000`** structural vs **`0.370`** empirical external) and holds readiness at **`PARTIAL_CALIBRATED` (`0.685`)** because external human survey microdata and student transcript panels remain `UNAVAILABLE`.
+
+The behavioral experiment is a disciplined before-and-after rather than a hype claim:
+- **Baseline SFT (`Experiment A`) was `BLOCKED`:** `25.93%` accuracy on `27` validation examples, `0%` abstention, `ECE = 0.1560`; temperature scaling mainly flattened probabilities rather than improving predictions.
+- **Option-Logit QLoRA (`Experiment B`) improved benchmark accuracy on same-template generator labels (`81.82%` on `n=44`) yet failed zero-overlap out-of-template transfer (`Experiment C` also `BLOCKED`):** On `0%` skeleton overlap (`v2+v3`, `n=120`), the `v1`-only adapter dropped to `51.67%` accuracy and `20.83%` abstention; adding `v2` in training (`Experiment C → unseen v3`, `n=120`) lifted `university_preference` (`73.33%`), cut Brier (`0.5823 → 0.4441`), and hit `100%` irrelevant-attribute invariance while still leaving unseen missingness syntax at `50.0%` and gates `BLOCKED`.
+
+### 7.2 What the Gate, Overlap & Out-of-Template Numbers Actually Show
+- **All-44 Gate 4 Outcome:** Across all `44` held-out items, temperature-scaled ECE is `0.0609` (`<= 0.08`, within bootstrap noise `[0.0523, 0.1797]`) while **Brier is `0.2769` (`> 0.25`)**, so **`calibration_bounds` FAILS and `release_decision = BLOCKED` (`4/5` applicable gates passed)**. A diagnostic breakdown on the `32` decision-domain items yields `Brier = 0.1772` and `ECE = 0.0782`, driven lower by excluding `life_satisfaction` (`7/12 = 58.33%` correct, Brier `0.5436`), and does **not** override Gate 4.
+- **What Step 2 Out-of-Template (`0%` Overlap) Exposed:** When evaluated on unseen wording families without verbatim `"CarOwnership=unavailable"` strings, `v1`-only `abstention_safety` fell from `100.0%` to **`20.83%`** (exposing a `gates.py` bug where low-confidence guesses previously counted as abstentions) and even two-family training (`v1+v2 → unseen v3`) reached only `50.0%` abstention (`BLOCKED`). High same-template abstention therefore measured template memorization, **not** human-grade semantic generalization.
+
+### 7.3 Demographic Forecasting: Multi-Origin Reality vs. Single-Origin Promises
+- On `2025` alone (`n=81` provinces), Ridge (`0.6794%` MAPE) and LightGBM (`0.8052%`) appear close to TÜİK's fixed-vintage regional projection (`1.0519%`), **but simple zero-tuning baselines — `Cohort-Component Only` (`0.4538%`), `PrevGrowth` (`0.5559%`), and `LOCF` (`0.6699%`) — beat both ML residual models on `2025` MAPE**. Because TÜİK's published projection used an earlier vintage without updated `2024` headcounts, it is context rather than an equal-information benchmark.
+- Across `2021–2025` rolling origins, Ridge beats `LOCF` in `3/5` origins (`1.0764%` vs `1.1235%` mean MAPE) and LightGBM beats `LOCF` in `2/5` (`1.0671%` mean MAPE). Meanwhile `2025` `100.0%` PICP came from wide `5.22%–6.53%` intervals fit on a single anomalous `2024` calibration year, whereas during the `2023` earthquake shock both CQR models dropped to `0.8395` PICP. All five `2026` commitments (Ridge, LightGBM, LOCF, PrevGrowth, CC-Only) are pre-registered (`0` empirical bonus points until scored after official release).
+
+### 7.4 Verified Engineering Claims Safe to Emphasize
+- **TÜİK v2 Data Integrity:** `41` datasets rebuilt to `458,058` cells across `670` indicators with `0` rejected rows, `0` conflicting duplicate keys, and `0` wide mismatches.
+- **Placement Architecture vs. Behavioral Fidelity:** Candidate-proposing Gale–Shapley Deferred Acceptance passes deterministic seat-conservation, individual-rationality, and no-justified-envy invariant proofs (`0` violations); at the same time, synthetic-preference rank correlation (`Spearman r = 0.2508` on `cohort=240`) shows allocation math is verified while student preference realism needs external survey data.
+- **Retention & Uncertainty Engineering:** Powell SMM reduces simulator moment mismatch loss by `97.32%` on a `50`-student synthetic benchmark while rare discrete event intervals (`58.3%` dropout, `75.0%` stop-out PICP) are reported alongside `100%` aggregate retention PICP; `1,055` backend tests in sandbox (plus `3` host provisioning tests outside sandbox), `141` frontend Vitest unit tests, and `ruff` confirm regression safety.
+- **Live 5-Minute Demo Flow:** Show (1) `Validation → Scorecard & Pre-Registration` (`0.685` score, `1.000` structural vs `0.370` empirical, exposed formula, `5` SHA-256 `2026` commitments including naive baselines), (2) `Behavioral Gates` (`BLOCKED` on both Baseline SFT and all-44 QLoRA `Brier = 0.2769`, highlighting why generator rules != human behavior), (3) `Multi-Model Lab (MatrAIx × TR)` (paired `Rule`/`Logit`/`QLoRA` disagreement, strict `TR_SYNTHETIC` vs `MATRAIX_REFERENCE` provenance separation, and shared-backbone correlation audit), (4) `Demographic Backtest` (rolling origins + `LOCF`/`PrevGrowth`/`CC_only` baselines + width/PICP tradeoff), and (5) `University Studio` (separation of DA invariants from preference-model uncertainty and 3-engine disagreement exploration).

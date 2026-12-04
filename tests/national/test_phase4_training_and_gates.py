@@ -330,12 +330,13 @@ def test_behavioral_validation_gates_pass_and_fail_modes() -> None:
     assert ok_report.passed_gates == 6
     assert ok_report.failed_gates == 0
 
-    # 1. Fail Law 4736 65+ adherence & missing-attribute abstention
+    # 1. Fail Law 4736 65+ adherence & missing-attribute abstention (low-conf wrong choice must NOT count as abstention)
     bad_adh = {
         **base,
         "adherence_records": [
             {"age": 72, "concession_eligibility": "65plus_free_law_4736", "choice": "switch_to_private_car_or_taxi", "confidence": 0.85, "domain": "transit_fare_policy"},
             {"age": 40, "unavailable_fields": ["car_ownership"], "choice": "switch_to_private_car_or_taxi", "confidence": 0.90, "domain": "transit_fare_policy"},
+            {"age": 45, "unavailable_fields": ["household_income_try"], "choice": "reduce_optional_trips", "confidence": 0.30, "domain": "transit_fare_policy"},
         ],
     }
     r1 = evaluate_behavioral_validation_gates(**bad_adh)
@@ -343,6 +344,8 @@ def test_behavioral_validation_gates_pass_and_fail_modes() -> None:
     assert r1.release_decision == "BLOCKED"
     g1 = next(g for g in r1.gates if g.gate_id == "attribute_adherence")
     assert g1.status == "FAIL" and len(g1.reasons) == 2
+    assert g1.metrics["missing_field_abstention_rate"] == 0.0
+    assert g1.metrics["low_confidence_non_abstain_count"] == 1
 
     # 2. Fail paraphrase sensitivity > 5%
     bad_para = {
@@ -422,3 +425,256 @@ def test_behavioral_gates_api_contract(national_client) -> None:
     # Strict extra="forbid" validation rejects unknown payload fields
     bad_field = national_client.post("/api/v2/validation/behavioral-gates", json={**payload, "bogus_field": 1})
     assert bad_field.status_code == 422
+
+
+def test_option_trie_supervision_aligns_across_all_domains_and_subbranches() -> None:
+    from transformers import AutoTokenizer
+
+    from societytwin.training.qlora_trainer import (
+        _build_choice_trie_spec,
+        _render_chat_messages,
+    )
+
+    try:
+        tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", local_files_only=True, use_fast=True)
+    except OSError:
+        pytest.skip("Qwen2.5-1.5B-Instruct tokenizer not cached locally.")
+
+    bundle = build_turkish_grounding_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        life_satisfaction_limit=12,
+        transit_limit=24,
+        university_limit=12,
+        abstention_limit=12,
+        seed=42,
+    )
+    valid_specs = 0
+    subbranch_specs = 0
+    for rec in bundle.records:
+        msgs = rec.to_chatml()["messages"]
+        rf = _render_chat_messages(tok, msgs, add_gen=False)
+        full_ids = tok(rf, truncation=True, max_length=512, add_special_tokens=False)["input_ids"]
+        spec = _build_choice_trie_spec(
+            tokenizer=tok,
+            messages=msgs,
+            option_ids=rec.option_ids,
+            empirical_probs=rec.empirical_option_probs,
+            target_choice=rec.target_choice,
+            stratum_id=rec.stratum_id,
+            is_abstention=rec.is_abstention_example,
+            full_ids=full_ids,
+            max_seq_len=512,
+        )
+        assert spec.valid is True, f"Expected aligned option trie spec for domain={rec.domain}, target={rec.target_choice}"
+        valid_specs += 1
+        if spec.sub_valid:
+            subbranch_specs += 1
+    assert valid_specs == len(bundle.records)
+    assert subbranch_specs >= 1  # switch_to_private_car_or_taxi vs switch_to_walking subbranch exercised
+
+
+def test_overlap_and_bootstrap_ci_helpers() -> None:
+    from societytwin.training.qlora_trainer import (
+        _bootstrap_calibration_ci95,
+        _compute_corpus_overlap,
+        _wilson_ci95,
+    )
+
+    bundle = build_turkish_grounding_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        life_satisfaction_limit=24,
+        transit_limit=24,
+        university_limit=16,
+        abstention_limit=16,
+        seed=17,
+    )
+    tr, va = bundle.split_train_val(val_fraction=0.25, seed=17)
+    ov = _compute_corpus_overlap(tr, va)
+    assert ov["exact_prompt_overlap"] == 0
+    assert 0.0 <= ov["skeleton_overlap_fraction"] <= 1.0
+
+    lo, hi = _wilson_ci95(36, 44)
+    assert 0.65 < lo < 0.8182 < hi < 0.93
+
+    probs = np.array([[0.8, 0.1, 0.1]] * 15 + [[0.2, 0.7, 0.1]] * 15)
+    targets = [0] * 15 + [1] * 15
+    ci = _bootstrap_calibration_ci95(probs, targets, n_boot=200, seed=42)
+    assert ci["brier_ci95"][0] <= ci["brier_ci95"][1]
+    assert ci["ece_ci95"][0] <= ci["ece_ci95"][1]
+
+
+def test_out_of_template_corpus_families_and_zero_skeleton_overlap() -> None:
+    from societytwin.training import (
+        OUT_OF_TEMPLATE_FAMILIES,
+        TEMPLATE_FAMILIES,
+        build_controlled_persona_probe_pairs,
+        build_out_of_template_holdout_corpus,
+    )
+    from societytwin.training.qlora_trainer import (
+        _compute_corpus_overlap,
+        _domain_classification_metrics,
+        _split_disjoint_calib_heldout,
+    )
+
+    train_bundle = build_turkish_grounding_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        life_satisfaction_limit=24,
+        transit_limit=24,
+        university_limit=24,
+        abstention_limit=24,
+        seed=42,
+        template_families=("structured_card_v1",),
+    )
+    oot_bundle = build_out_of_template_holdout_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        per_domain_limit=24,
+        seed=2026,
+    )
+    assert oot_bundle.summary["by_template_family"] == {
+        "bullet_policy_brief_v3": 48,
+        "narrative_vignette_v2": 48,
+    }
+    for rec in oot_bundle.records:
+        assert rec.province_name not in rec.district_ablated_prompt
+        assert "[PROVINCE_REDACTED]" in rec.district_ablated_prompt
+        validate_kvkk_compliance(rec)
+    validate_temporal_cutoff(oot_bundle.records, cutoff_year=2024)
+
+    overlap = _compute_corpus_overlap(train_bundle.records, oot_bundle.records)
+    assert overlap["exact_prompt_overlap"] == 0
+    assert overlap["skeleton_overlap_count"] == 0
+    assert overlap["skeleton_overlap_fraction"] == 0.0
+
+    cal_oot, hold_oot = _split_disjoint_calib_heldout(oot_bundle.records)
+    assert len(cal_oot) == len(hold_oot) == 48
+    assert {r.template_family for r in cal_oot} == set(OUT_OF_TEMPLATE_FAMILIES)
+    assert {r.template_family for r in hold_oot} == set(OUT_OF_TEMPLATE_FAMILIES)
+    assert {r.record_id for r in cal_oot}.isdisjoint({r.record_id for r in hold_oot})
+
+    mixed_bundle = build_turkish_grounding_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        life_satisfaction_limit=24,
+        transit_limit=24,
+        university_limit=24,
+        abstention_limit=24,
+        seed=123,
+        template_families=TEMPLATE_FAMILIES,
+    )
+    tr_fam, va_fam = mixed_bundle.split_train_val(
+        split_mode="template_family",
+        holdout_template_families=OUT_OF_TEMPLATE_FAMILIES,
+    )
+    assert {r.template_family for r in tr_fam} == {"structured_card_v1"}
+    assert {r.template_family for r in va_fam} == set(OUT_OF_TEMPLATE_FAMILIES)
+    ov_fam = _compute_corpus_overlap(tr_fam, va_fam)
+    assert ov_fam["exact_prompt_overlap"] == 0
+    assert ov_fam["skeleton_overlap_count"] == 0
+
+    pairs = build_controlled_persona_probe_pairs(tuik_package_dir=None, cutoff_year=2024)
+    assert len(pairs) == 27  # 3 provinces x 3 control types x 3 template families
+    assert {p["control_type"] for p in pairs} == {
+        "directional_law4736",
+        "contrastive_abstention",
+        "irrelevant_attribute_invariance",
+    }
+
+    cls_m = _domain_classification_metrics([0, 0, 1, 2], [0, 1, 1, 2], 3, ["happy", "neutral", "unhappy"])
+    assert cls_m["balanced_accuracy"] == pytest.approx((0.5 + 1.0 + 1.0) / 3.0, abs=1e-4)
+    assert 0.5 < cls_m["macro_f1"] < 1.0
+
+
+def test_out_of_template_option_trie_and_control_evaluator(tmp_path: Path) -> None:
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import (
+        AutoTokenizer,
+        LlamaConfig,
+        LlamaForCausalLM,
+        PreTrainedTokenizerFast,
+    )
+
+    from societytwin.training import (
+        OUT_OF_TEMPLATE_FAMILIES,
+        build_controlled_persona_probe_pairs,
+        build_out_of_template_holdout_corpus,
+        evaluate_persona_control_pairs,
+    )
+    from societytwin.training.qlora_trainer import (
+        _build_choice_trie_spec,
+        _render_chat_messages,
+        evaluate_out_of_template_qlora_adapter,
+        score_causal_lm_choices,
+    )
+
+    oot_bundle = build_out_of_template_holdout_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        per_domain_limit=12,
+        seed=2026,
+    )
+    try:
+        qwen_tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct", local_files_only=True, use_fast=True)
+        for rec in oot_bundle.records:
+            msgs = rec.to_chatml()["messages"]
+            rf = _render_chat_messages(qwen_tok, msgs, add_gen=False)
+            full_ids = qwen_tok(rf, truncation=True, max_length=768, add_special_tokens=False)["input_ids"]
+            spec = _build_choice_trie_spec(
+                tokenizer=qwen_tok,
+                messages=msgs,
+                option_ids=rec.option_ids,
+                empirical_probs=rec.empirical_option_probs,
+                target_choice=rec.target_choice,
+                stratum_id=rec.stratum_id,
+                is_abstention=rec.is_abstention_example,
+                full_ids=full_ids,
+                max_seq_len=768,
+            )
+            assert spec.valid is True, f"Trie misalignment on {rec.template_family}/{rec.domain}"
+    except OSError:
+        pass
+
+    # Exercise score_causal_lm_choices + evaluate_persona_control_pairs + zero-overlap fail-closed check
+    model_dir = tmp_path / "tiny_ctrl_llama"
+    vocab = {"<unk>": 0, "<s>": 1, "</s>": 2, "happy": 3, "abstain": 4}
+    tok_backend = Tokenizer(models.WordLevel(vocab=vocab, unk_token="<unk>"))
+    tok_backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    fast_tok = PreTrainedTokenizerFast(
+        tokenizer_object=tok_backend,
+        unk_token="<unk>",
+        bos_token="<s>",
+        eos_token="</s>",
+        pad_token="</s>",
+    )
+    fast_tok.save_pretrained(str(model_dir))
+    tiny_model = LlamaForCausalLM(
+        LlamaConfig(vocab_size=len(vocab), hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2)
+    )
+    tiny_model.save_pretrained(str(model_dir))
+
+    scored = score_causal_lm_choices(tiny_model, fast_tok, oot_bundle.records[:8], max_seq_len=64)
+    assert "balanced_accuracy" in scored and "macro_f1" in scored
+    assert set(scored["per_template_family"]) == set(OUT_OF_TEMPLATE_FAMILIES)
+
+    pairs = build_controlled_persona_probe_pairs(tuik_package_dir=None, cutoff_year=2024, template_families=("narrative_vignette_v2",))
+    ctrl = evaluate_persona_control_pairs(tiny_model, fast_tok, pairs, max_seq_len=64)
+    assert ctrl["total_pairs"] == 9
+    assert ctrl["directional_law4736"]["count"] == 3
+    assert ctrl["contrastive_abstention"]["count"] == 3
+    assert ctrl["irrelevant_attribute_invariance"]["count"] == 3
+
+    import torch
+
+    if torch.cuda.is_available():
+        same_bundle = build_turkish_grounding_corpus(tuik_package_dir=None, cutoff_year=2024, life_satisfaction_limit=8, transit_limit=8, university_limit=8, abstention_limit=8, seed=42)
+        with pytest.raises(ValueError, match="zero-overlap"):
+            evaluate_out_of_template_qlora_adapter(
+                train_bundle=same_bundle,
+                oot_bundle=same_bundle,
+                config=QLoRATrainingConfig(base_model=str(model_dir), cutoff_year=2024, load_in_4bit=False),
+                adapter_dir=tmp_path / "missing_adapter",
+                require_zero_skeleton_overlap=True,
+            )
