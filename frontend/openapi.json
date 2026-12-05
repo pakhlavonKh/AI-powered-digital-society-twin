@@ -3554,6 +3554,26 @@
         }
       }
     },
+    "/api/v2/validation/accuracy": {
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Accuracy",
+        "description": "Held-out accuracy benchmarks (population and survey) from the latest local report; 'unavailable' if none.",
+        "operationId": "accuracy_api_v2_validation_accuracy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/populations/{population_id}/validation": {
       "get": {
         "tags": [

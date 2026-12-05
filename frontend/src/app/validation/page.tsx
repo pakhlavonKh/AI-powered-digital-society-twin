@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { AccuracyBenchmarks } from "@/components/national/AccuracyBenchmarks";
+import { CalibrationWarning } from "@/components/national/Calibration";
+import { Discrepancies } from "@/components/national/Discrepancies";
 import { PopulationGate, useLabels } from "@/components/national/common";
 import { Notice } from "@/components/Notices";
 import { PageHeader } from "@/components/PageHeader";
@@ -9,6 +12,7 @@ import { StatTile } from "@/components/StatTile";
 import { Badge } from "@/components/StatusBadge";
 import { v2, type TableFit, type ValidationReport } from "@/lib/api/v2";
 import { fmtInt, fmtPct, fmtPp } from "@/lib/format";
+import { usePopulation } from "@/lib/population";
 import { useApi } from "@/lib/useApi";
 
 const STATUS: Record<string, { tone: "good" | "warn" | "crit" | "neutral" | "info"; label: string }> = {
@@ -59,6 +63,7 @@ function TableCard({ t, label }: { t: TableFit; label: (field: string, code: str
 }
 
 function Validation({ populationId }: { populationId: string }) {
+  const { population: currentPopulation } = usePopulation();
   const [province, setProvince] = useState("");
   const labels = useLabels();
   const report = useApi(`v2:val:${populationId}`, (signal) => v2<ValidationReport>(`/populations/${populationId}/validation`, { signal }));
@@ -70,6 +75,7 @@ function Validation({ populationId }: { populationId: string }) {
   const notImposedProvinces = new Set(notImposed.map((d) => d.province_code)).size;
   return (
     <div className="stack">
+      <CalibrationWarning calibration={currentPopulation?.calibration} />
       <Notice tone="info" title="Source-fit validation only.">{r.statement}</Notice>
       <div className="tiles">
         <StatTile label="Constraint violations" value={fmtInt(r.constraint_violations)} sub="Target: zero (any violation is a generator bug)" />
@@ -129,9 +135,7 @@ function Validation({ populationId }: { populationId: string }) {
               </tbody>
             </table>
           </div>
-          {r.dependency_validation.documented_discrepancies.length ? (
-            <p className="small muted" style={{ margin: 0 }}>Documented source discrepancies: {r.dependency_validation.documented_discrepancies.join(", ")}</p>
-          ) : null}
+          <Discrepancies flags={r.dependency_validation.documented_discrepancies} />
         </section>
       ) : null}
       <section className="card" aria-labelledby="tol-h"><h2 id="tol-h">Configured tolerances and methodology</h2>
@@ -145,7 +149,9 @@ function Validation({ populationId }: { populationId: string }) {
 export default function ValidationPage() {
   return (
     <>
-      <PageHeader title="Validation">Does the synthetic population reproduce the official tables it was generated from? Weighted fit and record-level fit are reported separately.</PageHeader>
+      <PageHeader title="Validation">How accurate is SocietyTwin against official data it was not fitted to, and does a population reproduce the tables it was generated from? Held-out accuracy and source fit are reported separately.</PageHeader>
+      <AccuracyBenchmarks />
+      <h2 style={{ marginTop: 24 }}>Source fit of the selected population</h2>
       <PopulationGate what="validation">{(id) => <Validation populationId={id} />}</PopulationGate>
     </>
   );

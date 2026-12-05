@@ -75,7 +75,9 @@ flowchart LR
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements-api.lock && .venv/bin/pip install -e . --no-deps
 (cd frontend && npm ci)
 PYTHONPATH=src .venv/bin/python -m societytwin.national build-controls
-PYTHONPATH=src .venv/bin/python -m societytwin.national generate --size 10000 --seed 42
+PYTHONPATH=src .venv/bin/python -m societytwin.national build-age-seeds --download   # national age calibration (public Eurostat/TÜİK data)
+PYTHONPATH=src .venv/bin/python -m societytwin.national age-seeds-status             # expect "available"
+PYTHONPATH=src .venv/bin/python -m societytwin.national generate --seed 42           # 100,000 records by default
 ./scripts/dev.sh   # http://127.0.0.1:3000
 ```
 
@@ -88,8 +90,20 @@ validation tolerances, experiment execution and limitations: [docs/national-pipe
 
 What the current data supports: for all 81 provinces, the 2025 population by age group × sex (root), marital status × sex
 (15+), education × sex (15+) and settlement type × sex; the national 100K build represents 86,092,168 residents with
-0 constraint violations and national record shares within sampling noise. Marital status and education are published
-by sex only, so their relationship with age is inferred, not observed. Labour status, household size and type have no
+0 constraint violations and national record shares within sampling noise.
+
+**Calibrated and uncalibrated populations.**
+- **Why calibration is needed:** marital status and education are published per province by sex only.
+- **Calibrated (default when the seed exists):** with the national age seed, the generator fits them from the national
+  age × sex structure (2023 only; later years are kept for evaluation) and still matches every province margin exactly.
+- **Uncalibrated:** without the seed, the former generator runs (marital status and education independent of age
+  within sex).
+- **The mode is always shown:** a badge in the population bar, a warning on the Population and Validation pages and in
+  experiment plans, and `calibration` in the API.
+- **Size:** 100,000 records is the default and recommended size (about 6 s); smaller builds lose province-level age
+  patterns.
+- **Further reading:** method, data roles and reproducibility in
+  [statistical-accuracy-and-validation.md](docs/statistical-accuracy-and-validation.md). Labour status, household size and type have no
 person-level table; socioeconomic status, income and district are not modelled. No model has been called: the stub
 backend and MatrAIx's fake transport test the pipeline only, and live provider runs are off when no provider key is
 configured (or when `SOCIETYTWIN_ENABLE_LIVE_EXECUTION=0`).
@@ -171,6 +185,7 @@ Details and justifications: [docs/architecture.md](docs/architecture.md).
 | [Persona schema](docs/persona-schema.md) | Attributes, data sources, dependencies |
 | [Data strategy](docs/data-strategy.md) | TÜİK and other sources, access, licences |
 | [Validation strategy](docs/validation-strategy.md) | How the population and experiments are validated |
+| [Statistical accuracy and validation](docs/statistical-accuracy-and-validation.md) | Age-seeded population fitting, held-out benchmarks, survey baselines, hybrid estimator, confidence intervals, pre-registration |
 | [Experiment system](docs/experiment-system.md) | Playground workflow and experiment types |
 | [Ethics and limitations](docs/ethics-and-limitations.md) | Privacy, bias, and limits |
 | [Methodology](docs/methodology.md) | Research methodology |
@@ -207,5 +222,12 @@ Ownership of SocietyTwin v2 implementation modules has not yet been assigned.
 - The sensitive categories defined in Türkiye's data protection law (KVKK Article 6), such as ethnic origin, religion, political opinion, and health, are excluded from the persona schema.
 - No raw dataset or experiment result is committed to this repository. The only committed data are small derived fixtures for the MatrAIx experiment (processed Ankara TÜİK controls, a 1,000-record synthetic Ankara population, and two persona YAMLs) and clearly artificial test fixtures under `tests/fixtures/`; control tables, generated populations and run outputs are git-ignored.
 - Source-fit validation (does the population reproduce the official tables?) is separate from behavioural validation (do AI responses resemble people?). Passing the first says nothing about the second.
+- Held-out accuracy (Validation page, *Accuracy benchmarks*) is generated locally with `python -m societytwin.survey report` and is not committed. It reports each metric with its evidence type and uncertainty; there is no overall "accuracy %".
+- Survey estimates combine persona responses with statistical baselines:
+  - small-area model and post-stratification;
+  - persona-clustered confidence intervals;
+  - split-conformal prediction intervals for real values;
+  - an adoption gate: persona-based estimates are used only if they beat the statistical baseline on development data.
+- **Real AI survey accuracy is not established.** No real model has been evaluated. A staged, pre-registered evaluation (`python -m societytwin.survey prereg`) is ready and needs approval for paid calls or a local model.
 
 More detail: [ethics and limitations](docs/ethics-and-limitations.md) and [data/README.md](data/README.md).

@@ -57,6 +57,30 @@ def _env_path(name: str) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
+def _bounded_int(name: str, default: int, low: int, high: int) -> int:
+    """Integer setting within [low, high]. A malformed or out-of-range value is an error, never silently clamped."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high} (the experiment schema's hard cap), got {value}")
+    return value
+
+
+def _optional_float(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    value = float(raw)
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative")
+    return value
+
+
 @dataclass(frozen=True)
 class Settings:
     repo_root: Path
@@ -82,12 +106,22 @@ class Settings:
     # Optional internal override; absent uses the checkout's versioned registry.
     dependency_registry_path: Path | None = None
     university_db_path: Path | None = None
+    # National age × sex seeds for the marital/education IPF (git-ignored data; see societytwin.national.age_seeds).
+    # None = default path; generation falls back to the flat seed when the file is absent or disabled.
+    age_seeds_path: Path | None = None
+    age_seeds_enabled: bool = True
+    max_calls_per_run: int = 5000
+    max_cost_usd_per_run: float | None = None
+    allow_unpriced_live_runs: bool = False
 
     def __post_init__(self):
         data = self.repo_root / "data"
         defaults = {"national_controls_dir": data / "processed" / "national", "populations_dir": data / "populations",
                     "tuik_package_dir": data / "raw" / "tuik_package", "tuik_mapping_path": data / "tuik_package_mapping.yaml",
-                    "university_db_path": data / "processed" / "university" / "university.sqlite3"}
+                    "university_db_path": data / "processed" / "university" / "university.sqlite3",
+                    "age_seeds_path": data / "processed" / "reference" / "national_age_seeds_tr.json"}
+        if not self.age_seeds_enabled:
+            defaults.pop("age_seeds_path")
         for name, default in defaults.items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, default)
@@ -189,7 +223,13 @@ def load_settings() -> Settings:
         populations_dir=_env_path("SOCIETYTWIN_POPULATIONS_DIR"),
         tuik_package_dir=_env_path("SOCIETYTWIN_TUIK_PACKAGE"),
         tuik_mapping_path=_env_path("SOCIETYTWIN_TUIK_MAPPING"),
-        max_agents_per_run=int(os.environ.get("SOCIETYTWIN_MAX_AGENTS", "200")),
+        max_agents_per_run=_bounded_int("SOCIETYTWIN_MAX_AGENTS", 200, 1, 1000),
+        max_calls_per_run=_bounded_int("SOCIETYTWIN_MAX_CALLS", 5000, 1, 5000),
+        max_cost_usd_per_run=_optional_float("SOCIETYTWIN_MAX_COST_USD"),
+        allow_unpriced_live_runs=_env_flag("SOCIETYTWIN_ALLOW_UNPRICED_LIVE", False),
+        age_seeds_path=None if os.environ.get("SOCIETYTWIN_AGE_SEEDS", "").strip().lower() in ("none", "off", "0")
+        else _env_path("SOCIETYTWIN_AGE_SEEDS"),
+        age_seeds_enabled=os.environ.get("SOCIETYTWIN_AGE_SEEDS", "").strip().lower() not in ("none", "off", "0"),
         model_price_table=_env_path("SOCIETYTWIN_MODEL_PRICES"),
         dependency_registry_path=_env_path("SOCIETYTWIN_DEPENDENCY_REGISTRY"),
         university_db_path=_env_path("SOCIETYTWIN_UNIVERSITY_DB"),

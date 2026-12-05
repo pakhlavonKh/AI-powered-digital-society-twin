@@ -36,7 +36,11 @@ from societytwin.national.controls import (TABLE_KINDS, ContextRow, ControlRow, 
 from societytwin.national.vocab import AGE_GROUPS, MARITAL, SEX, VOCABULARIES, ValueStatus, band_bounds, label_key
 
 BUILDER_VERSION = "controls-builder-2.0"
-PACKAGE_METADATA_FILES = ("data_catalog.csv", "variable_metadata.csv", "coverage_report.csv", "not_province_level.csv")
+PACKAGE_METADATA_FILES = ("data_catalog.csv", "variable_metadata.csv", "coverage_report.csv", "not_province_level.csv",
+                          "excluded_sources.csv")
+# Columns that mark a long file as SUB-province (e.g. Ankara districts, package v2). Such rows share a province key, so
+# importing them as province context would collapse districts onto each other; they are listed, not imported.
+SUB_PROVINCE_COLUMNS = ("district_name", "district", "district_code", "ilce", "ilçe")
 WIDE_SUFFIX = "_wide"  # <dataset>_wide.csv: the same values, one column per indicator (verified, never imported)
 DEFAULT_MARKERS = {
     ValueStatus.NOT_REPORTED: ["", "-", "–", "..", "...", "na", "n/a", "nan"],
@@ -466,11 +470,26 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
     if not package_dir.is_dir():
         result.detail = "No package directory (expected data/raw/tuik_package/)."
         return result
-    files = sorted(p for p in package_dir.rglob("*") if p.is_file() and not p.name.startswith("."))
+    # The package is a flat folder (README: "files directly in this folder"). Subfolders, such as the ÖSYM/YÖK evidence the
+    # team ships in osym/, are other datasets: they are listed in the audit and a warning, never read as TÜİK tables.
+    files = sorted(p for p in package_dir.iterdir() if p.is_file() and not p.name.startswith("."))
+    subfolders = sorted(p.name for p in package_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
     csvs = [p for p in files if p.suffix.lower() == ".csv"]
     wide_files = {p.name: p for p in csvs if p.stem.endswith(WIDE_SUFFIX)}
     data_files = [p for p in csvs if p.name not in PACKAGE_METADATA_FILES and p.name not in wide_files]
     documents = [p for p in files if p.suffix.lower() != ".csv"]
+    sub_province = []
+    for p in list(data_files):
+        with p.open(encoding="utf-8-sig", newline="") as handle:
+            header = next(csv.reader(handle), [])
+        marker = next((h for h in header if h.strip().lower() in SUB_PROVINCE_COLUMNS), None)
+        if marker:
+            data_files.remove(p)
+            wide = wide_files.pop(f"{p.stem}{WIDE_SUFFIX}.csv", None)
+            with p.open(encoding="utf-8-sig", newline="") as handle:
+                rows = sum(1 for _ in handle) - 1
+            sub_province.append({"file": p.name, "wide_file": wide.name if wide else None, "rows": rows, "column": marker,
+                                 "reason": f"Sub-province rows (column {marker!r}); not imported as province context."})
     if not data_files:
         result.detail = "The package directory holds no data CSV files."
         return result
@@ -739,7 +758,8 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
     def discrepancy(dataset: str | None, field_name: str, claimed, actual, note: str = "") -> None:
         discrepancies.append({"dataset": dataset, "field": field_name, "claimed": claimed, "actual": actual, "note": note})
 
-    for ds in sorted(set(catalog) - set(datasets)):
+    sub_province_ids = {_dataset_id(Path(sp["file"]).stem) for sp in sub_province}
+    for ds in sorted(set(catalog) - set(datasets) - sub_province_ids):
         discrepancy(ds, "data_file", "listed in data_catalog.csv", "no long-format rows found")
     for ds, info in sorted(datasets.items()):
         cat = catalog.get(ds, {})
@@ -867,11 +887,19 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
     result.inputs.extend(_input(p, repo_root, "tuik_package_documentation") for p in documents)
     if unused_wide:
         result.warnings.append(f"Wide files without a matching long file (not imported): {unused_wide}")
+    for sp in sub_province:
+        result.inputs.append(_input(package_dir / sp["file"], repo_root, "tuik_package_sub_province_not_imported"))
+    if sub_province:
+        result.warnings.append(f"{len(sub_province)} sub-province (district-level) dataset(s) listed but not imported as province "
+                               f"context: {[sp['file'] for sp in sub_province]}")
+    if subfolders:
+        result.warnings.append(f"Subfolders in the package directory are not TÜİK package tables and were not read: {subfolders}")
     if errors > 50:
         result.warnings.append(f"{errors - 50} further rejected rows not listed")
     result.audit = {
         "adapter": result.name, "package_dir": _rel(package_dir, repo_root),
         "files": {"total": len(files), "long_format": len(data_files), "wide": len(wide_files),
+                  "ignored_subfolders": subfolders, "sub_province_datasets": sub_province,
                   "metadata": [n for n in PACKAGE_METADATA_FILES if (package_dir / n).is_file()],
                   "documentation": [p.name for p in documents]},
         "counts": {**actual_counts, "rejected_rows": errors,

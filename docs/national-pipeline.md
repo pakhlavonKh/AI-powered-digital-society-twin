@@ -315,6 +315,16 @@ part of the fit. (An earlier band-level seed let the draw remove fitted mass at 
 under-drew higher education by 1.2 percentage points, |z| ≈ 6. The single-age fit removes the bias: national |z| 1.87.)
 It is not used where a joint table exists.
 
+**National age seeds (default when the seed file exists).** IPF from a flat seed erased the age dependency of marital
+status and education (e.g. the same married share at 15–19 and 90+). When
+`data/processed/reference/national_age_seeds_tr.json` exists (`python -m societytwin.national build-age-seeds
+--download`), the per-sex IPF for these two attributes runs over single years of age from a seed holding the national
+2023 age × sex × category structure (Eurostat `demo_pjanmarsta` and `lfsa_pgaed`, data supplied by TÜİK). The province
+margins are still matched exactly, and the national age pattern is kept. Provenance and the manifest record the seed,
+and the generator version gains `+national-age-seeds-1`. Without the file, or with `SOCIETYTWIN_AGE_SEEDS=none`,
+generation is unchanged. Method, data roles and held-out evaluation:
+[statistical-accuracy-and-validation.md](statistical-accuracy-and-validation.md).
+
 **Not supported by the loaded data (and therefore not claimed):** province × age × sex × marital status or education
 (only province × sex × category is published); any relationship between marital status, education and settlement type
 beyond age and sex; labour status and household attributes (no person-level table); district geography; income or

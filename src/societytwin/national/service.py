@@ -18,6 +18,9 @@ from societytwin.national import GENERATOR_VERSION
 from societytwin.national import geography as geo
 from societytwin.national.cohorts import (CohortDefinitionRequest, CohortSampleRequest, SamplingError, definition_hash,
                                           draw)
+from societytwin.national.age_seeds import AgeSeedError, population_calibration
+from societytwin.national.age_seeds import load as load_age_seeds
+from societytwin.national.age_seeds import status as age_seed_status
 from societytwin.national.constraints import ADULT_AGE, RULES
 from societytwin.national.controls import ControlsError, ControlStore, read_store, write_store
 from societytwin.national.dependencies import DEFAULT_REGISTRY_PATH, RegistryError, load_registry
@@ -58,6 +61,11 @@ def code_version(repo_root: Path) -> dict:
         return {"commit": commit, "ref": ref, "note": "Commit of the checkout; uncommitted changes are not detected."}
     except OSError:
         return {"commit": None, "ref": None, "note": "No git metadata available."}
+
+
+def _age_seeded(profiles: dict) -> bool:
+    """True when the population's marital/education fields were fitted from national age seeds."""
+    return any(p["fields"].get("marital_status", {}).get("age_seed") for p in profiles.values())
 
 
 class NationalService:
@@ -167,19 +175,30 @@ class NationalService:
                 "scope": {**{k: v for k, v in m["scope"].items() if k != "excluded"}, "excluded_count": len(m["scope"]["excluded"])},
                 "represented_population": m["represented_population"], "generator_version": m["generator_version"],
                 "weights": m["weights"], "timings": m.get("timings"), "label": m["label"],
-                "controls_fingerprint": m["source_versions"]["controls_fingerprint"]}
+                "controls_fingerprint": m["source_versions"]["controls_fingerprint"],
+                "calibration": population_calibration(m)}
 
     def generate(self, config: GenerationConfig) -> dict:
         store = self.store()
         try:
             registry = load_registry(self.settings.dependency_registry_path or DEFAULT_REGISTRY_PATH)
-            pop = generate(store, config, registry=registry)
-        except (GenerationError, RegistryError) as exc:
+            seeds = None
+            if registry.marital_strategy is None or not registry.marital_strategy.enabled:
+                seeds = load_age_seeds(self.settings.age_seeds_path) if self.settings.age_seeds_enabled else None
+            pop = generate(store, config, registry=registry, age_seeds=seeds)
+        except (GenerationError, RegistryError, AgeSeedError) as exc:
             raise invalid("generation_failed", str(exc)) from exc
+        warnings = []
+        if seeds is None and not pop.manifest.get("statistical_strategy"):
+            warnings.append(self.age_seeds_status()["message"])
         report = validate(pop.columns, pop.manifest, store)
         manifest, created = self.populations.write(pop, report)
         return {"population": self._population_summary(manifest), "created": created,
-                "validation_summary": summarize(report)}
+                "validation_summary": summarize(report), "warnings": warnings}
+
+    def age_seeds_status(self) -> dict:
+        return age_seed_status(self.settings.age_seeds_path, self.settings.age_seeds_enabled,
+                               self.settings.repo_root / "data" / "raw" / "eurostat")
 
     def _load(self, population_id: str):
         try:
@@ -233,6 +252,20 @@ class NationalService:
         profile = loaded.manifest["profiles"][rec["provenance_profile"]]
         return {"record": rec, "persona": persona, "profile": profile,
                 "evidence_levels": Evidence.DESCRIPTIONS, "label": loaded.manifest["label"]}
+
+    def accuracy_report(self) -> dict:
+        """Latest locally generated accuracy report (git-ignored), condensed for the Validation page."""
+        from societytwin.survey.report import summarize_for_ui
+
+        path = self.settings.state_dir / "benchmarks" / "latest.json"
+        if not path.is_file():
+            return {"status": "unavailable",
+                    "reason": "No accuracy report has been generated on this machine. Run: "
+                              "PYTHONPATH=src python -m societytwin.survey report (writes a git-ignored file)."}
+        try:
+            return summarize_for_ui(json.loads(path.read_text(encoding="utf-8")))
+        except (KeyError, ValueError, TypeError) as exc:
+            return {"status": "unavailable", "reason": f"The local accuracy report could not be read ({type(exc).__name__})."}
 
     def validation(self, population_id: str, province_code: str | None = None) -> dict:
         loaded = self._load(population_id)
@@ -606,7 +639,12 @@ class NationalService:
         planned_calls = n * d.execution.repetitions
         max_calls = planned_calls * d.execution.max_attempts
         if n > self.settings.max_agents_per_run:
-            block("too_many_agents", f"{n} active personas exceed this installation's limit of {self.settings.max_agents_per_run} per run.")
+            block("too_many_agents", f"{n} active personas exceed this installation's limit of {self.settings.max_agents_per_run} per run "
+                                     "(SOCIETYTWIN_MAX_AGENTS, at most 1000).")
+        if min(d.execution.max_calls, max_calls) > self.settings.max_calls_per_run:
+            block("calls_exceed_installation_limit",
+                  f"This run may make up to {min(d.execution.max_calls, max_calls)} backend calls; the installation allows "
+                  f"{self.settings.max_calls_per_run} per run (SOCIETYTWIN_MAX_CALLS).")
         if d.execution.max_calls < planned_calls:
             block("call_cap_below_plan", f"The call cap ({d.execution.max_calls}) is below the {planned_calls} calls needed without retries.")
         elif d.execution.max_calls < max_calls:
@@ -638,8 +676,22 @@ class NationalService:
                 cost, cost_basis = None, "Unknown: no verified price for this model is configured (SOCIETYTWIN_MODEL_PRICES)."
                 if d.execution.max_cost_usd is not None:
                     block("cost_cap_unenforceable", "A cost cap is set but the cost cannot be estimated without a configured price table.")
+                elif not self.settings.allow_unpriced_live_runs:
+                    # Paid calls of unknown cost need an explicit installation opt-in; a warning alone is not a safeguard.
+                    block("price_unknown_for_live_run",
+                          "No verified price for this model is configured, so the provider cost cannot be bounded. Configure "
+                          "SOCIETYTWIN_MODEL_PRICES, or opt in explicitly with SOCIETYTWIN_ALLOW_UNPRICED_LIVE=1.")
                 else:
                     warnings.append("No cost cap and no price table: the provider cost of this run is unknown in advance.")
+            installation_cap = self.settings.max_cost_usd_per_run
+            if installation_cap is not None:
+                if cost is None:
+                    block("installation_cost_cap_unenforceable",
+                          f"The installation caps runs at ${installation_cap:.2f} (SOCIETYTWIN_MAX_COST_USD) but this run's cost "
+                          "cannot be estimated without a price for the model.")
+                elif cost > installation_cap:
+                    block("installation_cost_cap_exceeded",
+                          f"Estimated upper-bound cost (${cost:.4f}) exceeds the installation cap (${installation_cap:.2f}).")
         if backend == "matraix":
             status = self.runtime.national_status()
             if not status["available"]:
@@ -654,12 +706,19 @@ class NationalService:
         profiles = loaded.manifest["profiles"]
         for method in sorted({p["fields"].get("marital_status", {}).get("method", "") for p in profiles.values()
                               if p["fields"].get("marital_status", {}).get("evidence") == Evidence.MARGINAL_INFERENCE}):
+            if _age_seeded(profiles):
+                warnings.append("Marital status and education follow the national age × sex structure (age seed, calibration "
+                                "year {}), fitted to each province's official margins; province-specific age patterns are not "
+                                "observed.".format(loaded.manifest.get("source_versions", {}).get("age_seeds", {}).get("calibration_year")))
+                break
             if method == "national_age_marital_seed_v1":
                 warnings.append("Experimental marital model: national broad-age (15-24 / 25+) associations are transferred "
                                 "to Ankara and fitted to official margins. Finer age relationships and Ankara joint realism "
                                 "are unverified; nearest-tenth rounding is assumed, not confirmed.")
             else:
-                warnings.append("Marital status is inferred conditional on sex only (its relationship with age is not observed).")
+                warnings.append("This population is NOT age-calibrated: marital status and education are inferred conditional "
+                                "on sex only, so their relationship with age is lost (held-out error is large; see Validation). "
+                                "Generate a new population after building the national age seed.")
         if d.execution.repetitions > 1 and d.model.temperature == 0:
             warnings.append("Repetitions at temperature 0 may return identical answers; repetition variance is not informative then.")
         warnings.extend(ctx_notes)
@@ -675,6 +734,10 @@ class NationalService:
             "tokens": {"input_estimate_per_repetition": tokens_in, "method": "Characters ÷ 4 heuristic over rendered prompts; not a tokenizer.",
                        "max_output_tokens_per_call": d.model.max_output_tokens},
             "cost": {"estimate_usd": cost, "basis": cost_basis, "cap_usd": d.execution.max_cost_usd},
+            "installation_limits": {"max_agents_per_run": self.settings.max_agents_per_run,
+                                    "max_calls_per_run": self.settings.max_calls_per_run,
+                                    "max_cost_usd_per_run": self.settings.max_cost_usd_per_run,
+                                    "unpriced_live_runs_allowed": self.settings.allow_unpriced_live_runs},
             "backend": {"backend": backend, "transport": d.model.transport, "model": d.model.model, "temperature": d.model.temperature,
                         "seed": d.model.seed},
             "personas": personas, "prompt_hashes": prompt_hashes, "example_prompt": first_prompt,
@@ -967,7 +1030,9 @@ class NationalService:
                 "university_llm": {"available": uni_llm_ok, "reasons": [uni_llm_reason] if uni_llm_reason else []},
                 "provider_key_present": keys, "max_agents_per_run": self.settings.max_agents_per_run,
                 "price_table_configured": bool(load_prices(self.settings.model_price_table)),
-                "generator_version": GENERATOR_VERSION, "constraint_rules": [r.as_dict() for r in RULES],
+                "generator_version": GENERATOR_VERSION, "age_seeds": self.age_seeds_status(),
+                "max_calls_per_run": self.settings.max_calls_per_run, "max_cost_usd_per_run": self.settings.max_cost_usd_per_run,
+                "constraint_rules": [r.as_dict() for r in RULES],
                 "dependency_model": dependency_graph(), "tolerances": ValidationTolerances().__dict__,
                 "tolerance_justification": ValidationTolerances().justification(),
                 "vocabularies": {k: v.as_dict() for k, v in VOCABULARIES.items()}, "evidence_levels": Evidence.DESCRIPTIONS,

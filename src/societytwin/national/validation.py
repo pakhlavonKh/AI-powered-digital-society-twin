@@ -194,13 +194,18 @@ def validate(columns: dict, manifest: dict, store: ControlStore, tol: Validation
             notes.append(f"{len(acc['empty'])} of {n_prov} provinces have cells that received no record at this size; their population "
                          "is redistributed within the parent group (root table: merged into the nearest age band), so those cells "
                          "cannot match the source.")
-        if acc["scales"]:
-            lo, hi = min(acc["scales"]), max(acc["scales"])
+        # Zero scales mark a province with no record of a sex in the universe (small builds): excluded from the range.
+        positive = [x for x in acc["scales"] if x > 0]
+        if positive:
+            lo, hi = min(positive), max(positive)
             if max(abs(lo - 1), abs(hi - 1)) > 1e-6:
                 notes.append(f"The source table's universe differs from the root population: per province and sex its total is "
                              f"{100 * (1 / hi - 1):+.2f}% to {100 * (1 / lo - 1):+.2f}% of the root's {acc['min_age']}+ population. "
                              "Source counts are scaled to the root population per province and sex (as in generation), so this "
                              "table checks the shares within sex, not the source's absolute counts.")
+        if len(positive) < len(acc["scales"]):
+            notes.append(f"{len(acc['scales']) - len(positive)} province × sex group(s) have no record in this table's universe at "
+                         "this size; the source/root difference is undefined there and is not reported.")
         fit.update(attribute=acc["attribute"], provinces=sorted(acc["provinces"]), provinces_not_calibrated=sorted(acc["dropped"]),
                    notes=notes, note=f"Sum over the {n_prov} province(s) that have this table at province level.")
         national.append(fit)
@@ -281,8 +286,14 @@ def _table_fit(tid, sel, columns, idx, attribute, calibrated, tol, national_acc,
         notes.append(f"{len(empty)} cell(s) received no record at this size (e.g. {', '.join(' '.join(c['cell']) for c in empty[:3])}); "
                      "their population is redistributed within the parent group, so these cells cannot match the source.")
     scales = list(by_sex.values()) if by_sex else ([scale] if attribute else [])
+
+    def _diff(x: float) -> str:
+        # A zero scale means the province has no record of that sex in the table's universe at this size (small builds):
+        # the source/root difference is undefined there, so it is stated instead of divided by zero.
+        return f"{100 * (1 / x - 1):+.2f}%" if x > 0 else "no records at this size"
+
     if any(abs(x - 1) > 1e-6 for x in scales):
-        parts = ", ".join(f"{s} {100 * (1 / x - 1):+.2f}%" for s, x in by_sex.items()) if by_sex else f"{100 * (1 / scale - 1):+.2f}%"
+        parts = ", ".join(f"{s} {_diff(x)}" for s, x in by_sex.items()) if by_sex else _diff(scale)
         notes.append(f"The source total differs from the root's {min_age}+ population ({parts}; universe: {sel.meta.universe_note}). "
                      "The source distribution is scaled to the root population per sex, as in generation, so this table checks "
                      "shares within sex, not the source's absolute counts.")

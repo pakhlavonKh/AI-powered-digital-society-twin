@@ -171,6 +171,11 @@ def build_router() -> APIRouter:
     def record(population_id: str, synthetic_id: str, s: S, visible_fields: Annotated[list[str] | None, Query()] = None):
         return s.record(population_id, synthetic_id, visible_fields)
 
+    @r.get("/validation/accuracy", tags=["validation"],
+           description="Held-out accuracy benchmarks (population and survey) from the latest local report; 'unavailable' if none.")
+    def accuracy(s: S):
+        return s.accuracy_report()
+
     @r.get("/populations/{population_id}/validation", tags=["validation"])
     def validation(population_id: str, s: S, province_code: str | None = None):
         return s.validation(population_id, province_code)

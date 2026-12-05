@@ -1,6 +1,12 @@
 # Validation Strategy (PROPOSED)
 
 > **Status: PROPOSED.** No validation has been run. **No acceptance thresholds are set.** Thresholds are an **OPEN DECISION**, to be agreed with the instructor after the first baseline measurements.
+>
+> **Update (2026-12):** held-out population tests (Eurostat/TÜİK marital status and education by age; TÜİK province age
+> at first marriage and schooling), survey baselines against the TÜİK 2013 Life Satisfaction Survey, persona-clustered
+> intervals and a pre-registered real-model protocol are implemented; see
+> [statistical-accuracy-and-validation.md](statistical-accuracy-and-validation.md). Thresholds remain an open decision;
+> the targets used there are research aims, not acceptance criteria.
 
 SocietyTwin must **not** claim that its synthetic people represent real Turkish people. It makes narrower, testable claims.
 

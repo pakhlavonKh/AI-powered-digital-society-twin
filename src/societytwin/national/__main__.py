@@ -40,6 +40,21 @@ def _config(args):
                             min_records_per_province=args.min_per_province, calibrate=not args.no_calibrate)
 
 
+def _compare_with_manifest(manifest_path, raw_sha256: dict) -> dict:
+    """Compare raw Eurostat checksums with those recorded in data/manifest.yaml ('match', 'differs', 'not_recorded')."""
+    import yaml
+
+    recorded = {}
+    try:
+        for d in (yaml.safe_load(open(manifest_path, encoding="utf-8")) or {}).get("datasets", []):
+            if str(d.get("id", "")).startswith("eurostat:"):
+                recorded[d["id"].split(":")[1]] = str(d.get("checksum", "")).removeprefix("sha256:")
+    except OSError:
+        pass
+    return {ds: ("not_recorded" if ds not in recorded else "match" if recorded[ds] == sha else "differs")
+            for ds, sha in raw_sha256.items()}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m societytwin.national", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -53,12 +68,39 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--reference-year", type=int, default=2025)
         p.add_argument("--min-per-province", type=int, default=0)
         p.add_argument("--no-calibrate", action="store_true")
-    gen.add_argument("--size", type=int, default=10_000)
+    gen.add_argument("--size", type=int, default=100_000, help="Records (100,000 recommended; see docs)")
     bench.add_argument("--sizes", type=int, nargs="+", default=[10_000, 100_000])
+    seeds = sub.add_parser("build-age-seeds", help="Build the national age × sex seeds (marital, education) from Eurostat/TÜİK")
+    seeds.add_argument("--download", action="store_true", help="Download the two public Eurostat tables first")
+    seeds.add_argument("--calibration-year", type=int, default=2023,
+                       help="Year used for the seed; later years stay reserved for development and evaluation")
+    sub.add_parser("age-seeds-status", help="Show whether age calibration is active, with integrity checks")
     sub.add_parser("list", help="List generated populations")
     val = sub.add_parser("validate", help="Print the source-fit validation summary of a population")
     val.add_argument("population_id")
     args = parser.parse_args(argv)
+    if args.command == "build-age-seeds":
+        from societytwin.national import age_seeds
+
+        settings = load_settings()
+        raw_dir = settings.repo_root / "data" / "raw" / "eurostat"
+        if args.download:
+            print(json.dumps({"downloaded": age_seeds.download(raw_dir)}, indent=2))
+        target = settings.age_seeds_path or settings.repo_root / "data" / "processed" / "reference" / "national_age_seeds_tr.json"
+        built = age_seeds.build(raw_dir, target, args.calibration_year)
+        built["manifest_checksums"] = _compare_with_manifest(settings.data_manifest, built["raw_sha256"])
+        print(json.dumps(built, indent=2))
+        if any(v == "differs" for v in built["manifest_checksums"].values()):
+            print("WARNING: a downloaded Eurostat file differs from the checksum recorded in data/manifest.yaml "
+                  "(Eurostat may have revised the series). The seed records the new checksum; update the manifest after review.")
+        return 0
+    if args.command == "age-seeds-status":
+        from societytwin.national import age_seeds
+
+        settings = load_settings()
+        print(json.dumps(age_seeds.status(settings.age_seeds_path, settings.age_seeds_enabled,
+                                          settings.repo_root / "data" / "raw" / "eurostat"), indent=2))
+        return 0
     service = _service()
 
     if args.command == "build-controls":

@@ -690,3 +690,16 @@ input[aria-invalid="true"], select[aria-invalid="true"] { border-color:var(--cri
 @media(max-width:900px) { .uni-charts, .compare-pickers { grid-template-columns:minmax(0,1fr); } .missing-list { columns:1; } }
 @media(max-width:480px) { .tiles.tiles-4 { grid-template-columns:minmax(0,1fr); } .tiles.tiles-4.lead-wide > :first-child { grid-column:auto; } }
 @media(max-width:560px) { .pref-item { grid-template-columns:36px minmax(0,1fr); } .pref-item .pref-tags { grid-column:1 / -1; align-items:flex-start; } .override-row { grid-template-columns:minmax(0,1fr); } }
+
+/* Accuracy benchmarks: before/after comparison bars (values are also in the adjacent table). */
+.accuracy-bars { display: grid; gap: 6px; max-width: 640px; }
+.accuracy-bar-row { display: grid; grid-template-columns: 200px 1fr 56px; align-items: center; gap: 8px; }
+.accuracy-bar-track { position: relative; height: 10px; border-radius: 4px; background: var(--surface-3); }
+.accuracy-bar-fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--series-1); }
+.accuracy-bar-target { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-primary); }
+@media (max-width: 640px) { .accuracy-bar-row { grid-template-columns: 1fr; } }
+
+/* Long badges (e.g. the synthetic-data notice) and long unbreakable tokens (file names) must wrap on narrow screens
+   instead of widening the page (browser regression 2026-12-05: results and data-sources pages overflowed at 390 px). */
+.badge { max-width: 100%; white-space: normal; }
+p { overflow-wrap: break-word; }

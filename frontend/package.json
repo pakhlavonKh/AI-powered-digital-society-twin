@@ -5,9 +5,11 @@
   "description": "SocietyTwin research workbench UI (local development).",
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port 3000",
+    "prebuild": "node scripts/clean-sync-duplicates.mjs",
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 3000",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node scripts/clean-sync-duplicates.mjs && tsc --noEmit",
+    "clean:sync-duplicates": "node scripts/clean-sync-duplicates.mjs",
     "test": "vitest run",
     "e2e": "playwright test",
     "generate:client": "openapi-typescript openapi.json -o src/lib/api/schema.d.ts"

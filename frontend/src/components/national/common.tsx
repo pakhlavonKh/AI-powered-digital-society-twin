@@ -8,6 +8,7 @@ import { v2, type Capabilities, type ControlsStatus, type FieldEvidence } from "
 import { fmtInt } from "@/lib/format";
 import { usePopulation, withPop } from "@/lib/population";
 import { useApi } from "@/lib/useApi";
+import { Notice } from "../Notices";
 import { ErrorState, Loading, UnavailableState } from "../States";
 import { Badge } from "../StatusBadge";
 
@@ -55,7 +56,7 @@ export function BuildControlsButton({ onDone }: { onDone: () => void }) {
 export function GenerateForm({ onDone, compact = false }: { onDone: (populationId: string) => void; compact?: boolean }) {
   const geo = useApi("v2:geography", (signal) => v2<{ provinces: { province_code: string; province_name: string; has_population_controls: boolean }[] }>(
     "/geography/provinces", { signal }));
-  const [size, setSize] = useState(10000);
+  const [size, setSize] = useState(100000);
   const [seed, setSeed] = useState(42);
   const [province, setProvince] = useState("");
   const [floor, setFloor] = useState(0);
@@ -63,6 +64,7 @@ export function GenerateForm({ onDone, compact = false }: { onDone: (populationI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const covered = geo.data?.provinces.filter((p) => p.has_population_controls) ?? [];
+  const seeds = useCapabilities().data?.age_seeds;
   return (
     <form className="stack" onSubmit={async (e) => {
       e.preventDefault(); setBusy(true); setError(null);
@@ -75,7 +77,7 @@ export function GenerateForm({ onDone, compact = false }: { onDone: (populationI
       <div className="form-grid">
         <div className="field"><label htmlFor="gen-size">Synthetic records</label>
           <input id="gen-size" type="number" min={1} max={1000000} value={size} onChange={(e) => setSize(Number(e.target.value))} />
-          <span className="field-hint">10,000 and 100,000 are the benchmark sizes; up to 1,000,000.</span></div>
+          <span className="field-hint">100,000 is recommended (about 6 s): smaller builds lose province-level age patterns. Up to 1,000,000.</span></div>
         <div className="field"><label htmlFor="gen-seed">Seed</label>
           <input id="gen-seed" type="number" min={0} value={seed} onChange={(e) => setSeed(Number(e.target.value))} /></div>
         <div className="field"><label htmlFor="gen-scope">Scope</label>
@@ -92,6 +94,11 @@ export function GenerateForm({ onDone, compact = false }: { onDone: (populationI
             <span className="field-hint">Oversamples small provinces; weights correct for it.</span></div>
         </> : null}
       </div>
+      {seeds ? (
+        <Notice tone={seeds.calibrated_generation ? "info" : "warn"} title={seeds.calibrated_generation ? "Age calibration active." : "Age calibration NOT active."}>
+          {seeds.message}
+        </Notice>
+      ) : null}
       <div><button type="submit" className="button primary" disabled={busy || covered.length === 0}>{busy ? "Generating and validating…" : "Generate population"}</button></div>
       {error ? <ErrorState error={error} /> : null}
     </form>

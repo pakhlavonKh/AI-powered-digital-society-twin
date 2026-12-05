@@ -65,6 +65,16 @@ export type PopulationListItem = {
   population_id: string; generated_at: string; reference_year: number; seed: number; synthetic_size: number; scope: Scope;
   represented_population: number; generator_version: string; weights: Weights; timings: { generation_seconds: number } | null;
   label: string; controls_fingerprint: string;
+  /** How marital status and education were fitted (absent on very old API responses). */
+  calibration?: PopulationCalibration;
+};
+export type PopulationCalibration = {
+  mode: "national_age_seeds" | "ankara_marital_transfer" | "flat_seed"; calibrated: boolean; calibration_year: number | null;
+  seed_sha256: string | null; label: string; warning?: string;
+};
+export type AgeSeedStatus = {
+  status: "available" | "missing" | "disabled" | "invalid" | "integrity_warning"; calibrated_generation: boolean; message: string;
+  calibration_year?: number; seed_sha256?: string; seed_version?: string;
 };
 export type PopulationList = { items: PopulationListItem[]; default_population_id: string | null };
 
@@ -292,7 +302,18 @@ export type DependencyValidation = {
   summary_reason: string;
   supported_joint_checks: DependencyJointCheck[];
   unverified_relationships: DependencyJointCheck[];
-  documented_discrepancies: string[];
+  documented_discrepancies: DataQualityFlag[];
+};
+
+/** A documented statistical discrepancy or data-quality issue (never silently fixed). */
+export type DataQualityFlag = {
+  flag_id: string;
+  severity: "high" | "medium" | "info";
+  issue_type: string;
+  summary: string;
+  observed_values?: Record<string, number | string>;
+  root_causes: string[];
+  handling_policy: string;
 };
 export type ValidationReport = {
   method_version: string; population_id: string; statement: string; tolerances: Record<string, number>; tolerance_justification: Record<string, string>;
@@ -360,6 +381,7 @@ export type Capabilities = {
   backends: Record<"stub" | "matraix_fake" | "matraix_live", { available: boolean; reasons: string[]; note?: string }>;
   university_llm?: { available: boolean; reasons: string[] };
   provider_key_present: Record<string, boolean>; max_agents_per_run: number; price_table_configured: boolean; generator_version: string;
+  age_seeds?: AgeSeedStatus; max_calls_per_run?: number; max_cost_usd_per_run?: number | null;
   constraint_rules: PopulationDetail["constraint_rules"]; dependency_model: PopulationDetail["dependency_model"];
   tolerances: Record<string, number>; tolerance_justification: Record<string, string>;
   vocabularies: Record<string, { attribute: string; note: string; categories: { code: string; label_en: string; label_tr: string | null }[] }>;
