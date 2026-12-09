@@ -183,6 +183,11 @@ def build_router() -> APIRouter:
     def record(population_id: str, synthetic_id: str, s: S, visible_fields: Annotated[list[str] | None, Query()] = None):
         return s.record(population_id, synthetic_id, visible_fields)
 
+    @r.get("/validation/accuracy", tags=["validation"],
+           description="Held-out accuracy benchmarks (population and survey) from the latest local report; 'unavailable' if none.")
+    def accuracy(s: S):
+        return s.accuracy_report()
+
     @r.get("/populations/{population_id}/validation", tags=["validation"])
     def validation(population_id: str, s: S, province_code: str | None = None):
         return s.validation(population_id, province_code)
@@ -573,6 +578,11 @@ def build_router() -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 50,
     ):
         return s.query_university_registry_programs(snapshot_id, university_key, score_type, degree_level, q, offset, limit)
+
+    @r.get("/university-registry/snapshots/{snapshot_id}/catalogue", tags=["university-registry"],
+           description="Every registry table (universities, programs, admissions, tuition, issues) of one snapshot.")
+    def university_registry_catalogue(snapshot_id: str, s: S):
+        return s.get_university_registry_catalogue(snapshot_id)
 
     @r.get("/university-registry/snapshots/{snapshot_id}/programs/{program_code}", tags=["university-registry"],
            description="Retrieve full multi-year admissions, tuition, and quality issues for one registry program.")

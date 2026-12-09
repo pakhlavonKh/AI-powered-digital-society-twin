@@ -152,7 +152,8 @@ describe("candidate details", () => {
     for (const li of items.slice(placed.preference_position!)) expect(within(li).getByText(/Not evaluated: placed at an earlier preference/)).toBeInTheDocument();
     const program = cat.programs.find((p) => p.program_code === placed.program_code)!;
     expect(screen.getAllByText(new RegExp(program.name_original)).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Not in schema").length).toBeGreaterThanOrEqual(1);
+    // Synthetic applicants have no official YKS record; the panel says so instead of showing a score.
+    expect(screen.getByText(/None: synthetic applicant with no official YKS record/)).toBeInTheDocument();
     for (const name of ["Candidate overview", "Admission performance", "Placement outcome"]) expect(screen.getByRole("region", { name })).toBeInTheDocument();
     const outcome = screen.getByRole("region", { name: "Placement outcome" });
     expect(within(outcome).getByText(`Preference ${placed.preference_position}`)).toBeInTheDocument();

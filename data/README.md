@@ -21,6 +21,8 @@ MatrAIx experiment (now corroborating: every value equals the package's).
 |---|---|---|
 | `raw/` | Original downloads, exactly as published. Never edited by hand. | No (git-ignored) |
 | `raw/tuik_package/` | The team's TÜİK province package, files directly in this folder: 33 `<dataset>.csv` (long), 33 `<dataset>_wide.csv`, `data_catalog.csv`, `variable_metadata.csv`, `coverage_report.csv`, `not_province_level.csv`, `README.md` (71 files). | No (git-ignored) |
+| `raw/eurostat/` | Public Eurostat tables for Türkiye (data supplied by TÜİK) used for the national age seed (2023) and held-out evaluation (2024/2025); see `manifest.yaml` and [statistical-accuracy-and-validation.md](../docs/statistical-accuracy-and-validation.md). | No (git-ignored) |
+| `processed/reference/` | `national_age_seeds_tr.json`, built by `python -m societytwin.national build-age-seeds`. | No (git-ignored) |
 | `raw/tuik_province_data/` | The extracted folder the package arrived in, kept unchanged (same 71 files, identical SHA-256). Not read by the pipeline. | No (git-ignored) |
 | `processed/national/` | Standard control tables built by `python -m societytwin.national build-controls` (`controls.csv`, `context.csv`, `manifest.json` with checksums, sources, the indicator dictionary and the package audit). | No (git-ignored) |
 | `populations/` | Generated populations: one folder per build with `records.parquet`, `manifest.json`, `validation.json`. | No (git-ignored) |

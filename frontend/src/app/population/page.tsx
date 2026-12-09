@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { CalibrationWarning } from "@/components/national/Calibration";
 import { DistributionChart, PopulationPyramid } from "@/components/national/charts";
 import { GenerateForm, PopulationGate, useCapabilities, useLabels } from "@/components/national/common";
 import { FilterPanel } from "@/components/national/FilterPanel";
@@ -22,6 +23,7 @@ const FIELD_TITLES: Record<string, string> = {
 };
 
 function Explorer({ populationId }: { populationId: string }) {
+  const { population: currentPopulation } = usePopulation();
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -44,6 +46,8 @@ function Explorer({ populationId }: { populationId: string }) {
   const available = new Set((s?.distributions ?? []).filter((d) => d.available).map((d) => d.field));
   const cohortHref = withPop("/cohorts", pop, { prefill: JSON.stringify(filters) });
   return (
+    <div className="stack">
+    <CalibrationWarning calibration={currentPopulation?.calibration} />
     <div className="explorer2">
       <FilterPanel filters={filters} onChange={setFilters} provinces={geo.data?.provinces ?? []} caps={caps.data} available={s ? available : undefined} />
       <div className="stack">
@@ -134,6 +138,7 @@ function Explorer({ populationId }: { populationId: string }) {
           ) : records.loading ? <Loading what="records" /> : null}
         </section>
       </div>
+    </div>
     </div>
   );
 }

@@ -29,6 +29,8 @@ export function UnplacedCandidates({ run, cohort, snapshot }: { run: SimulationR
   const offset = Math.min(page * PAGE, Math.max(0, Math.floor((rows.length - 1) / PAGE) * PAGE));
   const unplaced = run.assignments.filter((a) => a.status === "unplaced").length;
   const ineligible = run.assignments.filter((a) => a.status === "ineligible").length;
+  // Same score label as the Candidates explorer: API cohorts carry a synthetic placement score, fixtures a proxy.
+  const scoreLabel = cohort.manifest.score_label ?? "Achievement proxy";
   return (
     <section className="card stack" aria-labelledby="unplaced-h" id="unplaced">
       <div className="card-head">
@@ -36,13 +38,13 @@ export function UnplacedCandidates({ run, cohort, snapshot }: { run: SimulationR
         <label className="check"><input type="checkbox" checked={includeIneligible} onChange={(e) => { setIncludeIneligible(e.target.checked); setPage(0); }} />
           Include {fmtInt(ineligible)} ineligible candidate(s)</label>
       </div>
-      <p className="small muted" style={{ margin: 0 }}>{fmtInt(unplaced)} eligible candidates were not placed. Sorted by achievement proxy, highest first. Reasons are shown only when the simulation supplied one.</p>
+      <p className="small muted" style={{ margin: 0 }}>{fmtInt(unplaced)} eligible candidates were not placed. Sorted by {scoreLabel.toLowerCase()}, highest first. Reasons are shown only when the simulation supplied one.</p>
       {rows.length === 0 ? <EmptyState title="Every eligible candidate was placed." /> : (
         <>
           <div className="table-wrap">
             <table>
               <caption>{fmtInt(rows.length)} synthetic candidates without a placement in run {run.run_id}</caption>
-              <thead><tr><th scope="col">Candidate ID</th><th scope="col">Status</th><th scope="col">Score type</th><th scope="col" className="num">Achievement proxy</th>
+              <thead><tr><th scope="col">Candidate ID</th><th scope="col">Status</th><th scope="col">Score type</th><th scope="col" className="num">{scoreLabel}</th>
                 <th scope="col" className="num">Cohort rank</th><th scope="col" className="num">Preferences</th><th scope="col">Reason (from simulation)</th></tr></thead>
               <tbody>
                 {rows.slice(offset, offset + PAGE).map((a) => {

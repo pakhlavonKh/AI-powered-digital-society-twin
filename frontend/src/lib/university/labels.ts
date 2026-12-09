@@ -1,3 +1,4 @@
+import type { RegistrySnapshot } from "./types";
 import { foldTr } from "./util";
 
 /**
@@ -26,6 +27,8 @@ const TERMS: Record<string, string> = {
   "ozel": "Private",
   "kktc": "TRNC",
   "yurt disi": "Abroad",
+  "yurtdisi kamu": "Abroad (public)",
+  "yurtdisi vakif": "Abroad (foundation)",
   // Teaching language
   "turkce": "Turkish",
   "ingilizce": "English",
@@ -39,6 +42,10 @@ const TERMS: Record<string, string> = {
   "cince": "Chinese",
   "korece": "Korean",
   "farsca": "Persian",
+  "bulgarca": "Bulgarian",
+  "ermenice": "Armenian",
+  "lehce": "Polish",
+  "bosnakca": "Bosnian",
 };
 
 /** "%50 İndirimli" → "50% discount": the percentage tuition discount ÖSYM lists for foundation universities. */
@@ -86,4 +93,53 @@ export function scoreTypeDisplay(label: string): string {
 /** True when the displayed English differs from the source wording, so the UI should point to the source label. */
 export function isTranslated(source: string | null | undefined): source is string {
   return typeof source === "string" && source !== "" && englishLabel(source) !== source;
+}
+
+/** Readable names for the registry importers in use; anything else falls back to the source file name. */
+const SNAPSHOT_NAMES: Record<string, string> = {
+  "osym-national-t4-csv-v1": "ÖSYM 2025 Table 4 (national, local import)",
+  "osym-validated-csv-v1": "ÖSYM Ankara 2019–2026 (validated)",
+  "university-xlsx-v1": "University workbook (unverified)",
+  "local-preview-v1": "ÖSYM 2025 Table 4 (local preview)",
+};
+
+/** One-line snapshot label for selectors: name · programs · admission years. The ID stays available as a tooltip. */
+export function snapshotLabel(s: RegistrySnapshot): string {
+  const name = s.origin === "fixture" ? "Synthetic fixture registry" : SNAPSHOT_NAMES[s.importer_version] ?? s.source_filename;
+  const years = s.admission_years;
+  const span = years.length === 0 ? "no admission years" : years[0] === years[years.length - 1] ? String(years[0]) : `${years[0]}–${years[years.length - 1]}`;
+  return `${name} · ${s.counts.programs.toLocaleString("en-GB")} programs · ${span}`;
+}
+
+/** Acronyms kept in capitals when an all-caps official name is shown in title case. */
+const NAME_ACRONYMS = new Set(["KKTC", "KTO", "MEF", "OSTİM", "TED", "TOBB", "ODTÜ", "FSM", "İTÜ", "YTÜ", "SBÜ", "UOLP", "ABD"]);
+const NAME_LOWER = new Set(["ve"]);
+
+function trTitleWord(word: string, first: boolean): string {
+  if (word === "") return word;
+  if (NAME_ACRONYMS.has(word.toLocaleUpperCase("tr"))) return word.toLocaleUpperCase("tr");
+  const lower = word.toLocaleLowerCase("tr");
+  if (!first && NAME_LOWER.has(lower)) return lower;
+  return lower.charAt(0).toLocaleUpperCase("tr") + lower.slice(1);
+}
+
+/**
+ * Display form of an institution name. All-caps official names (ÖSYM Table 4 writes "ORTA DOĞU TEKNİK ÜNİVERSİTESİ
+ * (ANKARA)") are shown in Turkish title case with acronyms kept; names already in mixed case are shown unchanged.
+ * Only the display changes: records, search, filters and exports keep the exact official text.
+ */
+export function institutionDisplayName(name: string): string {
+  if (name !== name.toLocaleUpperCase("tr")) return name;
+  let first = true;
+  return name.split(/([\s()\-]+)/).map((part) => {
+    if (/^[\s()\-]*$/.test(part)) return part;
+    const out = trTitleWord(part, first);
+    first = false;
+    return out;
+  }).join("");
+}
+
+/** The name to show for a university record. */
+export function universityName(u: { name_original: string; display_name?: string }): string {
+  return u.display_name ?? institutionDisplayName(u.name_original);
 }

@@ -9,7 +9,7 @@
  * Percentage-point differences (pp) and relative percentage changes (%) are always reported separately.
  */
 import type { Finding, ProgramCapacity, RegistryCatalogue, SimulationRun } from "./types";
-import { englishLabel } from "./labels";
+import { englishLabel, universityName } from "./labels";
 import { compareText } from "./util";
 
 export type Breakdown = { key: string; label: string; placed: number; capacity: number | null; programs: number; unknown_capacity_programs: number };
@@ -84,7 +84,7 @@ export function summarizeRun(run: SimulationRun, catalogue: RegistryCatalogue, c
     }
     byProgram.push({
       key: c.program_code, program_code: c.program_code, label: p ? `${p.name_original} · ${p.scholarship_original ? englishLabel(p.scholarship_original) : "scholarship missing"}` : `Unknown program ${c.program_code}`,
-      university: u?.name_original ?? "Unknown university", scholarship: p?.scholarship_original ?? null, score_type: p?.score_type ?? null,
+      university: u ? universityName(u) : "Unknown university", scholarship: p?.scholarship_original ?? null, score_type: p?.score_type ?? null,
       placed: n, capacity: c.capacity, base_quota: c.base_quota, programs: 1, unknown_capacity_programs: c.capacity === null ? 1 : 0,
     });
   }
@@ -188,6 +188,8 @@ export function runCompatibility(a: SimulationRun, b: SimulationRun): Finding[] 
   }
   if (a.provenance.cohort_generator_version !== b.provenance.cohort_generator_version || a.provenance.cohort_seed !== b.provenance.cohort_seed) {
     out.push(e("cohort_mismatch", "The runs use different candidate cohorts (generator or seed differ). Candidate IDs are cohort-local, so outcomes cannot be matched."));
+  } else if (a.provenance.cohort_size === b.provenance.cohort_size && a.provenance.cohort_id !== b.provenance.cohort_id) {
+    out.push(e("cohort_mismatch", "The runs use different candidate cohorts (same seed and size, but generated for different programs or institutions), so outcomes cannot be matched candidate by candidate."));
   } else if (a.provenance.cohort_size !== b.provenance.cohort_size) {
     out.push(w("cohort_size_mismatch", `Cohort sizes differ (${a.provenance.cohort_size} vs ${b.provenance.cohort_size}). Candidate-level changes cover shared IDs only; aggregate rates have different denominators.`));
   }

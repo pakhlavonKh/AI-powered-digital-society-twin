@@ -1,3 +1,4 @@
+import { universityName } from "./labels";
 import { preferenceChecks } from "./quality";
 import type {
   Assignment,
@@ -112,12 +113,25 @@ export function candidateDetail(cohort: Cohort, catalogue: RegistryCatalogue, ru
 
 export const OUTCOME_LABELS: Record<PreferenceOutcome, { label: string; tone: "good" | "warn" | "crit" | "neutral" | "info" }> = {
   assigned: { label: "Placed here", tone: "good" },
-  full: { label: "Not placed: full at this candidate's turn", tone: "warn" },
+  full: { label: "Not placed: seats went to higher-ranked candidates", tone: "warn" },
   ineligible_score_type: { label: "Not eligible: score type does not match", tone: "neutral" },
   invalid_reference: { label: "Invalid: program not in registry snapshot", tone: "crit" },
   excluded_by_scenario: { label: "Not in this scenario's programs", tone: "neutral" },
   capacity_unknown: { label: "Not allocatable: quota missing for this year", tone: "warn" },
   not_reached: { label: "Not evaluated: placed at an earlier preference", tone: "info" },
+  program_closed: { label: "Not available: program closed or without seats in this scenario", tone: "neutral" },
+  ineligible_other: { label: "Not eligible under a placement rule", tone: "neutral" },
+};
+
+/** Placement-engine rule codes behind "ineligible_other", in plain words. Unknown codes are shown as written. */
+export const ENGINE_REASON_LABELS: Record<string, string> = {
+  BELOW_MIN_SCORE: "below the program's minimum score",
+  RANK_THRESHOLD_NOT_MET: "rank threshold not met",
+  MISSING_RANK_FOR_THRESHOLD: "no rank to compare with the threshold",
+  TYT_PREREQUISITE_MISSING: "TYT prerequisite missing",
+  AFFORDABILITY_EXCLUDED: "excluded as unaffordable",
+  DUPLICATE_CHOICE: "duplicate preference",
+  PREFERENCE_TRUNCATED: "beyond the preference-list limit",
 };
 
 export type PreferenceView = {
@@ -133,20 +147,23 @@ export type PreferenceView = {
   score_type_matches: boolean | null;
   /** Supplied by the selected run; null when no run is selected or the run gave no per-preference outcome. */
   outcome: PreferenceOutcome | null;
+  /** The simulation's rule code for the outcome, when it supplied one. */
+  outcome_reason: string | null;
 };
 
 export function preferenceViews(detail: CandidateDetail, catalogue: RegistryCatalogue, assignment: Assignment | null): PreferenceView[] {
   const programs = new Map(catalogue.programs.map((p) => [p.program_code, p]));
   const unis = new Map(catalogue.universities.map((u) => [u.university_id, u]));
-  const outcomes = new Map((assignment?.evaluated ?? []).map((e) => [e.position, e.outcome]));
+  const outcomes = new Map((assignment?.evaluated ?? []).map((e) => [e.position, e]));
   return detail.preferences.map((pref) => {
     const p = programs.get(pref.program_id);
     return {
-      position: pref.position, program_code: pref.program_id, university: p ? unis.get(p.university_id)?.name_original ?? null : null,
+      position: pref.position, program_code: pref.program_id, university: p ? (unis.get(p.university_id) ? universityName(unis.get(p.university_id)!) : null) : null,
       program: p?.name_original ?? null, program_score_type: p?.score_type ?? null, scholarship: p?.scholarship_original ?? null,
       reference_valid: !!p,
       score_type_matches: p ? scoreTypeKey(p.score_type) !== null && scoreTypeKey(p.score_type) === scoreTypeKey(detail.row.candidate.score_type) : null,
-      outcome: outcomes.get(pref.position) ?? null,
+      outcome: outcomes.get(pref.position)?.outcome ?? null,
+      outcome_reason: outcomes.get(pref.position)?.reason_code ?? null,
     };
   });
 }

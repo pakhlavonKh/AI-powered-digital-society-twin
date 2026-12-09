@@ -1,9 +1,16 @@
 # University Simulation UI & Results Explorer
 
-> **Status:** split between two tracks being unified:
-> - `/university` (**University Sim**) runs live counterfactual placement (`/api/v2/placement/*`) and multi-semester policy simulation (`/api/v2/university/*`) backed by `src/scenarios/{placement,university}/` and SQLite run persistence (`NationalRegistry`).
-> - `/api/v2/university-registry/*` exposes read-only endpoints over the imported workbook SQLite registry (`src/societytwin/university/db.py`) and `candidate-development-v1` preview (`src/societytwin/candidates/`).
-> - `/university/{programs,candidates,scenarios,results,compare}` currently run against the deterministic browser fixture adapter (`fixture:university-ui-v1` + `fixtures/allocator.ts`) until their frontend types and API adapter (`apiSource.ts`) are wired to the live SQLite & placement endpoints.
+> **Status:** the explorer views `/university/{programs,candidates,scenarios,results,compare}` run on the registry and
+> placement API by default (`apiSource.ts`):
+> - **Registry:** `/api/v2/university-registry/*`, including the full-snapshot `…/catalogue` endpoint.
+> - **Runs:** `/api/v2/placement/runs` with a registry `snapshot_id`.
+> - **Demo:** the deterministic fixture source (`fixture:university-ui-v1`) is kept as a labelled demo, reachable with the
+>   top bar's **Data source** menu or `?source=fixture`.
+> - **Studio:** `/university` (**University Sim**) is the Placement Studio for counterfactual placement and multi-semester
+>   policy simulation (`/api/v2/placement/*`, `/api/v2/university/*`).
+>
+> Local nationwide ÖSYM 2025 setup, the simulation workflow and data limits are in
+> [university-national-dataset.md](university-national-dataset.md).
 
 Owner: Sam (frontend). Registry schema and candidate handoff: Bejan (`feature/university-sqlite`). Placement engine,
 eligibility and allocation rules: Pakhlavon (per `docs/candidate-population.md` on that branch).
@@ -38,9 +45,9 @@ lib/university/
   types.ts                         normalized types (registry, candidates, provisional simulation contract)
   source.ts                        UniversityDataSource interface — the only thing components depend on
   context.tsx                      provider + hooks (useUniversitySource, useSelectedSnapshot, useCatalogue, useRuns, useRun)
-  config.ts                        UNIVERSITY_DATA_SOURCE = "fixture" | "api"
+  config.ts                        UNIVERSITY_DATA_SOURCE default ("api"); ?source=api|fixture overrides per tab
   fixtureSource.ts                 fixture implementation of the interface
-  apiSource.ts                     placeholder API implementation (every call → 501 pending_backend_integration)
+  apiSource.ts                     registry + placement API implementation (catalogue cache, run/cohort mapping, findings)
   programs.ts, candidates.ts       pure query logic: filter, Turkish-aware search, deterministic sort, paging, URL state
   scenario.ts                      presets, validation, canonical serialization, fingerprint
   metrics.ts                       run summaries, integrity checks, compatibility, comparison
@@ -156,45 +163,56 @@ matched by synthetic ID within one cohort.
   and must not be wired up as one.**
 - Every fixture object carries `origin: "fixture"`; pages show a fixture notice and badges.
 
-## 6. Switching to real data
+## 6. Data sources
 
-1. Agree endpoints with the API owner and add them to the FastAPI app; regenerate `frontend/openapi.json` and the
-   typed client as usual.
-2. Implement the methods of `UniversityDataSource` in `apiSource.ts` (map responses into `types.ts`; `queryPrograms`
-   can call a server-side query or reuse `queryProgramRows` over `getCatalogue`).
-3. Set `UNIVERSITY_DATA_SOURCE = "api"` in `lib/university/config.ts`. No component changes are needed.
-4. Return `capabilities()` honestly: `execution.mode`, supported/unsupported presets, limits.
+- **API (default):**
+  - `createApiSource()` loads a snapshot's catalogue once
+    (`GET /api/v2/university-registry/snapshots/{id}/catalogue`) and queries it in the browser with `queryProgramRows`.
+  - Runs are `/api/v2/placement/runs` that carry a `snapshot_id` and `admission_year`. Each run stores its synthetic
+    cohort, so the Candidates view shows exactly the applicants that were placed.
+  - Engine reasons map to UI outcomes: `SCORE_TYPE_MISMATCH` → score-type ineligible; closed or zero-capacity → program
+    closed; earlier eligible preferences of a placed candidate → "seats went to higher-ranked candidates".
+- **Fixture (demo):** the synthetic browser fixture with the illustrative allocator. Use `?source=fixture` or the
+  **Data source** menu.
+- **Local preview:** `/api/local-preview/university` (development only), unchanged.
 
-Tests can inject any source with `<UniversitySourceProvider source={…}>`.
+`capabilities()` reports the execution mode, the supported presets (baseline, quota increase, quota decrease) and limits
+(20–5,000 candidates). Tests can inject any source with `<UniversitySourceProvider source={…}>`.
 
 ## 7. Local development and tests
 
+See [university-national-dataset.md](university-national-dataset.md) §2–5 for starting the API and frontend (with the
+committed Ankara registry or the local national import) and §9 for the full test commands. In short:
+
 ```bash
 cd frontend && npm ci
-npm run dev                     # http://127.0.0.1:3000/university (no API needed for these pages)
+npm run dev                     # http://127.0.0.1:3000/university (API on 127.0.0.1:8000, or ?source=fixture without it)
 npx tsc --noEmit                # typecheck
 npx vitest run                  # unit/component tests (src/test/university-*.test.ts[x])
-cd .. && ./scripts/e2e.sh university narrow   # browser tests (needs the Python .venv; see research-workbench.md)
+cd .. && ./scripts/e2e.sh       # production build + browser tests (fixture and registry-API workflows)
 ```
-
-The root layout still asks the API for populations; without the API the console shows proxy errors, which do not
-affect the university pages.
 
 ## 8. Known limitations
 
-- All data is synthetic fixture data; nothing has been checked against the real workbook through the UI.
-- The fixture allocation is illustrative; eligibility, ties, rounds and category quotas are not modelled.
-- Fixture cohorts are not byte-identical to `python -m societytwin.candidates` output.
-- Fixture previews live only in the browser session.
-- Program search, filtering and paging run in the browser over the whole catalogue (fine for ~1,300 programs).
+- Placement uses the SocietyTwin engine's hypothetical simplified rules, which are not ÖSYM-verified. Applicants are
+  synthetic, and their scores are not YKS results.
+- Registry schema v1 stores only the general-track quota and placed count. Admission scores and special quota tracks are
+  not available to the UI (see [the schema v2 proposal](university-registry-schema-v2-proposal.md)).
+- Table 4 carries neither tuition nor success ranks. In national runs, paid programs are simulated at 0 TL and prestige
+  is neutral; both are shown as run findings.
+- Program search, filtering and paging run in the browser over the cached catalogue. This is fine for national-scale
+  catalogues.
+- Fixture cohorts are not byte-identical to `python -m societytwin.candidates` output, and fixture previews live only in
+  the browser session.
 - Score-type folding (SÖZ/SOZ, DİL/DIL) is a UI assumption.
 
 ## 9. Backend integration status
 
 | Dependency | Status | Notes |
 |---|---|---|
-| Read-only registry API (`snapshots`, paged `programs`, program detail, `issues`) | **Implemented** (`/api/v2/university-registry/*`) | `apiSource.ts` adapter mapping into `lib/university/types.ts` still pending |
-| Candidate cohort preview API (`candidate-development-v1`) | **Implemented** (`/api/v2/university-registry/candidates/preview`) | Ranked preferences generation remains open |
-| Placement engine and multi-semester scenario execution API | **Implemented** (`/api/v2/placement/*`, `/api/v2/university/*`) | Serves `/university` Studio; mapping `apiSource.ts` / explorer schemas remains open |
-| Agreed score-type vocabulary (`SÖZ`/`SOZ`, `DİL`/`DIL`, `TYT`) | Open decision | `lib/university/util.ts` folds accents cleanly in UI |
-| Scholarship-availability and preference-change presets in explorer | Implemented on `/university` (`aid_budget_change_pct`); fixture presets D/E remain disabled | Awaits explorer API cutover |
+| Registry API (snapshots, catalogue, programs, issues) | **Integrated** | `apiSource.ts`, default data source |
+| Placement runs on a registry snapshot (institution subset, quota scaling, stored cohort) | **Integrated** | `POST /api/v2/placement/runs` optional fields; old requests unchanged |
+| Nationwide ÖSYM 2025 registry | **Local only** | `societytwin.university.national_importer`. Reuse permission pending, so the data is git-ignored |
+| Admission scores and special quota tracks | Open | Schema v2 proposal awaits the registry owner |
+| Agreed score-type vocabulary (`SÖZ`/`SOZ`, `DİL`/`DIL`, `TYT`) | Open decision | `lib/university/util.ts` folds accents in the UI |
+| Scholarship-availability and preference-change presets in Scenario Setup | On `/university` Placement Studio only | Presets D and E are listed as not supported here |

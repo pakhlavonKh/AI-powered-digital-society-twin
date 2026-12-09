@@ -64,6 +64,33 @@ def wilson(p: float, n: float, z: float = 1.959964) -> tuple[float, float] | Non
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
+def _clustered_effective_n(per_persona: list[tuple[float, float]], share: float, n_eff_personas: float,
+                           n_eff_rows: float | None = None) -> float:
+    """Effective sample size for one option share when personas answered more than once.
+
+    The persona is the sampling unit; repeated answers of one persona are correlated (same profile, same prompt), so
+    they must not count as independent observations. ``per_persona`` holds (persona weight a_i, share y_i of that
+    persona's answers choosing the option). The weighted share p = Σ a_i y_i / Σ a_i has the Taylor-linearised
+    (cluster-robust, with-replacement) variance
+
+        Var(p) ≈ n/(n-1) · Σ a_i² (y_i − p)² / (Σ a_i)²
+
+    and the effective n is p(1−p)/Var(p) (the design-effect form). Averaging a persona's repetitions legitimately reduces
+    its noise, so n* may exceed the number of personas; it is capped at the ROW-level Kish n_eff, because with
+    non-negative within-persona correlation repeated answers can never be worth more than independent respondents.
+    (Monte Carlo check, audit 2026-12-05: the former cap at the persona count over-covered, ≈99.5% for a nominal 95%.)
+    """
+    n = len(per_persona)
+    total = math.fsum(a for a, _ in per_persona)
+    cap = n_eff_rows if n_eff_rows is not None else n_eff_personas
+    if n < 2 or total <= 0 or share in (0.0, 1.0):
+        return n_eff_personas
+    var = n / (n - 1) * math.fsum((a * (y - share)) ** 2 for a, y in per_persona) / total ** 2
+    if var <= 0:
+        return cap
+    return min(share * (1 - share) / var, cap)
+
+
 def _distribution(
     rows: list[dict],
     option_ids: list[str],
@@ -76,32 +103,71 @@ def _distribution(
     paraphrase_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
 ) -> dict:
     total_w = math.fsum(r["weight"] for r in rows)
-    sq = math.fsum(r["weight"] ** 2 for r in rows)
+    by_persona: dict[str, list[dict]] = {}
+    for r in rows:
+        by_persona.setdefault(r["synthetic_id"], []).append(r)
+    repeated = any(len(v) > 1 for v in by_persona.values())
+    persona_w = {sid: math.fsum(r["weight"] for r in v) for sid, v in by_persona.items()}
+    sq = math.fsum(w ** 2 for w in persona_w.values())
+    # Kish effective n over personas. With one answer per persona this equals the former row-level value exactly.
     n_eff = (total_w ** 2 / sq) if sq else 0.0
-    personas = len({r["synthetic_id"] for r in rows})
-    weights_vec = [float(r["weight"]) for r in rows]
-    strata_vec = [r["attributes"].get(strata_key) or "all" for r in rows]
-    run_rw = bool(include_rao_wu and personas >= 2 and len(rows) >= 2 and total_w > 0.0)
+    personas = len(by_persona)
+    sq_rows = math.fsum(r["weight"] ** 2 for r in rows)
+    n_eff_rows = (total_w ** 2 / sq_rows) if sq_rows else 0.0
+
+    # Collapse to persona-level units for Rao-Wu bootstrap when personas have repeated answers so
+    # repetitions do not artificially inflate the stratified sampling denominator.
+    pos_personas = [(sid, v) for sid, v in by_persona.items() if persona_w[sid] > 0]
+    rw_weights = [float(persona_w[sid]) for sid, _ in pos_personas]
+    rw_strata = [((v[0].get("attributes") or {}).get(strata_key) or "all") for _, v in pos_personas]
+    uniform_rep_len = len({len(v) for _, v in pos_personas}) == 1 if pos_personas else False
+    run_rw = bool(include_rao_wu and len(pos_personas) >= 2 and total_w > 0.0)
+
     out = []
     for oid in option_ids:
         chosen = [r for r in rows if r["choice"] == oid]
         w = math.fsum(r["weight"] for r in chosen)
         share = w / total_w if total_w else None
+        n_ci = n_eff
+        if repeated and share is not None:
+            per = [(persona_w[sid], math.fsum(r["weight"] for r in v if r["choice"] == oid) / persona_w[sid])
+                   for sid, v in pos_personas]
+            n_ci = _clustered_effective_n(per, share, n_eff, n_eff_rows)
         entry = {
             "option_id": oid,
             "responses": len(chosen),
             "weighted_share": share,
             "unweighted_share": len(chosen) / len(rows) if rows else None,
-            "ci95": wilson(share, n_eff) if share is not None else None,
+            "ci95": wilson(share, n_ci) if share is not None else None,
+            "ci_effective_n": n_ci,
         }
         if run_rw and share is not None:
-            indicators = [1.0 if r["choice"] == oid else 0.0 for r in rows]
+            m_draws = (model_draws_by_option or {}).get(oid)
+            p_draws = (paraphrase_draws_by_option or {}).get(oid)
+            if m_draws is not None or p_draws is not None:
+                # Caller supplied draw matrices aligned to raw rows (or collapsed respondents)
+                use_raw_len = (
+                    (m_draws is not None and len(m_draws) == len(rows))
+                    or (p_draws is not None and len(p_draws) == len(rows))
+                )
+                if use_raw_len and len(rows) != len(pos_personas):
+                    rw_vals = [1.0 if r["choice"] == oid else 0.0 for r in rows]
+                    rw_w = [float(r["weight"]) for r in rows]
+                    rw_st = [((r.get("attributes") or {}).get(strata_key) or "all") for r in rows]
+                else:
+                    rw_vals = [math.fsum(r["weight"] for r in v if r["choice"] == oid) / persona_w[sid] for sid, v in pos_personas]
+                    rw_w, rw_st = rw_weights, rw_strata
+            else:
+                rw_vals = [math.fsum(r["weight"] for r in v if r["choice"] == oid) / persona_w[sid] for sid, v in pos_personas]
+                rw_w, rw_st = rw_weights, rw_strata
+                if repeated and uniform_rep_len:
+                    m_draws = [[1.0 if r["choice"] == oid else 0.0 for r in v] for _, v in pos_personas]
             rw = rao_wu_bootstrap_ci(
-                indicators,
-                weights_vec,
-                strata_vec,
-                model_draws=(model_draws_by_option or {}).get(oid),
-                paraphrase_draws=(paraphrase_draws_by_option or {}).get(oid),
+                rw_vals,
+                rw_w,
+                rw_st,
+                model_draws=m_draws,
+                paraphrase_draws=p_draws,
                 n_boot=n_boot,
                 alpha=0.05,
                 seed=seed,
@@ -115,6 +181,9 @@ def _distribution(
         "personas": personas,
         "effective_n": n_eff,
         "confidence_flag": _confidence_flag(personas, n_eff),
+        "ci_method": ("Wilson 95% on the persona-clustered effective n (Taylor-linearised variance over personas; "
+                      "repeated answers of a persona are not independent)." if repeated else
+                      "Wilson 95% on the Kish effective n (one answer per persona)."),
         "options": out,
     }
 

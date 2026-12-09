@@ -42,6 +42,8 @@ def compute_project_confidence_scorecard(
     """Audit and aggregate all 5 empirical confidence pillars without hiding uncalibrated gaps."""
     controls = service.controls_status()
     opt_status = service.optional_modules_status()
+    age_seed_info = service.age_seeds_status()
+    acc_report = service.accuracy_report()
     pops = service.list_populations().get("items", [])
     uni_reg = service.university_registry_status()
     placement_runs = service.db.placement_runs()
@@ -123,10 +125,16 @@ def compute_project_confidence_scorecard(
         "Province-level HLFS & income tables remain published at NUTS-2 (regional fallback applied).",
         "Settlement urbanicity breakdown last updated in TÜİK 2012 control series.",
     ]
+    latest_calibration = target_pop.get("calibration") if target_pop is not None else None
     if target_pop is None:
         p2_gaps.append("No synthetic national population has been generated yet.")
-    elif pop_val_summary is not None and not pop_val_summary["passed"]:
-        p2_gaps.append("Latest generated population failed at least one demographic marginal check.")
+    else:
+        if pop_val_summary is not None and not pop_val_summary["passed"]:
+            p2_gaps.append("Latest generated population failed at least one demographic marginal check.")
+        if isinstance(latest_calibration, dict) and not latest_calibration.get("calibrated", False):
+            p2_gaps.append(
+                "Latest generated population uses a flat marital/education IPF seed; run `python -m societytwin.national build-age-seeds --download` for national age × sex calibration."
+            )
 
     p2_score = (
         (0.45 if controls_built else 0.0)
@@ -332,6 +340,8 @@ def compute_project_confidence_scorecard(
                 "metrics": {
                     "populations_count": len(pops),
                     "latest_population_validation": pop_val_summary,
+                    "age_seeds": age_seed_info,
+                    "latest_population_calibration": latest_calibration,
                 },
                 "gaps": p2_gaps,
             },
@@ -364,6 +374,12 @@ def compute_project_confidence_scorecard(
                     "synthetic_placeholder_runs": len(synthetic_placeholder_runs),
                     "live_llm_configured": has_live_llm,
                     "gpu_benchmark_executed": gpu_bench is not None,
+                    "empirical_survey_benchmarks": acc_report,
+                    "installation_execution_guards": {
+                        "max_calls_per_run": service.settings.max_calls_per_run,
+                        "max_cost_usd_per_run": service.settings.max_cost_usd_per_run,
+                        "allow_unpriced_live_runs": service.settings.allow_unpriced_live_runs,
+                    },
                     "gpu_benchmark": (
                         {
                             "base_model": gpu_bench.get("base_model"),

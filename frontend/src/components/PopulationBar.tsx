@@ -2,6 +2,7 @@
 
 import { fmtInt } from "@/lib/format";
 import { usePopulation } from "@/lib/population";
+import { CalibrationBadge } from "./national/Calibration";
 import { Badge } from "./StatusBadge";
 
 /** Population selector for the national pages. The choice lives in the URL; a missing ID is reported, never replaced. */
@@ -27,6 +28,7 @@ export function PopulationBar() {
         <div className="row small" aria-live="polite">
           <Badge tone="info" glyph="⌖">{population.scope.province_count} of {population.scope.province_reference_count} provinces with source data</Badge>
           <Badge tone="neutral" glyph="◷">Reference year {population.reference_year}</Badge>
+          <CalibrationBadge calibration={population.calibration} />
           {usingDefault ? <span className="muted">newest population</span> : null}
         </div>
       ) : null}

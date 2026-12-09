@@ -699,6 +699,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/validation/accuracy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Accuracy
+         * @description Held-out accuracy benchmarks (population and survey) from the latest local report; 'unavailable' if none.
+         */
+        get: operations["accuracy_api_v2_validation_accuracy_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/populations/{population_id}/validation": {
         parameters: {
             query?: never;
@@ -1727,6 +1747,26 @@ export interface paths {
          * @description Query programs, universities, and latest admissions/tuition for an imported SQLite snapshot.
          */
         get: operations["university_registry_programs_api_v2_university_registry_snapshots__snapshot_id__programs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/university-registry/snapshots/{snapshot_id}/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * University Registry Catalogue
+         * @description Every registry table (universities, programs, admissions, tuition, issues) of one snapshot.
+         */
+        get: operations["university_registry_catalogue_api_v2_university_registry_snapshots__snapshot_id__catalogue_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3610,6 +3650,14 @@ export interface components {
             compare_baseline: boolean;
             intervention?: components["schemas"]["UniversityPolicyIntervention"] | null;
             ruleset?: components["schemas"]["PlacementRuleset"] | null;
+            /** University Keys */
+            university_keys?: string[] | null;
+            /** Scale Quotas To Cohort */
+            scale_quotas_to_cohort?: boolean | null;
+            /** Label */
+            label?: string | null;
+            /** Preset */
+            preset?: string | null;
         };
         /**
          * PolicyConfig
@@ -7826,6 +7874,26 @@ export interface operations {
             };
         };
     };
+    accuracy_api_v2_validation_accuracy_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     validation_api_v2_populations__population_id__validation_get: {
         parameters: {
             query?: {
@@ -9622,6 +9690,37 @@ export interface operations {
                 offset?: number;
                 limit?: number;
             };
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_registry_catalogue_api_v2_university_registry_snapshots__snapshot_id__catalogue_get: {
+        parameters: {
+            query?: never;
             header?: never;
             path: {
                 snapshot_id: string;

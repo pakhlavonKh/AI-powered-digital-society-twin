@@ -36,13 +36,11 @@ from societytwin.national.controls import (TABLE_KINDS, ContextRow, ControlRow, 
 from societytwin.national.vocab import AGE_GROUPS, MARITAL, SEX, VOCABULARIES, ValueStatus, band_bounds, label_key
 
 BUILDER_VERSION = "controls-builder-2.0"
-PACKAGE_METADATA_FILES = (
-    "data_catalog.csv",
-    "variable_metadata.csv",
-    "coverage_report.csv",
-    "not_province_level.csv",
-    "excluded_sources.csv",
-)
+PACKAGE_METADATA_FILES = ("data_catalog.csv", "variable_metadata.csv", "coverage_report.csv", "not_province_level.csv",
+                          "excluded_sources.csv")
+# Columns that mark a long file as SUB-province (e.g. Ankara districts, package v2). Such rows share a province key, so
+# importing them as province context would collapse districts onto each other; they are listed, not imported.
+SUB_PROVINCE_COLUMNS = ("district_name", "district", "district_code", "ilce", "ilçe")
 WIDE_SUFFIX = "_wide"  # <dataset>_wide.csv: the same values, one column per indicator (verified, never imported)
 DEFAULT_MARKERS = {
     ValueStatus.NOT_REPORTED: ["", "-", "–", "..", "...", "na", "n/a", "nan"],
@@ -453,7 +451,6 @@ class _DatasetInfo:
     dataset: str
     files: set = field(default_factory=set)
     provinces: set = field(default_factory=set)
-    districts: set = field(default_factory=set)
     periods: set = field(default_factory=set)
     indicators: set = field(default_factory=set)
     units: set = field(default_factory=set)
@@ -479,11 +476,26 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
     if not package_dir.is_dir():
         result.detail = "No package directory (expected data/raw/tuik_package/)."
         return result
-    files = sorted(p for p in package_dir.rglob("*") if p.is_file() and not p.name.startswith("."))
+    # The package is a flat folder (README: "files directly in this folder"). Subfolders, such as the ÖSYM/YÖK evidence the
+    # team ships in osym/, are other datasets: they are listed in the audit and a warning, never read as TÜİK tables.
+    files = sorted(p for p in package_dir.iterdir() if p.is_file() and not p.name.startswith("."))
+    subfolders = sorted(p.name for p in package_dir.iterdir() if p.is_dir() and not p.name.startswith("."))
     csvs = [p for p in files if p.suffix.lower() == ".csv"]
     wide_files = {p.name: p for p in csvs if p.stem.endswith(WIDE_SUFFIX)}
     data_files = [p for p in csvs if p.name not in PACKAGE_METADATA_FILES and p.name not in wide_files]
     documents = [p for p in files if p.suffix.lower() != ".csv"]
+    sub_province = []
+    for p in list(data_files):
+        with p.open(encoding="utf-8-sig", newline="") as handle:
+            header = next(csv.reader(handle), [])
+        marker = next((h for h in header if h.strip().lower() in SUB_PROVINCE_COLUMNS), None)
+        if marker:
+            data_files.remove(p)
+            wide = wide_files.pop(f"{p.stem}{WIDE_SUFFIX}.csv", None)
+            with p.open(encoding="utf-8-sig", newline="") as handle:
+                rows = sum(1 for _ in handle) - 1
+            sub_province.append({"file": p.name, "wide_file": wide.name if wide else None, "rows": rows, "column": marker,
+                                 "reason": f"Sub-province rows (column {marker!r}); not imported as province context."})
     if not data_files:
         result.detail = "The package directory holds no data CSV files."
         return result
@@ -566,12 +578,7 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
                     reject(info, ref, "empty indicator")
                     continue
                 unit = rec[cols["unit"]].strip() if cols["unit"] else ""
-                sub_geo = (
-                    " ".join(rec[cols["district_name"]].split())
-                    if cols["district_name"] and rec.get(cols["district_name"])
-                    else ""
-                )
-                key = (dataset, p.code, sub_geo, period, indicator)
+                key = (dataset, p.code, period, indicator)
                 if key in seen_keys:
                     if seen_keys[key] != value:
                         conflicting += 1
@@ -590,46 +597,43 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
                 year = start if (start == end and not is_sub_annual_period(period)) else None
                 control_row = None
                 try:
-                    if not sub_geo:
-                        for rule in rule_by_dataset.get(dataset, []):
-                            m = rule["_re"].fullmatch(indicator)
-                            if m:
-                                if year is None:
-                                    raise ValueError(f"control tables need a single reference year, not the period {period!r}")
-                                if obs_type != "observed":
-                                    raise ValueError("projections cannot become control cells")
-                                allowed = rule.get("source_units") or ["person", "persons", "kişi"]
-                                if unit and unit not in allowed:
-                                    raise ValueError(f"unit {unit!r} is not a person count ({allowed})")
-                                control_row = _rule_row(rule, m, p, year, value, status, source_id, ref)
-                                problem = _verify_labels(rule, control_row, dataset, indicator, vm, verified_labels, label_checks)
-                                if problem:
-                                    raise ValueError(problem)
-                                break
-                            if year is None or status != ValueStatus.OBSERVED:
-                                continue
-                            for i, pattern in enumerate(rule["_totals"]):
-                                t = pattern.fullmatch(indicator)
-                                if t:
-                                    totals.setdefault((rule["table"], dataset, i), {})[(p.code, year, *_group_codes(rule, t.groupdict()))] = value
-                            res = rule["_residual"].fullmatch(indicator) if rule["_residual"] is not None else None
-                            if res:
-                                bucket = residuals.setdefault((rule["table"], dataset), {})
-                                k = (p.code, year, *_group_codes(rule, res.groupdict()))
-                                bucket[k] = bucket.get(k, 0.0) + value
+                    for rule in rule_by_dataset.get(dataset, []):
+                        m = rule["_re"].fullmatch(indicator)
+                        if m:
+                            if year is None:
+                                raise ValueError(f"control tables need a single reference year, not the period {period!r}")
+                            if obs_type != "observed":
+                                raise ValueError("projections cannot become control cells")
+                            allowed = rule.get("source_units") or ["person", "persons", "kişi"]
+                            if unit and unit not in allowed:
+                                raise ValueError(f"unit {unit!r} is not a person count ({allowed})")
+                            control_row = _rule_row(rule, m, p, year, value, status, source_id, ref)
+                            problem = _verify_labels(rule, control_row, dataset, indicator, vm, verified_labels, label_checks)
+                            if problem:
+                                raise ValueError(problem)
+                            break
+                        if year is None or status != ValueStatus.OBSERVED:
+                            continue
+                        for i, pattern in enumerate(rule["_totals"]):
+                            t = pattern.fullmatch(indicator)
+                            if t:
+                                totals.setdefault((rule["table"], dataset, i), {})[(p.code, year, *_group_codes(rule, t.groupdict()))] = value
+                        res = rule["_residual"].fullmatch(indicator) if rule["_residual"] is not None else None
+                        if res:
+                            bucket = residuals.setdefault((rule["table"], dataset), {})
+                            k = (p.code, year, *_group_codes(rule, res.groupdict()))
+                            bucket[k] = bucket.get(k, 0.0) + value
                 except ValueError as exc:
                     reject(info, ref, f"control rule {rule['table']} could not map {indicator!r}: {exc}")
                     continue
                 seen_keys[key] = value
-                file_keys[(p.code, sub_geo, period, indicator)] = value
+                file_keys[(p.code, period, indicator)] = value
                 if variables and not vm:
                     info.undefined_indicators.add(indicator)
                 if vm.get("unit") and unit and vm["unit"] != unit:
                     info.unit_mismatches[indicator] = (vm["unit"], unit)
                 info.accepted += 1
                 info.provinces.add(p.code)
-                if sub_geo:
-                    info.districts.add(sub_geo)
                 info.periods.add(period)
                 info.indicators.add(indicator)
                 info.cells.setdefault((indicator, period), set()).add(p.code)
@@ -648,10 +652,8 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
                     info.control_rows += 1
                     continue
                 theme = spec.get("domain") or _domain(vm.get("theme") or _pick(catalog.get(dataset, {}), _CATALOG_ALIASES["theme"]))
-                ctx_geo_level = "district" if sub_geo else "province"
-                ctx_geo_code = f"{p.code}:{sub_geo}" if sub_geo else p.code
                 result.context.append(ContextRow(_slug(f"{dataset}:{indicator}"), theme, vm.get("label_en") or indicator,
-                                                 vm.get("label_tr") or "", ctx_geo_level, ctx_geo_code, year, value, status, unit,
+                                                 vm.get("label_tr") or "", "province", p.code, year, value, status, unit,
                                                  source_id, ref, period, obs_type))
                 info.context_rows += 1
         wide_name = _pick(catalog.get(path.stem, {}), _CATALOG_ALIASES["wide_file"]) or f"{path.stem}{WIDE_SUFFIX}.csv"
@@ -762,7 +764,8 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
     def discrepancy(dataset: str | None, field_name: str, claimed, actual, note: str = "") -> None:
         discrepancies.append({"dataset": dataset, "field": field_name, "claimed": claimed, "actual": actual, "note": note})
 
-    for ds in sorted(set(catalog) - set(datasets)):
+    sub_province_ids = {_dataset_id(Path(sp["file"]).stem) for sp in sub_province}
+    for ds in sorted(set(catalog) - set(datasets) - sub_province_ids):
         discrepancy(ds, "data_file", "listed in data_catalog.csv", "no long-format rows found")
     for ds, info in sorted(datasets.items()):
         cat = catalog.get(ds, {})
@@ -826,11 +829,6 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
         limitations = []
         if len(info.provinces) < len(geo.PROVINCES):
             limitations.append(f"Covers {len(info.provinces)} of 81 provinces; uncovered provinces are STRUCTURALLY_UNAVAILABLE, not zero.")
-        if info.districts:
-            limitations.append(
-                f"Sub-provincial dataset covering {len(info.districts)} district(s)/division(s) within province(s) "
-                f"{', '.join(sorted(info.provinces))} (stored at geo_level='district')."
-            )
         if info.blank_values:
             limitations.append(f"{info.blank_values} blank value(s) are NOT_REPORTED (never zero). The package does not distinguish "
                                "confidentiality suppression from absence.")
@@ -858,7 +856,7 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
             "reference_years": sorted({parse_period(x)[1] for x in info.periods if parse_period(x)[1] == parse_period(x)[2] and not is_sub_annual_period(x)}),
             "reference_periods": sorted(info.periods, key=_period_key),
             "catalog_reference_years": _pick(cat, _CATALOG_ALIASES["reference_years"]),
-            "geographic_level": "district" if info.districts else "province",
+            "geographic_level": "province",
             "province_coverage": sorted(info.provinces), "missing_provinces": sorted({p.code for p in geo.PROVINCES} - info.provinces),
             "variables": sorted(info.indicators)[:200], "variable_count": len(info.indicators),
             "variable_metadata": {i: {k: var_meta(ds, i).get(k) for k in ("label_tr", "label_en", "unit", "source_table")}
@@ -895,11 +893,19 @@ def tuik_package(package_dir: Path, mapping_path: Path, repo_root: Path) -> Adap
     result.inputs.extend(_input(p, repo_root, "tuik_package_documentation") for p in documents)
     if unused_wide:
         result.warnings.append(f"Wide files without a matching long file (not imported): {unused_wide}")
+    for sp in sub_province:
+        result.inputs.append(_input(package_dir / sp["file"], repo_root, "tuik_package_sub_province_not_imported"))
+    if sub_province:
+        result.warnings.append(f"{len(sub_province)} sub-province (district-level) dataset(s) listed but not imported as province "
+                               f"context: {[sp['file'] for sp in sub_province]}")
+    if subfolders:
+        result.warnings.append(f"Subfolders in the package directory are not TÜİK package tables and were not read: {subfolders}")
     if errors > 50:
         result.warnings.append(f"{errors - 50} further rejected rows not listed")
     result.audit = {
         "adapter": result.name, "package_dir": _rel(package_dir, repo_root),
         "files": {"total": len(files), "long_format": len(data_files), "wide": len(wide_files),
+                  "ignored_subfolders": subfolders, "sub_province_datasets": sub_province,
                   "metadata": [n for n in PACKAGE_METADATA_FILES if (package_dir / n).is_file()],
                   "documentation": [p.name for p in documents]},
         "counts": {**actual_counts, "rejected_rows": errors,
@@ -956,9 +962,7 @@ def _verify_wide(path: Path, long_values: dict[tuple, float | None], markers: di
     seen = set()
     with path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
-        header = reader.fieldnames or []
-        district_col = _column(header, _ALIASES["district_name"])
-        id_cols = {"province_code", "province_name", "nuts3_code", "year"} | ({district_col} if district_col else set())
+        id_cols = {"province_code", "province_name", "nuts3_code", "year"}
         for rec in reader:
             try:
                 code = geo.normalize_code(rec["province_code"])
@@ -966,11 +970,10 @@ def _verify_wide(path: Path, long_values: dict[tuple, float | None], markers: di
             except (ValueError, KeyError, geo.UnknownProvince):
                 mismatches += 1
                 continue
-            sub_geo = " ".join(rec[district_col].split()) if district_col and rec.get(district_col) else ""
             for col, raw in rec.items():
                 if col in id_cols or col is None:
                     continue
-                key = (code, sub_geo, period, col)
+                key = (code, period, col)
                 try:
                     value, _ = parse_value(raw or "", markers)
                 except ValueError:

@@ -43,34 +43,84 @@ def _audit(store):
     return next(a for a in store.audits if a["adapter"] == "tuik_long_format_package")
 
 
+def _package_version() -> str:
+    """Identify the package release by its catalogue checksum (v1: 33 datasets, 2026-10-19; v2: 41 datasets, 2026-11-24)."""
+    import csv
+    import hashlib
+
+    raw = (PACKAGE / "data_catalog.csv").read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    digest_lf = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+    if V2_CATALOG_SHA256 in (digest, digest_lf):
+        return "v2"
+    with open(PACKAGE / "data_catalog.csv", encoding="utf-8-sig") as f:
+        return "v1" if sum(1 for _ in csv.DictReader(f)) == 33 else f"unknown:{digest[:12]}"
+
+
+V2_CATALOG_SHA256 = "16b4fa8bfafd0e156536c8569cbf941e5ab4fed844a35e1e6c9fdc1a28048efe"
+
+
 def test_recorded_package_findings_hold(built):
     store, report = built
     audit = _audit(store)
-    c = audit["counts"]
-    is_provisioned_v2 = (PACKAGE / "ankara_district_population_and_growth.csv").is_file()
-    if not is_provisioned_v2:
-        assert audit["files"]["total"] == 71 and audit["files"]["long_format"] == 33 and audit["files"]["wide"] == 33
-        assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (33, 431_071, 568, 577)
-        assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 1_923, 0, 0)
-        assert c["province_coverage_distribution"] == {"81": 30, "51": 1, "35": 1, "6": 1}
-        assert c["control_cells"] + c["context_observations"] == 431_071
-        assert audit["wide_files"] == {"verified": 33, "cells_compared": 431_071, "mismatches": 0, "unmatched_files": []}
-        claims = audit["documentation_claims"]["claims"]
-        assert claims["long_rows"] == 411_132 and claims["indicators"] == 577
-        assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "README.indicators", "README.long_rows",
-                                                                "variable_metadata.rows"}
-        assert len(audit["not_province_level"]) == 10
+    version = _package_version()
+    if version == "v1":
+        _v1_findings(store, report, audit)
+    elif version == "v2":
+        _v2_findings(store, report, audit)
     else:
-        assert audit["files"]["total"] == 88 and audit["files"]["long_format"] == 41 and audit["files"]["wide"] == 41
-        assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (41, 458_058, 670, 679)
-        assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 3_462, 0, 0)
-        assert c["province_coverage_distribution"] == {"81": 34, "51": 1, "35": 1, "6": 1, "1": 4}
-        assert c["control_cells"] + c["context_observations"] == 458_058
-        assert audit["wide_files"] == {"verified": 41, "cells_compared": 458_058, "mismatches": 0, "unmatched_files": []}
-        assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "variable_metadata.rows"}
-        assert len(audit["not_province_level"]) == 11
-        district_ctx = [r for r in store.context if r.geo_level == "district"]
-        assert len(district_ctx) > 2000 and any(r.geo_code == "06:Çankaya" for r in district_ctx)
+        pytest.fail(f"Unrecorded TÜİK package release ({version}): verify its findings independently and add them here.")
+
+
+def _v2_findings(store, report, audit):
+    # Package v2 (Koray, data-turkey de2692e, 2026-11-24). Counts below were verified independently of the adapter by
+    # reading every top-level long CSV directly: 458,058 rows in total, of which 2,363 are Ankara district rows.
+    files = audit["files"]
+    assert (files["total"], files["long_format"], files["wide"]) == (88, 37, 37)
+    assert files["ignored_subfolders"] == (["osym"] if (PACKAGE / "osym").is_dir() else [])  # ÖSYM/YÖK evidence: never read as TÜİK tables
+    assert sorted(sp["file"] for sp in files["sub_province_datasets"]) == [
+        "ankara_district_population_and_growth.csv", "ankara_district_socioeconomic_and_housing.csv",
+        "ankara_district_vital_and_marital.csv", "ankara_public_transport_ego_and_rail.csv"]
+    assert sum(sp["rows"] for sp in files["sub_province_datasets"]) == 2_363
+    c = audit["counts"]
+    assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (37, 455_695, 632, 679)
+    assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 3_462, 0, 0)
+    assert c["province_coverage_distribution"] == {"81": 34, "51": 1, "35": 1, "6": 1}
+    assert c["control_cells"] + c["context_observations"] == 455_695
+    assert audit["wide_files"] == {"verified": 37, "cells_compared": 455_695, "mismatches": 0, "unmatched_files": []}
+    absent = next(d for d in audit["discrepancies"] if d["dataset"] == "road_motor_vehicles_and_transfers")
+    assert absent["note"].count("transferred_vehicles_") == 9
+    assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "variable_metadata.rows"}
+    coverage = {s["source_id"]: len(s["province_coverage"]) for s in store.sources if s["source_id"].startswith("tuik_pkg:")}
+    assert coverage["tuik_pkg:air_traffic_by_province"] == 51 and coverage["tuik_pkg:agricultural_wages_by_province"] == 35
+    assert coverage["tuik_pkg:opera_and_ballet_by_province"] == 6
+    periods = {p for s in store.sources if s["source_id"].startswith("tuik_pkg:") for p in s["reference_periods"] if "-" in p}
+    assert periods == MULTI_YEAR | {"1927-2025"}
+    assert len(audit["not_province_level"]) == 11
+    assert next(r for r in report if r["adapter"] == "legacy_ankara_extracts")["status"] == "loaded"
+
+
+def _v1_findings(store, report, audit):
+    assert audit["files"]["total"] == 71 and audit["files"]["long_format"] == 33 and audit["files"]["wide"] == 33
+    c = audit["counts"]
+    assert (c["datasets"], c["long_rows"], c["indicators"], c["variable_metadata_indicators"]) == (33, 431_071, 568, 577)
+    assert (c["blank_values"], c["multi_year_rows"], c["rejected_rows"], c["duplicate_keys_conflicting"]) == (20_431, 1_923, 0, 0)
+    assert c["province_coverage_distribution"] == {"81": 30, "51": 1, "35": 1, "6": 1}
+    assert c["control_cells"] + c["context_observations"] == 431_071
+    assert audit["wide_files"] == {"verified": 33, "cells_compared": 431_071, "mismatches": 0, "unmatched_files": []}
+    claims = audit["documentation_claims"]["claims"]
+    assert claims["long_rows"] == 411_132 and claims["indicators"] == 577
+    absent = next(d for d in audit["discrepancies"] if d["dataset"] == "road_motor_vehicles_and_transfers")
+    assert absent["note"].count("transferred_vehicles_") == 9
+    assert {d["field"] for d in audit["discrepancies"]} == {"variable_metadata", "README.indicators", "README.long_rows",
+                                                            "variable_metadata.rows"}
+    coverage = {s["source_id"]: len(s["province_coverage"]) for s in store.sources if s["source_id"].startswith("tuik_pkg:")}
+    assert coverage["tuik_pkg:air_traffic_by_province"] == 51 and coverage["tuik_pkg:agricultural_wages_by_province"] == 35
+    assert coverage["tuik_pkg:opera_and_ballet_by_province"] == 6
+    periods = {p for s in store.sources if s["source_id"].startswith("tuik_pkg:") for p in s["reference_periods"] if "-" in p}
+    assert periods == MULTI_YEAR
+    assert len(audit["not_province_level"]) == 10
+    assert next(r for r in report if r["adapter"] == "legacy_ankara_extracts")["status"] == "loaded"
     absent = next(d for d in audit["discrepancies"] if d["dataset"] == "road_motor_vehicles_and_transfers")
     assert absent["note"].count("transferred_vehicles_") == 9
     coverage = {s["source_id"]: len(s["province_coverage"]) for s in store.sources if s["source_id"].startswith("tuik_pkg:")}

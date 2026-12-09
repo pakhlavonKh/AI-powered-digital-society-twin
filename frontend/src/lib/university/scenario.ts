@@ -77,6 +77,7 @@ export function validateScenario(c: ScenarioConfig, catalogue: RegistryCatalogue
   }
   const maxCohort = caps?.limits.max_cohort_size ?? Infinity;
   if (!Number.isInteger(c.cohort.size) || c.cohort.size < 1) out.push(err("cohort_size_invalid", "Candidate count must be a whole number of at least 1.", "cohort.size"));
+  else if (c.cohort.size < (caps?.limits.min_cohort_size ?? 1)) out.push(err("cohort_size_too_small", `Candidate count must be at least ${caps!.limits.min_cohort_size} for this data source.`, "cohort.size"));
   else if (c.cohort.size > maxCohort) out.push(err("cohort_size_too_large", `Candidate count must be at most ${maxCohort.toLocaleString("en-GB")} for this data source.`, "cohort.size"));
   if (!Number.isSafeInteger(c.cohort.seed) || c.cohort.seed < 0) out.push(err("cohort_seed_invalid", `Cohort seed must be a whole number from 0 to ${MAX_SEED}.`, "cohort.seed"));
   if (!Number.isSafeInteger(c.seed) || c.seed < 0) out.push(err("seed_invalid", `Simulation seed must be a whole number from 0 to ${MAX_SEED}.`, "seed"));
@@ -118,6 +119,19 @@ export function validateScenario(c: ScenarioConfig, catalogue: RegistryCatalogue
   const notOffered = included.length - offered.length;
   if (notOffered > 0) out.push(info("not_offered", `${notOffered} included program(s) have no ${c.admission_year} admission row and are left out (absence is not zero capacity).`));
   if (offered.length === 0 && c.included_university_keys?.length !== 0) out.push(err("no_programs", `No included program has a ${c.admission_year} admission row. Choose another year or institution.`));
+  if (c.scale_quotas_to_cohort !== undefined && offered.length > 0 && Number.isInteger(c.cohort.size) && c.cohort.size > 0) {
+    // API runs: estimate seats before the adjustment. Scaling keeps at least one seat per open program.
+    const open = offered.filter((p) => (c.program_quota_overrides[p.program_code] ?? yearRows.get(p.program_id)?.quota ?? 0) > 0);
+    const reported = open.reduce((sum, p) => sum + (c.program_quota_overrides[p.program_code] ?? yearRows.get(p.program_id)?.quota ?? 0), 0);
+    const seats = c.scale_quotas_to_cohort ? Math.max(open.length, Math.min(reported, Math.round(c.cohort.size * 0.86))) : reported;
+    if (seats * (1 + Math.max(0, c.quota_adjustment_pct) / 100) >= c.cohort.size) {
+      out.push(warn("seats_exceed_candidates",
+        `About ${seats.toLocaleString("en-GB")} seats for ${c.cohort.size.toLocaleString("en-GB")} candidates: nearly every eligible candidate will be placed, so quota changes will show little effect.`,
+        "cohort.size", c.scale_quotas_to_cohort
+          ? `Scaling keeps at least one seat in each of the ${open.length.toLocaleString("en-GB")} open programs. Select fewer institutions or raise the candidate count above that.`
+          : "Turn on quota scaling, select fewer institutions, or raise the candidate count."));
+    }
+  }
   if (cohortSnapshot !== null && cohortSnapshot !== c.registry_snapshot_id) {
     out.push(err("cohort_snapshot_mismatch", `The candidate cohort's preferences reference snapshot ${cohortSnapshot}, not ${c.registry_snapshot_id}. Use a matching cohort.`, "cohort"));
   }

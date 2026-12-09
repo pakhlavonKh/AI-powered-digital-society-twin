@@ -9,7 +9,7 @@ import {
   type ProgramYearRow,
   type SortDirection,
 } from "./types";
-import { scholarshipKind } from "./labels";
+import { scholarshipKind, universityName } from "./labels";
 import { compareText, foldTr } from "./util";
 
 export const PROGRAM_PAGE_SIZE = 25;
@@ -126,7 +126,7 @@ export function programFacets(catalogue: RegistryCatalogue): ProgramFacets {
   const uniById = new Map(catalogue.universities.map((u) => [u.university_id, u]));
   const programs = catalogue.programs;
   const unis = programs.map((p) => uniById.get(p.university_id)).filter((u): u is NonNullable<typeof u> => !!u);
-  const names = new Map(catalogue.universities.map((u) => [u.university_key, u.name_original]));
+  const names = new Map(catalogue.universities.map((u) => [u.university_key, universityName(u)]));
   const cities = catalogue.universities.some((u) => u.city !== null) ? facet(catalogue.universities.map((u) => u.city)) : [];
   return {
     years: [...catalogue.snapshot.admission_years],

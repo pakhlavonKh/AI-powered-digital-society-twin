@@ -9,7 +9,10 @@ root table (province × age group × sex) for a year not after the reference yea
    the seed. Cells that receive no record are collapsed into the nearest allocated band of the same
    sex for weighting, and every collapse is recorded.
 2. **Exact age**: uniform within the five-year band (ASSUMED); the open 90+ band is top-coded at 90.
-3. **Attributes**, in dependency order, from ``model.ATTRIBUTES`` (see that module for evidence levels).
+3. **Attributes**, in dependency order, from ``model.ATTRIBUTES`` (see that module for evidence levels). Attributes
+   published per province by sex only (marital status, education) are fitted by IPF per sex; when national age seeds
+   are supplied (``age_seeds``) the IPF starts from the national age × sex × category structure instead of a flat
+   seed, so the age relationship is kept while the province margins are matched exactly (see ``age_seeds``).
 4. **Weights**: design weight = cell population ÷ cell records; then raking to every province-level
    control table used, so weighted estimates reproduce the controls up to the reported tolerance.
 
@@ -26,6 +29,7 @@ from dataclasses import dataclass, field
 from societytwin.common import canonical_hash, utc_now
 from societytwin.national import GENERATOR_VERSION
 from societytwin.national import geography as geo
+from societytwin.national.age_seeds import AgeSeeds
 from societytwin.national.constraints import RULES, structural_zero
 from societytwin.national.controls import TABLE_KINDS, ControlStore, Selection
 from societytwin.national.dependencies import DependencyRegistry, RegistryError, load_registry
@@ -95,7 +99,8 @@ def _root(store: ControlStore, p: geo.Province, year: int) -> Selection | None:
     return sel if sel and sel.geo_level == "province" else None
 
 
-def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_counts: dict) -> dict:
+def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_counts: dict,
+                  seeds: AgeSeeds | None = None) -> dict:
     """For one attribute and province: chosen source, per (age_group, sex) category weights, and provenance."""
     vocab = VOCABULARIES[spec.attribute]
     for option in spec.options:
@@ -107,6 +112,7 @@ def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_co
         counts = sel.counts()
         cond: dict[tuple[str, str], list[float]] = {}
         diagnostics: dict = {}
+        use_seed = False
         if option.method == "conditional_age_sex":
             for band in AGE_GROUPS:
                 for sex in SEXES:
@@ -117,29 +123,43 @@ def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_co
         elif option.method == "ipf_sex":
             bands = [b for b in AGE_GROUPS if _universe_fraction(b, min_age) > 0]
             diagnostics["ipf"] = {}
-            # With structural zeros the fit runs over single years of age (band population spread uniformly over its
-            # ages, the same assumption as the exact-age draw), so that a zero at an exact age inside a band (e.g. higher
-            # education below 18 in the 15–19 band) is part of the fit instead of removing fitted mass at draw time.
-            if spec.structural_zeros:
+            use_seed = seeds is not None and seeds.supports(spec.attribute)
+            # With structural zeros or an age seed the fit runs over single years of age (band population spread
+            # uniformly over its ages, the same assumption as the exact-age draw), so that a zero at an exact age inside
+            # a band (e.g. higher education below 18 in the 15–19 band, or widowhood at 15) is part of the fit instead of
+            # removing fitted mass at draw time.
+            single_year = spec.structural_zeros or use_seed
+            if single_year:
                 units = [(b, a) for b in bands for a in _band_ages(b) if a >= min_age]
             else:
                 units = [(b, None) for b in bands]
+            seed_rows_missing = 0
             for sex in SEXES:
                 rows = [root_counts.get((b, sex), 0.0) * (_universe_fraction(b, min_age) if a is None else 1 / len(_band_ages(b)))
                         for b, a in units]
                 cols = [counts.get((sex, c), 0.0) for c in vocab.codes]
                 if sum(rows) <= 0 or sum(cols) <= 0:
                     continue
-                seed = [[(0.0 if spec.structural_zeros and structural_zero(spec.attribute, c, a) else 1.0)
-                         for c in vocab.codes] for b, a in units]
+                seed = []
+                for b, a in units:
+                    base = seeds.row(spec.attribute, sex, a, vocab.codes) if use_seed and a is not None else None
+                    if use_seed and (base is None or math.fsum(base) <= 0):
+                        seed_rows_missing += 1
+                        base = None
+                    seed.append([(0.0 if spec.structural_zeros and structural_zero(spec.attribute, c, a)
+                                  else (base[j] if base is not None else 1.0)) for j, c in enumerate(vocab.codes)])
                 fit = ipf_2d(rows, cols, seed)
                 diagnostics["ipf"][sex] = {"converged": fit.converged, "iterations": fit.iterations,
                                            "max_abs_residual": fit.max_abs_residual, "column_scale": fit.column_scale,
-                                           "rows": "single_year_age" if spec.structural_zeros else "age_group"}
+                                           "rows": "single_year_age" if single_year else "age_group",
+                                           "seed": "national_age_seed" if use_seed else "flat"}
                 for (b, a), row in zip(units, fit.table):
                     cond[(b, sex) if a is None else (b, sex, a)] = row
             evidence = Evidence.MARGINAL_INFERENCE
             conditioning, unobserved = ["sex"], ["age_group"]
+            if use_seed:
+                conditioning, unobserved = ["age", "sex"], []
+                diagnostics["age_seed"] = dict(seeds.provenance(spec.attribute), rows_without_seed=seed_rows_missing)
         else:
             weights = [counts.get((c,), 0.0) for c in vocab.codes]
             for band in AGE_GROUPS:
@@ -149,6 +169,12 @@ def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_co
             evidence = Evidence.MARGINAL_INFERENCE
             conditioning, unobserved = [], ["age_group", "sex"]
         limitations = list(meta.limitations)
+        if option.method == "ipf_sex" and use_seed:
+            limitations.append(
+                f"The relationship of {spec.attribute.replace('_', ' ')} with age is taken from the national "
+                f"{seeds.calibration_year} age × sex structure (Eurostat {seeds.provenance(spec.attribute)['dataset']}, "
+                "supplied by TÜİK) and fitted to this province's sex × category table by IPF; the province's own age "
+                "pattern is not observed and may differ from the national one.")
         if unobserved:
             readable = {"age_group": "age", "sex": "sex"}
             limitations.append(f"The joint distribution of {spec.attribute.replace('_', ' ')} with "
@@ -168,6 +194,8 @@ def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_co
                            "unobserved_joint_with": unobserved, "universe_min_age": min_age, "universe_note": meta.universe_note,
                            "outside_universe": f"'{NOT_APPLICABLE}' below age {min_age} ({Evidence.RULE_CONSTRAINED})" if min_age else None,
                            "structural_zeros": spec.structural_zeros and option.method == "ipf_sex",
+                           "single_year_rows": option.method == "ipf_sex" and (spec.structural_zeros or use_seed),
+                           "age_seed": diagnostics.get("age_seed"),
                            "limitations": limitations, "diagnostics": diagnostics},
         }
     later = sorted({y for o in spec.options for y in store.later_years_only(o.table_id, p, year)})
@@ -224,7 +252,8 @@ def _cell_allocation(root_counts: dict, n: int) -> tuple[dict, list[dict], dict]
     return alloc, collapsed, targets
 
 
-def generate(store: ControlStore, config: GenerationConfig, *, registry: DependencyRegistry | None = None) -> GeneratedPopulation:
+def generate(store: ControlStore, config: GenerationConfig, *, registry: DependencyRegistry | None = None,
+             age_seeds: AgeSeeds | None = None) -> GeneratedPopulation:
     if not 1 <= config.synthetic_size <= MAX_SIZE:
         raise GenerationError(f"synthetic_size must be within 1..{MAX_SIZE}")
     try:
@@ -237,6 +266,9 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
             raise RegistryError('national_age_marital_seed_v1 requires provinces=(06,), reference_year=2025 and calibration enabled')
     except RegistryError as exc:
         raise GenerationError(str(exc)) from exc
+    if strategy and age_seeds is not None:
+        raise GenerationError("The opt-in Ankara marital strategy and national age seeds are alternative marital models; "
+                              "use one of them.")
     started = time.perf_counter()
     roots, province_counts, excluded = _allocate_provinces(store, config)
     columns: dict[str, list] = {c: [] for c in COLUMNS}
@@ -259,7 +291,8 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
         try:
             attr = {spec.attribute: (transferred_conditionals(store, p, root, config.reference_year, strategy)
                                     if strategy and spec.attribute == 'marital_status' else
-                                    _conditionals(spec, store, p, config.reference_year, root_counts)) for spec in attributes}
+                                    _conditionals(spec, store, p, config.reference_year, root_counts, age_seeds))
+                    for spec in attributes}
         except RegistryError as exc:
             raise GenerationError(str(exc)) from exc
         profile_id = f"prov-{code}"
@@ -300,6 +333,25 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
                                   "cells": len([k for k in alloc if alloc[k] > 0]), "collapsed_cells": collapsed})
     timings = {"generation_seconds": round(time.perf_counter() - started, 3)}
     manifest = _manifest(store, config, columns, profiles, allocation_report, calibration_report, excluded)
+    if age_seeds is not None:
+        identity = {"seed_version": age_seeds.data["seed_version"], "seed_sha256": age_seeds.sha256,
+                    "calibration_year": age_seeds.calibration_year,
+                    "datasets": {k: {"raw_sha256": v["raw_sha256"], "updated": v["updated"]}
+                                 for k, v in age_seeds.data["sources"].items()}}
+        manifest["source_versions"]["age_seeds"] = identity
+        manifest["config"] = dict(manifest["config"], age_seeds=identity["seed_sha256"])
+        manifest["generator_version"] = manifest["population_version"] = f"{GENERATOR_VERSION}+{identity['seed_version']}"
+        manifest["content_sha256"] = canonical_hash({"record_content_sha256": manifest["content_sha256"], "age_seeds": identity})
+        scope = manifest["scope"]["scope_code"]
+        manifest["population_id"] = (f"pop-{scope}-{config.reference_year}-n{config.synthetic_size}-s{config.seed}-"
+                                     f"as{age_seeds.calibration_year}-{manifest['content_sha256'][:8]}")
+        for node in manifest["dependency_model"]["nodes"]:
+            if node["id"] in ("marital_status", "education_level"):
+                node["age_seed"] = identity
+        for edge in manifest["dependency_model"]["edges"]:
+            if edge["from"] == "age_group" and edge["to"] in ("marital_status", "education_level"):
+                edge["basis"] = (f"National {age_seeds.calibration_year} age × sex structure (Eurostat/TÜİK) as the IPF seed; "
+                                 "fitted to the province's sex × category table. Province age pattern not observed.")
     if strategy:
         identity = {'strategy': strategy.model_dump(mode='json'), 'registry_version': registry.registry_version,
                     'registry_sha256': registry.fingerprint}
@@ -332,11 +384,12 @@ def _draw(name: str, info: dict, band: str, sex: str, age: int, stream: Stream, 
     if age < info["min_age"]:
         return NOT_APPLICABLE
     structural = info["provenance"]["structural_zeros"]
-    weights = info["conditionals"].get((band, sex, age) if structural else (band, sex))
+    single = info["provenance"].get("single_year_rows", structural)
+    weights = info["conditionals"].get((band, sex, age) if single else (band, sex))
     if not weights:
         return None
     codes = info["codes"]
-    key = (name, band, sex, age if structural else None)
+    key = (name, band, sex, age if single else None)
     cum = cache.get(key)
     if cum is None:
         w = [0.0 if structural and structural_zero(name, c, age) else weights[i] for i, c in enumerate(codes)]

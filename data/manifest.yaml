@@ -108,6 +108,73 @@ datasets:
       - Ankara only; the settlement-type split in the same workbook was not extracted
       - Corroborating since the package was added (all 17 values equal the package's)
     held_out: false
+  - id: eurostat:demo_pjanmarsta:TR
+    source: Eurostat (data supplied by TÜİK from the address-based population register ADNKS)
+    title: null
+    title_en: Population on 1 January by age, sex and legal marital status (Türkiye)
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/demo_pjanmarsta?geo=TR&sinceTimePeriod=2018
+    identifier: demo_pjanmarsta (updated 2026-11-26)
+    publication_date: null
+    retrieval_date: '2026-12-04'
+    reference_year: [2022, 2023, 2024, 2025]
+    geography: Türkiye (national)
+    province_coverage: []
+    variables: [single_year_age, sex, legal_marital_status, persons]
+    units: [persons]
+    licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
+    file: data/raw/eurostat/demo_pjanmarsta_TR.json
+    checksum: sha256:00cb6f39e18f5e1fd8d7a1c2f832057d01d96e3b9a34075ff036a41a96bb1485
+    transformations:
+      - 2023 only -> national age x sex x marital seed (python -m societytwin.national build-age-seeds)
+      - 2024 development and 2025 final evaluation in python -m societytwin.survey report
+    limitations:
+      - National only; 1 January of year t equals TÜİK 31 December of year t-1
+    held_out: true
+    roles: {calibration: [2023], development: [2024], evaluation: [2025]}
+  - id: eurostat:lfsa_pgaed:TR
+    source: Eurostat (data supplied by TÜİK from the Household Labour Force Survey)
+    title: null
+    title_en: Population in private households by educational attainment level, sex and age (thousands, Türkiye)
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/lfsa_pgaed?geo=TR&sinceTimePeriod=2018
+    identifier: lfsa_pgaed (updated 2026-10-30)
+    publication_date: null
+    retrieval_date: '2026-12-04'
+    reference_year: [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    geography: Türkiye (national)
+    province_coverage: []
+    variables: [age_band, sex, isced11_group, thousand_persons]
+    units: [thousand persons]
+    licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
+    file: data/raw/eurostat/lfsa_pgaed_TR.json
+    checksum: sha256:21b9b8621b315d7688304fa77b90ed6eaad0f172308fa86b4ad1bdb719b6fc3c
+    transformations:
+      - 2023 only -> national age x sex x ISCED seed; 70-74 derived as Y50-74 minus published bands; 75+ carries 70-74 (ASSUMED)
+    limitations:
+      - Sample survey of private households; ISCED groups only (0-2, 3-4, 5-8); no ages 75+
+    held_out: false
+    roles: {calibration: [2023]}
+  - id: eurostat:edat_lfse_03:TR
+    source: Eurostat (data supplied by TÜİK from the Household Labour Force Survey)
+    title: null
+    title_en: Population by educational attainment level, sex and age (%, Türkiye)
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/edat_lfse_03?geo=TR&sinceTimePeriod=2018
+    identifier: edat_lfse_03 (updated 2026-10-30)
+    publication_date: null
+    retrieval_date: '2026-12-04'
+    reference_year: [2023, 2024, 2025]
+    geography: Türkiye (national)
+    province_coverage: []
+    variables: [age_band, sex, isced11_group, percent]
+    units: [percent]
+    licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
+    file: data/raw/eurostat/edat_lfse_03_TR.json
+    checksum: sha256:e617a8dcf817909d1467706cc2c1ac6f2823d2ec5e51d75ca384e2225a215346
+    transformations:
+      - Evaluation only (2024 development, 2025 final); never used to build anything
+    limitations:
+      - Same survey as the education seed (temporal hold-out, not an independent source)
+    held_out: true
+    roles: {development: [2024], evaluation: [2025]}
   - id: tuik_pkg:agricultural_land_by_province
     source: TÜİK (Turkish Statistical Institute), TÜİK Veri Portalı; team province package
     title: İllere Göre Tarım Alanları (2020-2025)

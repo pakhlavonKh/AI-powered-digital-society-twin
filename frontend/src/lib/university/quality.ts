@@ -33,6 +33,13 @@ export const ISSUE_LABELS: Record<string, string> = {
   totals_do_not_reconcile: "Totals do not reconcile",
   fixture_allocation: "Fixture allocation (illustrative)",
   capacity_unknown: "Capacity unknown",
+  scholarship_tier_not_published: "Scholarship tier not published",
+  // registry-backed placement runs
+  hypothetical_rules: "Hypothetical placement rules",
+  engine_invariants_failed: "Engine invariants failed",
+  quotas_scaled_to_cohort: "Quotas scaled to the synthetic cohort",
+  missing_success_rank: "Success rank not published",
+  missing_tuition: "Tuition not in registry",
   // scenario validation
   fixture_mode: "Demo mode",
   name_required: "Scenario name required",
@@ -43,6 +50,8 @@ export const ISSUE_LABELS: Record<string, string> = {
   year_unsupported: "Unsupported admission year",
   cohort_size_invalid: "Invalid candidate count",
   cohort_size_too_large: "Candidate count too large",
+  cohort_size_too_small: "Candidate count too small",
+  seats_exceed_candidates: "More seats than candidates",
   cohort_seed_invalid: "Invalid cohort seed",
   seed_invalid: "Invalid simulation seed",
   quota_adjustment_out_of_range: "Quota adjustment out of range",

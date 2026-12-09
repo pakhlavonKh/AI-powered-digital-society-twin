@@ -267,6 +267,9 @@ export type CohortManifest = {
   origin: DataOrigin;
   /** Free-text caveats specific to this frontend fixture. */
   fixture_notes?: string[];
+  /** What the candidates' `achievement` value is, and its scale (both synthetic). Absent = the fixture's achievement proxy. */
+  score_label?: string;
+  score_scale?: string;
 };
 
 /** A cohort handoff: manifest, candidates and ranked preferences (the JSON written by `python -m societytwin.candidates`). */
@@ -342,6 +345,11 @@ export type ScenarioConfig = {
   program_quota_overrides: Record<string, number>;
   /** null = every university in the snapshot. */
   included_university_keys: string[] | null;
+  /**
+   * API runs only: scale reported quotas proportionally to the synthetic cohort before the adjustment (each open program
+   * keeps at least one seat), so a small cohort competes for seats as a full applicant pool would. Absent = false.
+   */
+  scale_quotas_to_cohort?: boolean;
 };
 
 export type RunStatus = "pending" | "running" | "completed" | "failed";
@@ -354,7 +362,11 @@ export type PreferenceOutcome =
   | "invalid_reference"
   | "excluded_by_scenario"
   | "capacity_unknown"
-  | "not_reached";
+  | "not_reached"
+  /** The program is closed or has no seats in this scenario (placement engine). */
+  | "program_closed"
+  /** Not eligible for another engine rule; `reason_code` names it. */
+  | "ineligible_other";
 
 export type Assignment = {
   candidate_id: string;
@@ -365,7 +377,7 @@ export type Assignment = {
   reason_code: string | null;
   reason: string | null;
   /** Per-preference outcomes, when the simulation supplies them. */
-  evaluated: { position: number; program_code: string; outcome: PreferenceOutcome }[] | null;
+  evaluated: { position: number; program_code: string; outcome: PreferenceOutcome; reason_code?: string | null }[] | null;
 };
 
 export type ProgramCapacity = {
@@ -421,5 +433,5 @@ export type UniversityCapabilities = {
   execution: { mode: "fixture_preview" | "api" | "unavailable"; detail: string };
   supported_presets: PresetId[];
   unsupported_presets: { preset: PresetId; reason: string }[];
-  limits: { max_cohort_size: number; quota_adjustment_pct: [number, number] };
+  limits: { max_cohort_size: number; min_cohort_size?: number; quota_adjustment_pct: [number, number] };
 };

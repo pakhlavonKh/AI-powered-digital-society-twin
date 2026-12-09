@@ -78,6 +78,10 @@ class PlacementRunRequest(BaseModel):
     compare_baseline: bool = True
     intervention: UniversityPolicyIntervention | None = None
     ruleset: PlacementRuleset | None = None
+    university_keys: list[str] | None = Field(default=None, max_length=500)
+    scale_quotas_to_cohort: bool | None = None
+    label: str | None = Field(default=None, max_length=120)
+    preset: str | None = Field(default=None, pattern=r"^[a-z][a-z_]{1,39}$")
 
 
 class PlacementCompareRequest(BaseModel):
@@ -1162,32 +1166,102 @@ def _resolve_candidate_cohort(
     )
 
 
-def run_placement_workbench(service: NationalService, req: PlacementRunRequest) -> dict[str, Any]:
-    """Execute Milestone 1 central placement (with optional baseline comparison) and persist it."""
-    scenario, intervention = _resolve_scenario_and_intervention(req.scenario_id, req.intervention)
-    if req.snapshot_id or req.admission_year is not None or req.as_of_year is not None or req.strict_temporal:
-        raw_programs, catalog_meta = resolve_university_catalog(
-            service,
-            snapshot_id=req.snapshot_id,
-            admission_year=req.admission_year,
-            as_of_year=req.as_of_year,
-            strict_temporal=req.strict_temporal,
-        )
-        programs, quota_scale_factor, scaling_stats = _scale_quotas_with_stats(raw_programs, req.cohort_size)
-    else:
+def _placement_catalog(service: NationalService, req: PlacementRunRequest) -> tuple[list[ProgramOffering], dict[str, Any], dict[str, Any]]:
+    """Programs for a placement run: a registry snapshot (with temporal guards & university filter) or the demo catalogue."""
+    if not req.snapshot_id and req.admission_year is None and req.as_of_year is None and not req.strict_temporal:
+        if req.university_keys is not None:
+            raise invalid("snapshot_required", "admission_year and university_keys need a registry snapshot_id.")
         programs = build_standalone_demo_programs()
-        catalog_meta = {
-            "catalog_source": "standalone_demo",
+        meta = {
+            "catalog_source": "standalone_demo_catalog",
             "snapshot_id": None,
             "admission_year": 2025,
             "temporal_mode": "ex_post_snapshot",
             "as_of_year": 2025,
             "strict_temporal": False,
             "future_leakage_prevented": False,
+            "programs_loaded": len(programs),
+            "quota_scale_factor": 1.0,
         }
-        quota_scale_factor = 1.0
         scaling_stats = {"unrepresented_open_programs": 0, "seat_allocation_method": "unscaled"}
+        return programs, meta, scaling_stats
 
+    if not req.snapshot_id and (req.university_keys is not None or req.admission_year is not None):
+        raise invalid("snapshot_required", "admission_year and university_keys need a registry snapshot_id.")
+
+    programs, meta = resolve_university_catalog(
+        service,
+        snapshot_id=req.snapshot_id,
+        admission_year=req.admission_year,
+        as_of_year=req.as_of_year,
+        strict_temporal=req.strict_temporal,
+    )
+    meta = {k: v for k, v in meta.items() if k != "programs"}
+    if req.university_keys is not None:
+        wanted = set(req.university_keys)
+        known = {p.university_id for p in programs}
+        unknown = sorted(wanted - known)
+        if unknown:
+            raise invalid("unknown_university", f"University keys not in snapshot '{req.snapshot_id}': {unknown[:5]}")
+        programs = [p for p in programs if p.university_id in wanted]
+        meta["university_keys"] = sorted(wanted)
+        meta["programs_after_university_filter"] = len(programs)
+    if not any(p.status == "open" and p.capacity > 0 for p in programs):
+        raise invalid("no_open_programs", "No selected program has a reported quota for this admission year.")
+
+    should_scale = req.scale_quotas_to_cohort if req.scale_quotas_to_cohort is not None else (req.university_keys is None)
+    if should_scale:
+        overrides = (req.intervention.program_capacity_overrides if req.intervention else None) or None
+        programs, factor, scaling_stats = _scale_quotas_with_stats(programs, req.cohort_size, overrides)
+    else:
+        factor = 1.0
+        scaling_stats = {"unrepresented_open_programs": 0, "seat_allocation_method": "unscaled"}
+    meta["quota_scale_factor"] = factor
+    return programs, meta, scaling_stats
+
+
+def _cohort_payload(cohort) -> dict[str, Any]:
+    """The synthetic applicants a run used, so explorers can show profiles and preferences next to outcomes."""
+    from societytwin.national.geography import UnknownProvince, province
+
+    def _province_name(code: str | None) -> str | None:
+        if not code:
+            return None
+        try:
+            return province(code).name
+        except UnknownProvince:
+            return None
+
+    return {
+        "cohort_id": cohort.cohort_id,
+        "demographic_source": cohort.demographic_source,
+        "source_population_id": cohort.source_population_id,
+        "seed": cohort.seed,
+        "field_provenance": cohort.field_provenance,
+        "data_kind": "synthetic",
+        "candidates": [
+            {
+                "candidate_id": c.candidate_id,
+                "age": c.age,
+                "sex": c.sex,
+                "province_code": c.province_code,
+                "province_name": _province_name(c.province_code),
+                "scores": c.scores,
+                "obp_contribution": c.obp_contribution,
+                "income_band": c.income_band,
+                "max_affordable_tuition": c.max_affordable_tuition,
+                "preferences": list(c.preferences),
+            }
+            for c in cohort.candidates
+        ],
+    }
+
+
+def run_placement_workbench(service: NationalService, req: PlacementRunRequest) -> dict[str, Any]:
+    """Execute Milestone 1 central placement (with optional baseline comparison) and persist it."""
+    scenario, intervention = _resolve_scenario_and_intervention(req.scenario_id, req.intervention)
+    programs, catalog_meta, scaling_stats = _placement_catalog(service, req)
+    quota_scale_factor = float(catalog_meta.get("quota_scale_factor", 1.0))
     use_empirical_priors = bool(req.snapshot_id or len(programs) > 30)
     cohort_exam_year = (
         catalog_meta.get("as_of_year")
@@ -1240,6 +1314,8 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         "demographic_source": cohort.demographic_source,
         "admitted_count": handoff["student_count"],
         "catalog_meta": catalog_meta,
+        "catalog": catalog_meta,
+        "cohort": _cohort_payload(cohort),
         "quota_scale_factor": quota_scale_factor,
         "unrepresented_open_programs": scaling_stats["unrepresented_open_programs"],
         "seat_allocation_method": scaling_stats["seat_allocation_method"],

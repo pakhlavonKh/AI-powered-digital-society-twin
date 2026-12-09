@@ -90,11 +90,11 @@ describe("data sources", () => {
     fetchSpy.mockRestore();
   });
 
-  it("the explorer shows the pending state when the API source is active", async () => {
+  it("the explorer reports parts a partial source does not provide as unavailable", async () => {
     render(<UniversitySourceProvider source={createPendingApiSource()}>
       <ProgramExplorer snapshot={cat.snapshot} state={defaultProgramState(2026)} onChange={() => {}} selected={null} onSelect={() => {}} />
     </UniversitySourceProvider>);
-    expect((await screen.findAllByText(/pending backend integration/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/not available from this data source/)).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Not available in this release/).length).toBeGreaterThan(0);
   });
 

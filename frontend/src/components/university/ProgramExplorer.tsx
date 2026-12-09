@@ -82,7 +82,7 @@ export function ProgramExplorer({ snapshot, state, onChange, selected, onSelect 
             { label: "Admission years", value: `${snapshot.admission_years.join(", ")}${state.year !== null ? ` · ${fmtInt(programsWithoutYear(cat, state.year))} program(s) have no ${state.year} row (not shown; absence is not zero)` : ""}` },
             { label: "Verification", value: cat.snapshot.verification_status },
             { label: "Values shown", value: "Reported quota, placed count and admission rank (success rank of the last placed candidate), as recorded. Quotas are reported indicators, not verified capacities; placed counts are never capped." },
-            { label: "Not in the registry", value: "Minimum admission score (taban puan) and city: the registry schema has no such fields, so they are not shown or estimated." },
+            { label: "Not in the registry", value: "Minimum and maximum admission scores (taban/tavan puan), special quota tracks and the campus city of each program: registry schema v1 has no fields for them, so they are not shown or estimated (only the university's headquarters city is recorded). A backward-compatible extension is proposed in docs/university-registry-schema-v2-proposal.md." },
             { label: "Labels", value: "University and program names are as written in the source. Scholarship, institution-type and language labels are shown in English (hover for the source label); score types use the official ÖSYM codes." },
           ]} />
           <DataQualityPanel records={allRows.length} recordLabel="Program-year records" incomplete={allRows.filter((r) => missingFields(r).length > 0).length}

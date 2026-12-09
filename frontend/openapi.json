@@ -3554,6 +3554,26 @@
         }
       }
     },
+    "/api/v2/validation/accuracy": {
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Accuracy",
+        "description": "Held-out accuracy benchmarks (population and survey) from the latest local report; 'unavailable' if none.",
+        "operationId": "accuracy_api_v2_validation_accuracy_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/populations/{population_id}/validation": {
       "get": {
         "tags": [
@@ -6099,6 +6119,47 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/university-registry/snapshots/{snapshot_id}/catalogue": {
+      "get": {
+        "tags": [
+          "university-registry"
+        ],
+        "summary": "University Registry Catalogue",
+        "description": "Every registry table (universities, programs, admissions, tuition, issues) of one snapshot.",
+        "operationId": "university_registry_catalogue_api_v2_university_registry_snapshots__snapshot_id__catalogue_get",
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Snapshot Id"
             }
           }
         ],
@@ -11543,6 +11604,56 @@
                 "type": "null"
               }
             ]
+          },
+          "university_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "University Keys"
+          },
+          "scale_quotas_to_cohort": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale Quotas To Cohort"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z_]{1,39}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           }
         },
         "additionalProperties": false,

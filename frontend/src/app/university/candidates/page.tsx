@@ -1,11 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { PageHeader } from "@/components/PageHeader";
-import { ErrorState, Loading } from "@/components/States";
+import { ErrorState, Loading, UnavailableState } from "@/components/States";
 import { CandidateExplorer } from "@/components/university/CandidateExplorer";
 import { FixtureNotice, SnapshotGate } from "@/components/university/Gate";
 import { candidateStateFromParams, candidateStateToParams, type CandidateUrlState } from "@/lib/university/candidates";
-import { useRuns, useUniversitySource } from "@/lib/university/context";
+import { uniHref, useRuns, useUniversitySource } from "@/lib/university/context";
 import type { RegistrySnapshot } from "@/lib/university/types";
 import { useUrlParams } from "@/lib/university/urlState";
 import { useApi } from "@/lib/useApi";
@@ -22,6 +23,14 @@ function Explorer({ snapshot }: { snapshot: RegistrySnapshot }) {
   if (runs.error) return <ErrorState error={runs.error} onRetry={runs.reload} what="simulation runs" />;
   if (cohorts.error) return <ErrorState error={cohorts.error} onRetry={cohorts.reload} what="cohorts" />;
   if (!runs.data || !cohorts.data) return <Loading what="cohorts and runs" />;
+  if (source.origin === "api" && runs.data.length === 0) {
+    return (
+      <UnavailableState title="No synthetic candidates yet.">
+        Each placement run generates its own synthetic applicant cohort. Run a scenario in{" "}
+        <Link href={uniHref("/university/scenarios", params.get("snapshot"))}>Scenario Setup</Link> to create one.
+      </UnavailableState>
+    );
+  }
 
   const runParam = params.get("run");
   const runId = runParam === "none" ? null : runParam ?? runs.data[0]?.run_id ?? null;
@@ -41,8 +50,8 @@ export default function CandidatesPage() {
   return (
     <>
       <PageHeader title="Candidates">
-        Explore synthetic candidate profiles, admission scores, preferences, and placement outcomes. These are fictional applicants generated for the
-        placement simulation, not real student records; scores are a synthetic achievement proxy and outcomes come from the selected simulation run.
+        Explore synthetic candidate profiles, scores, preferences, eligibility and placement outcomes. These are fictional applicants generated for the
+        placement simulation, not real student records; their scores are synthetic, not official YKS results, and outcomes come from the selected run.
       </PageHeader>
       <FixtureNotice kind="candidates" />
       <SnapshotGate>{(snapshot) => <Explorer snapshot={snapshot} />}</SnapshotGate>
