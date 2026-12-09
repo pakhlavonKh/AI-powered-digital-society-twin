@@ -264,15 +264,41 @@ class NationalService:
         """Latest locally generated accuracy report (git-ignored), condensed for the Validation page."""
         from societytwin.survey.report import summarize_for_ui
 
+        emp_bundle = self.empirical_bundle_report(refresh=False)
         path = self.settings.state_dir / "benchmarks" / "latest.json"
         if not path.is_file():
-            return {"status": "unavailable",
-                    "reason": "No accuracy report has been generated on this machine. Run: "
-                              "PYTHONPATH=src python -m societytwin.survey report (writes a git-ignored file)."}
+            out: dict = {
+                "status": "unavailable",
+                "reason": "No accuracy report has been generated on this machine. Run: "
+                          "PYTHONPATH=src python -m societytwin.survey report (writes a git-ignored file).",
+            }
+            if emp_bundle.get("status") == "available":
+                out["empirical_handover"] = emp_bundle
+            return out
         try:
-            return summarize_for_ui(json.loads(path.read_text(encoding="utf-8")))
+            res = summarize_for_ui(json.loads(path.read_text(encoding="utf-8")))
+            if emp_bundle.get("status") == "available":
+                res["empirical_handover"] = emp_bundle
+            return res
         except (KeyError, ValueError, TypeError) as exc:
             return {"status": "unavailable", "reason": f"The local accuracy report could not be read ({type(exc).__name__})."}
+
+    def empirical_bundle_report(self, *, refresh: bool = False) -> dict:
+        """Return empirical data bundle checksums, sample sizes, and 2025->2026 backtest metrics."""
+        from societytwin.empirical.audit import run_empirical_bundle_audit
+
+        cache_path = self.settings.state_dir / "benchmarks" / "empirical_bundle_latest.json"
+        if cache_path.is_file() and not refresh:
+            try:
+                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and loaded.get("schema_version") == "empirical-bundle-audit-v1":
+                    return loaded
+            except (OSError, ValueError):
+                pass
+        return run_empirical_bundle_audit(
+            self.settings.repo_root,
+            write_report_path=cache_path if refresh else None,
+        )
 
     def validation(self, population_id: str, province_code: str | None = None) -> dict:
         loaded = self._load(population_id)
@@ -999,12 +1025,27 @@ class NationalService:
         finals = [r for r in outcome.responses if r["is_final"]]
         option_ids = [o.id for o in d.task.options]
         eff_reps = max(1, d.execution.repetitions * paraphrase_variants)
+        epistemic_conf = None
+        if d.scenario_ref is not None:
+            try:
+                from scenarios.adapter import get_scenario, scenario_dirs_for_state
+                from scenarios.compiler import assess_prompt_confidence
+
+                search_dirs, _ = scenario_dirs_for_state(self.settings.state_dir)
+                sc_obj = get_scenario(d.scenario_ref.scenario_id, custom_dirs=search_dirs)
+                epistemic_conf = (
+                    sc_obj.policy.parameters.custom_details.get("confidence_assessment")
+                    or assess_prompt_confidence(sc_obj)
+                )
+            except (KeyError, OSError, ValueError):
+                epistemic_conf = None
         agg = aggregate(
             finals,
             members,
             option_ids,
             eff_reps,
             scenario_id=d.scenario_ref.scenario_id if d.scenario_ref else None,
+            epistemic_confidence=epistemic_conf,
         )
         three_engine_cmp = None
         if d.task.response_type == "single_choice" and option_ids:
@@ -1327,21 +1368,44 @@ class NationalService:
 
         return get_university_query_run_workbench(self, run_id)
 
+    def _extra_university_db_paths(self) -> tuple[Path, ...]:
+        primary = self.settings.university_db_path
+        all_paths = self.settings.university_registry_db_paths()
+        if primary is None:
+            return all_paths
+        resolved_primary = primary.resolve() if primary.exists() else primary
+        return tuple(p for p in all_paths if (p.resolve() if p.exists() else p) != resolved_primary)
+
+    def resolve_university_db_path(self, snapshot_id: str | None = None) -> Path:
+        from societytwin.university.service import resolve_university_snapshot_db
+
+        return resolve_university_snapshot_db(
+            self.settings.university_db_path,
+            snapshot_id,
+            extra_db_paths=self._extra_university_db_paths(),
+        )
+
     def list_university_registry_universities(self, snapshot_id: str) -> dict:
         from societytwin.university.service import list_snapshot_universities
 
-        return list_snapshot_universities(self.settings.university_db_path, snapshot_id)
+        return list_snapshot_universities(self.resolve_university_db_path(snapshot_id), snapshot_id)
 
     # ================================================================ read-only university SQLite registry & candidates
     def university_registry_status(self) -> dict:
         from societytwin.university.service import university_registry_status
 
-        return university_registry_status(self.settings.university_db_path)
+        return university_registry_status(
+            self.settings.university_db_path,
+            extra_db_paths=self._extra_university_db_paths(),
+        )
 
     def list_university_registry_snapshots(self) -> dict:
         from societytwin.university.service import list_university_snapshots
 
-        return list_university_snapshots(self.settings.university_db_path)
+        return list_university_snapshots(
+            self.settings.university_db_path,
+            extra_db_paths=self._extra_university_db_paths(),
+        )
 
     def query_university_registry_programs(
         self,
@@ -1356,18 +1420,25 @@ class NationalService:
         from societytwin.university.service import query_university_programs
 
         return query_university_programs(
-            self.settings.university_db_path, snapshot_id, university_key, score_type, degree_level, q, offset, limit
+            self.resolve_university_db_path(snapshot_id),
+            snapshot_id,
+            university_key,
+            score_type,
+            degree_level,
+            q,
+            offset,
+            limit,
         )
 
     def get_university_registry_catalogue(self, snapshot_id: str) -> dict:
         from societytwin.university.service import get_university_catalogue
 
-        return get_university_catalogue(self.settings.university_db_path, snapshot_id)
+        return get_university_catalogue(self.resolve_university_db_path(snapshot_id), snapshot_id)
 
     def get_university_registry_program(self, snapshot_id: str, program_code: str) -> dict:
         from societytwin.university.service import get_university_program
 
-        return get_university_program(self.settings.university_db_path, snapshot_id, program_code)
+        return get_university_program(self.resolve_university_db_path(snapshot_id), snapshot_id, program_code)
 
     def list_university_registry_issues(
         self, snapshot_id: str, severity: str | None = None, review_status: str | None = None, offset: int = 0, limit: int = 100
@@ -1375,13 +1446,14 @@ class NationalService:
         from societytwin.university.service import list_university_issues
 
         return list_university_issues(
-            self.settings.university_db_path, snapshot_id, severity, review_status, offset, limit
+            self.resolve_university_db_path(snapshot_id), snapshot_id, severity, review_status, offset, limit
         )
 
     def preview_university_candidates(self, seed: int = 42, size: int = 50, snapshot_id: str | None = None) -> dict:
         from societytwin.university.service import preview_candidates
 
-        return preview_candidates(self.settings.university_db_path, seed=seed, size=size, snapshot_id=snapshot_id)
+        db_path = self.resolve_university_db_path(snapshot_id) if snapshot_id is not None else self.settings.university_db_path
+        return preview_candidates(db_path, seed=seed, size=size, snapshot_id=snapshot_id)
 
     # ================================================================ Candidate Population v2 pipeline
     def get_candidates_v2_status(self) -> dict:

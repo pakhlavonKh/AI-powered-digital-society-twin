@@ -78,8 +78,8 @@ class _CandidatePriority:
 
     neg_eff_score_q: int
     neg_raw_score_q: int
-    neg_obp_q: int
-    pref_rank_key: int
+    tier3_key: int
+    tier4_key: int
     age_key: int
     terminal_key: str
     candidate_id: str
@@ -129,11 +129,16 @@ def _build_priority(
     else:
         terminal_key = candidate.candidate_id
 
+    if tb.tie_order == "osym_madde_3_2":
+        tier3_key, tier4_key = pref_rank_key, neg_obp
+    else:
+        tier3_key, tier4_key = neg_obp, pref_rank_key
+
     return _CandidatePriority(
         neg_eff_score_q=neg_eff,
         neg_raw_score_q=neg_raw,
-        neg_obp_q=neg_obp,
-        pref_rank_key=pref_rank_key,
+        tier3_key=tier3_key,
+        tier4_key=tier4_key,
         age_key=age_key,
         terminal_key=terminal_key,
         candidate_id=candidate.candidate_id,
@@ -143,10 +148,12 @@ def _build_priority(
 def _deciding_tie_criterion(winner: _CandidatePriority, loser: _CandidatePriority, tb: TieBreakPolicy) -> str:
     if winner.neg_raw_score_q != loser.neg_raw_score_q:
         return "raw_score"
-    if winner.neg_obp_q != loser.neg_obp_q:
-        return "obp_contribution"
-    if winner.pref_rank_key != loser.pref_rank_key:
-        return "preference_rank"
+    tier3_name = "preference_rank" if tb.tie_order == "osym_madde_3_2" else "obp_contribution"
+    tier4_name = "obp_contribution" if tb.tie_order == "osym_madde_3_2" else "preference_rank"
+    if winner.tier3_key != loser.tier3_key:
+        return tier3_name
+    if winner.tier4_key != loser.tier4_key:
+        return tier4_name
     if winner.age_key != loser.age_key:
         return f"age_{tb.age_tie_rule}"
     return f"terminal_{tb.terminal_tie_breaker}"
@@ -170,9 +177,18 @@ def _eligible_special_buckets(
         ),
         "earthquake_affected": bool(cand.is_earthquake_affected),
     }
+    if ruleset.special_quotas_by_institution_type:
+        if prog.university_type == "state":
+            allowed_order = [b for b in ruleset.special_quota_priority_order if b in ("okul_birincisi", "women_34_plus")]
+        elif prog.university_type == "foundation":
+            allowed_order = [b for b in ruleset.special_quota_priority_order if b == "sehit_gazi"]
+        else:
+            allowed_order = []
+    else:
+        allowed_order = list(ruleset.special_quota_priority_order)
     return [
         bucket
-        for bucket in ruleset.special_quota_priority_order
+        for bucket in allowed_order
         if prog.special_quotas.get(bucket, 0) > 0 and flags.get(bucket, False)
     ]
 
@@ -403,6 +419,7 @@ def _build_program_outcomes(
     tie_events: list[TieBreakEvent],
     ruleset: PlacementRuleset,
     *,
+    slot_caps: dict[tuple[str, str], int] | None = None,
     top_k: int = 3,
     pre_dropped_affordability: dict[str, int] | None = None,
 ) -> list[ProgramPlacementOutcome]:
@@ -441,17 +458,19 @@ def _build_program_outcomes(
     outcomes: list[ProgramPlacementOutcome] = []
     for prog in eff_progs_sorted:
         pid = prog.program_id
+        eff_gen_cap = slot_caps.get((pid, "general"), prog.capacity) if slot_caps is not None else prog.capacity
         admitted = slot_heaps.get((pid, "general"), [])
         filled = len(admitted)
-        remaining = max(0, prog.capacity - filled)
-        fill_rate = round(filled / prog.capacity, 4) if prog.capacity > 0 else 0.0
+        remaining = max(0, eff_gen_cap - filled)
+        fill_rate = round(filled / eff_gen_cap, 4) if eff_gen_cap > 0 else 0.0
 
         special_caps: dict[str, int] = {}
         special_filled: dict[str, int] = {}
         if ruleset.special_quotas_enabled and prog.special_quotas:
             for bucket, cap in sorted(prog.special_quotas.items()):
                 if cap > 0:
-                    special_caps[bucket] = int(cap)
+                    eff_cap = slot_caps.get((pid, bucket), int(cap)) if slot_caps is not None else int(cap)
+                    special_caps[bucket] = int(eff_cap)
                     special_filled[bucket] = len(slot_heaps.get((pid, bucket), []))
 
         if admitted:
@@ -476,13 +495,13 @@ def _build_program_outcomes(
                 score_type=prog.score_type,
                 quota_bucket="general",
                 initial_capacity=initial_caps[pid],
-                effective_capacity=prog.capacity,
+                effective_capacity=eff_gen_cap,
                 status=prog.status,
                 filled=filled,
                 remaining_seats=remaining,
                 fill_rate=fill_rate,
                 cutoff_score=cutoff_score,
-                cutoff_is_binding=(prog.capacity > 0 and filled == prog.capacity),
+                cutoff_is_binding=(eff_gen_cap > 0 and filled == eff_gen_cap),
                 highest_score=highest,
                 cutoff_rank=cutoff_rank,
                 applicant_count=len(eligible_applicants[pid]),
@@ -572,6 +591,8 @@ def _run_deferred_acceptance(
     eff_progs_sorted: list[ProgramOffering],
     audits: dict[str, CandidateEligibilityAudit],
     eff_ruleset: PlacementRuleset,
+    *,
+    slot_caps_override: dict[tuple[str, str], int] | None = None,
 ) -> tuple[dict[str, tuple[EligibleChoice, str]], dict[tuple[str, str], list[_WorstFirst]], dict[tuple[str, str], int], list[TieBreakEvent]]:
     """Run Candidate-Proposing DA with fixed-point tie-breaking across general & optional special sub-quotas."""
     cands_by_id = {c.candidate_id: c for c in eff_cands_sorted}
@@ -581,14 +602,16 @@ def _run_deferred_acceptance(
     for p in eff_progs_sorted:
         if p.status != "open":
             continue
-        if p.capacity > 0:
+        gen_cap = slot_caps_override.get((p.program_id, "general"), p.capacity) if slot_caps_override else p.capacity
+        if gen_cap > 0:
             slot_heaps[(p.program_id, "general")] = []
-            slot_caps[(p.program_id, "general")] = p.capacity
+            slot_caps[(p.program_id, "general")] = gen_cap
         if eff_ruleset.special_quotas_enabled and p.special_quotas:
-            for bucket, cap in p.special_quotas.items():
-                if cap > 0:
+            for bucket, raw_cap in p.special_quotas.items():
+                cap = slot_caps_override.get((p.program_id, bucket), int(raw_cap)) if slot_caps_override else int(raw_cap)
+                if cap > 0 or (slot_caps_override is not None and (p.program_id, bucket) in slot_caps_override):
                     slot_heaps[(p.program_id, bucket)] = []
-                    slot_caps[(p.program_id, bucket)] = int(cap)
+                    slot_caps[(p.program_id, bucket)] = max(0, cap)
 
     slot_queues: dict[str, list[tuple[EligibleChoice, str]]] = {}
     held_choice: dict[str, tuple[EligibleChoice, str]] = {}
@@ -763,6 +786,29 @@ def run_placement(
     held_choice, slot_heaps, slot_caps, tie_events = _run_deferred_acceptance(
         eff_cands_sorted, eff_progs_sorted, audits, eff_ruleset
     )
+    if eff_ruleset.unfilled_special_quota_overflow == "okul_birincisi_to_general" and eff_ruleset.special_quotas_enabled:
+        caps_work = dict(slot_caps)
+        for _ in range(25):
+            transferred = False
+            for (pid, bucket), cap in list(caps_work.items()):
+                if bucket != "okul_birincisi" or cap <= 0:
+                    continue
+                filled = len(slot_heaps.get((pid, "okul_birincisi"), []))
+                surplus = cap - filled
+                if surplus > 0:
+                    caps_work[(pid, "okul_birincisi")] = filled
+                    caps_work[(pid, "general")] = caps_work.get((pid, "general"), 0) + surplus
+                    transferred = True
+            if not transferred:
+                break
+            held_choice, slot_heaps, slot_caps, tie_events = _run_deferred_acceptance(
+                eff_cands_sorted,
+                eff_progs_sorted,
+                audits,
+                eff_ruleset,
+                slot_caps_override=caps_work,
+            )
+            caps_work = dict(slot_caps)
     _verify_invariants(
         candidates_sorted=eff_cands_sorted,
         programs_by_id=programs_by_id,
@@ -784,6 +830,7 @@ def run_placement(
         slot_heaps,
         tie_events,
         eff_ruleset,
+        slot_caps=slot_caps,
         top_k=top_k,
         pre_dropped_affordability=pre_dropped_counts,
     )

@@ -50,6 +50,8 @@ def _extract_features(record: Mapping[str, Any], tariff_change_pct: float | None
 
     has_car = 1.0 if car_own is True else (0.0 if car_own is False else (1.0 if inc_norm > 0.45 else 0.0))
     shock = float(tariff_change_pct or 0.0) / 100.0
+    raw_km = record.get("trip_distance_km") if "trip_distance_km" in record else record.get("trip_km")
+    trip_km = float(raw_km) if isinstance(raw_km, (int, float)) else None
 
     return {
         "age": age,
@@ -62,6 +64,7 @@ def _extract_features(record: Mapping[str, Any], tariff_change_pct: float | None
         "inc_norm": max(-1.0, min(1.0, inc_norm)),
         "has_car": has_car,
         "shock": shock,
+        "trip_km": trip_km,
     }
 
 
@@ -90,7 +93,8 @@ def predict_rule_based_choice(
             chosen = norm_map["switch_to_private_car_or_taxi"]
             reason = "High-income car owner shifts marginal trips after >=25% fare rise."
         elif f["is_unemployed"] > 0.5 or f["inc_norm"] < -0.15 or f["is_student"] > 0.5:
-            if f["shock"] >= 0.30 and f["is_urban"] > 0.5 and "switch_to_walking" in norm_map:
+            walkable = f["trip_km"] is None or f["trip_km"] <= 3.0
+            if f["shock"] >= 0.30 and f["is_urban"] > 0.5 and walkable and "switch_to_walking" in norm_map:
                 chosen = norm_map["switch_to_walking"]
                 reason = "Budget-constrained urban resident substitutes short transit trips with walking."
             else:
@@ -132,7 +136,8 @@ def _logit_scores_for_options(
         elif k == "reduce_optional_trips":
             u = 0.35 + 1.9 * max(0.0, f["shock"]) - 0.30 * f["inc_norm"] + 0.40 * f["is_student"] - 0.55 * f["is_senior"]
         elif k == "switch_to_walking":
-            u = -0.35 + 1.15 * max(0.0, f["shock"]) + 0.50 * f["is_urban"] - 0.55 * f["inc_norm"] - 0.60 * f["is_senior"]
+            dist_pen = -0.95 if (f.get("trip_km") is not None and float(f["trip_km"]) > 3.0) else 0.0
+            u = -0.35 + 1.15 * max(0.0, f["shock"]) + 0.50 * f["is_urban"] - 0.55 * f["inc_norm"] - 0.60 * f["is_senior"] + dist_pen
         elif k == "switch_to_private_car_or_taxi":
             u = -1.65 + 1.45 * f["has_car"] + 1.15 * f["inc_norm"] + 1.05 * max(0.0, f["shock"])
         elif k in ("unsure", "other", "neutral"):

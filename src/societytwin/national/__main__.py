@@ -75,6 +75,13 @@ def main(argv: list[str] | None = None) -> int:
     seeds.add_argument("--calibration-year", type=int, default=2023,
                        help="Year used for the seed; later years stay reserved for development and evaluation")
     sub.add_parser("age-seeds-status", help="Show whether age calibration is active, with integrity checks")
+    emp = sub.add_parser("empirical-audit", help="Verify empirical handover checksums, counts, and 2025->2026 backtest")
+    emp.add_argument("--handover-dir", default=None, help="Optional override path to csv_handover/")
+    emp.add_argument("--write-report", action="store_true", help="Write report to state_dir/benchmarks/empirical_bundle_latest.json")
+    osym26 = sub.add_parser("import-osym-2026", help="Import ÖSYM 2026 Tablo-3/4 national CSVs into a local SQLite registry")
+    osym26.add_argument("--handover-dir", default=None, help="Optional override path to csv_handover/")
+    osym26.add_argument("--database", default=None, help="Target SQLite path (defaults to local git-ignored data/processed/osym_national_2026/university_registry.sqlite3)")
+    osym26.add_argument("--seed-from-committed", action="store_true", help="Seed local DB copy from committed registry first")
     sub.add_parser("list", help="List generated populations")
     val = sub.add_parser("validate", help="Print the source-fit validation summary of a population")
     val.add_argument("population_id")
@@ -100,6 +107,31 @@ def main(argv: list[str] | None = None) -> int:
         settings = load_settings()
         print(json.dumps(age_seeds.status(settings.age_seeds_path, settings.age_seeds_enabled,
                                           settings.repo_root / "data" / "raw" / "eurostat"), indent=2))
+        return 0
+    if args.command == "empirical-audit":
+        from societytwin.empirical.audit import run_empirical_bundle_audit
+
+        settings = load_settings()
+        out_path = (settings.state_dir / "benchmarks" / "empirical_bundle_latest.json") if args.write_report else None
+        report = run_empirical_bundle_audit(settings.repo_root, handover_dir=args.handover_dir, write_report_path=out_path)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    if args.command == "import-osym-2026":
+        from societytwin.university.national_importer import COMMITTED_REGISTRY
+        from societytwin.university.osym_2026_national import import_osym_2026_to_sqlite
+
+        settings = load_settings()
+        hdir = settings.repo_root / "data" / "empirical_data" / "csv_handover" if not args.handover_dir else __import__("pathlib").Path(args.handover_dir)
+        db_target = __import__("pathlib").Path(args.database) if args.database else (settings.repo_root / "data" / "processed" / "osym_national_2026" / "university_registry.sqlite3")
+        he_dir = hdir / "tuik_he_employment_2025"
+        res = import_osym_2026_to_sqlite(
+            tablo3_csv=hdir / "osym_2026_tablo3_onlisans.csv",
+            tablo4_csv=hdir / "osym_2026_tablo4_lisans.csv",
+            database_path=db_target,
+            tuik_he_dir=he_dir if he_dir.is_dir() else None,
+            seed_from=(settings.repo_root / COMMITTED_REGISTRY) if args.seed_from_committed else None,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     service = _service()
 

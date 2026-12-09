@@ -228,19 +228,24 @@ def _resolve_v2_registry_snapshot(
     service: NationalService, guide_path: Path | None, requested_snapshot: str | None
 ) -> tuple[str | None, list[dict[str, Any]], str | None]:
     db_path = service.settings.university_db_path
-    if not db_path or not db_path.is_file():
+    try:
+        snaps_payload = service.list_university_registry_snapshots()
+    except Exception:
+        snaps_payload = {"available": False, "items": []}
+    if not snaps_payload.get("available"):
         return None, [], f"University SQLite registry not found at {db_path}."
     if guide_path is None:
         return None, [], "Pre-placement guide CSV (ankara_kilavuz_preplacement_2019_2026.csv) not found."
 
-    uri = db_path.resolve().as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT snapshot_id, source_filename, imported_at, verification_status "
-            "FROM source_snapshots ORDER BY imported_at DESC"
-        ).fetchall()
-    snapshots = [dict(r) for r in rows]
+    snapshots = [
+        {
+            "snapshot_id": s["snapshot_id"],
+            "source_filename": s.get("source_filename"),
+            "imported_at": s.get("imported_at"),
+            "verification_status": s.get("verification_status"),
+        }
+        for s in (snaps_payload.get("items") or [])
+    ]
     if not snapshots:
         return None, [], "No source snapshots found in university SQLite registry."
 
@@ -659,7 +664,7 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
     intel_cohort, intel_diag = enrich_intelligence(econ_cohort, intel_cfg, req.seed)
 
     # Stage 5: Method A catalog load (+ optional stabilization) & ranking
-    db_path = service.settings.university_db_path
+    db_path = service.resolve_university_db_path(snapshot_id)
     assert db_path is not None
     raw_catalog, audit, snap_meta = load_features(
         str(db_path), str(guide_path), snapshot_id, 2026, "2026-07-01", "experimental"

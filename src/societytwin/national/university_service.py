@@ -78,6 +78,7 @@ class PlacementRunRequest(BaseModel):
     compare_baseline: bool = True
     intervention: UniversityPolicyIntervention | None = None
     ruleset: PlacementRuleset | None = None
+    ruleset_preset: Literal["hypothetical_v1", "osym_2026_draft"] | None = None
     university_keys: list[str] | None = Field(default=None, max_length=500)
     scale_quotas_to_cohort: bool | None = None
     label: str | None = Field(default=None, max_length=120)
@@ -296,7 +297,7 @@ def resolve_university_catalog(
     """Load ProgramOffering catalog from a SQLite snapshot if given, else the built-in demo catalog."""
     if snapshot_id:
         return load_programs_from_sqlite_snapshot(
-            service.settings.university_db_path,
+            service.resolve_university_db_path(snapshot_id),
             snapshot_id,
             admission_year=admission_year,
             as_of_year=as_of_year,
@@ -1268,7 +1269,17 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         if catalog_meta.get("future_leakage_prevented") or req.as_of_year is not None
         else catalog_meta.get("admission_year")
     )
-    ruleset = req.ruleset or PlacementRuleset()
+    ruleset = req.ruleset
+    if ruleset is None and req.ruleset_preset == "osym_2026_draft":
+        yaml_path = Path(service.settings.repo_root) / "data" / "empirical_data" / "osym_ruleset" / "osym_kilavuz_ruleset_verified.yaml"
+        if not yaml_path.is_file():
+            raise unavailable(
+                "osym_ruleset_unavailable",
+                f"Requested ruleset_preset='osym_2026_draft', but {yaml_path} is not present.",
+            )
+        ruleset = PlacementRuleset.from_osym_yaml(yaml_path)
+    if ruleset is None:
+        ruleset = PlacementRuleset()
     cohort = _resolve_candidate_cohort(
         service,
         req.population_id,
@@ -1524,7 +1535,7 @@ def calibrate_university_workbench(service: NationalService, req: UniversityCali
     loaded = service._load(req.population_id) if req.population_id else None
     ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
     res = calibrate_preference_smm(
-        service.settings.university_db_path,
+        service.resolve_university_db_path(req.snapshot_id),
         req.snapshot_id,
         req.train_years,
         cohort_size=req.cohort_size,
@@ -1555,7 +1566,7 @@ def backtest_university_workbench(service: NationalService, req: UniversityBackt
     loaded = service._load(req.population_id) if req.population_id else None
     ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
     return backtest_university_placement(
-        service.settings.university_db_path,
+        service.resolve_university_db_path(req.snapshot_id),
         req.snapshot_id,
         train_years=req.train_years,
         calibration_year=req.calibration_year,
@@ -1644,7 +1655,7 @@ def _resolve_retention_catalog(
         return None, 1.0
     from scenarios.placement.models import catalog_fee_scale
 
-    progs, _ = load_programs_from_sqlite_snapshot(service.settings.university_db_path, snapshot_id)
+    progs, _ = load_programs_from_sqlite_snapshot(service.resolve_university_db_path(snapshot_id), snapshot_id)
     return progs, catalog_fee_scale(progs)
 
 

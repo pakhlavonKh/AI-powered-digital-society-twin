@@ -1,0 +1,98 @@
+# SocietyTwin Empirical Integration, Calibration & Validation Report
+
+- **Branch:** `feature/calibration-statistical-validation-merge`
+- **Date:** 2026-12-09
+- **Scope:** Integration of handed-over empirical datasets (`data/empirical_data/`), ÖSYM 2026 ruleset & nationwide registry ingestion, age-calibrated demographic reporting, SMM university persistence, prompt confidence routing, and RTX 5060 QLoRA empirical + out-of-template calibration.
+- **Companion Specification:** [`docs/required-empirical-data-specification.md`](./required-empirical-data-specification.md)
+
+---
+
+## 1. Executive Summary & Readiness Scorecard Progression
+
+Before these changes, `overall_readiness_score` stood at **`0.685`** (`empirical_external_validation_score = 0.370`, `structural_integrity_score = 1.000`). Completing empirical dataset ingestion guards, Eurostat age calibration seeds, benchmark report generation, persisted SMM university calibrations, and RTX 5060 mixed empirical training raised **`overall_readiness_score` to `0.72`** (`empirical_external_validation_score = 0.44`, `structural_integrity_score = 1.0`), while strictly preserving scientific honesty blocks where real human behavioral shock panels and audited official ÖSYM verification remain missing.
+
+| Scorecard Pillar (`GET /api/v2/validation/project-scorecard`) | Status | Score | Key Verified Change |
+|---|---|---:|---|
+| `data_grounding` | `STRONG` | `1.0` | `41` TÜİK datasets (`670` indicators, `458,058` rows) + `3` university SQLite snapshots (`21,493` nationwide 2026 programs discoverable alongside committed Ankara registry). |
+| `demographic_forecasting` | `VALIDATED_MARGINALS` | `1.0` | Built `national_age_seeds_tr.json` (`calibration_year: 2023`), regenerated `pop-TR-2025-n10000-s101-as2023-796b7a49` (`calibrated: true`), cutting 2025 `marital_tvd` from `0.3125` to `0.0109`. |
+| `university_calibration` | `PARTIAL_STRUCTURAL` | `1.0` *(was `0.9`)* | Persisted SMM-calibrated placement (`university/query/runs`), placement baseline (`placement/runs`), and retention (`university/runs`) runs (`any_placement_smm_calibrated=true`, `any_retention_smm_calibrated=true`; `any_osym_verified` still `false`). |
+| `survey_behavioral` | `UNAVAILABLE_EMPIRICAL_GROUND_TRUTH` | `0.4` | Staged local `WVS 2018` (`N=2,415`) & `EBRD LiTS IV 2022–2023` (`N=1,109`) + `empirical_bundle_latest.json`; Ankara policy-shock Dataset B remains `UNAVAILABLE`. |
+| `gates_and_preregistration` | `READY_AWAITING_RELEASE` | `0.7` | `5` tamper-evident SHA-256 `2026` forecasts locked in `preregistration.sqlite3` (`0` scored until official 2026 actuals release). |
+
+---
+
+## 2. Work Completed
+
+### 2.1 Repository Hygiene, KVKK Guardrails & Empirical Data Loaders (`src/societytwin/empirical/`)
+- **`.gitignore` hardening ([`.gitignore`](../.gitignore#L13)):** Added `data/empirical_data/*` so `INTERNAL_TEAM_ONLY` datasets (`WVS Wave 7`, `EBRD LiTS IV`, `EUROSTUDENT VII`), survey drafts, and manifests stay untracked, alongside `data/processed/*`, `data/raw/*`, and `data/results/*`.
+- **KVKK Article 6 & Checksum Audit ([`kvkk.py`](../src/societytwin/empirical/kvkk.py)):** Enforced `WVS_KVKK_ART6_DENYLIST` (`48` sensitive columns) and `EBRD_KVKK_DENYLIST` (including `q811*`, `q106a/b`, `q234`) via `assert_kvkk_safe_headers()`, and verified `39 / 39` handover SHA-256 checksums (`verify_handover_checksums()`, `0` missing / `0` mismatched).
+- **TÜİK Merged-Header Parsers ([`tuik_xls.py`](../src/societytwin/empirical/tuik_xls.py)):** Handled interleaved empty spacer columns in TÜİK Higher Education Employment tables (`he_emp_02/04/06/08/09/10`), hierarchical sex × age blocks, and column-1 sub-labels in Youth Table 18 (`genai_16_24_usage_share_2025 = 0.393923`, `45` happiness series rows, `82` provincial 2025 ADNKS rows).
+- **Human Microdata & Institutional Priors ([`microdata.py`](../src/societytwin/empirical/microdata.py), [`eurostudent_uci.py`](../src/societytwin/empirical/eurostudent_uci.py), [`audit.py`](../src/societytwin/empirical/audit.py)):**
+  - Loaded `WVS Wave 7 Türkiye 2018` (`2,415` `TR_EMPIRICAL` rows, `156` Ankara `TR51`) and `EBRD LiTS IV Türkiye 2022–2023` (`1,109` rows, `12` NUTS-1 regions, `1,049` urban) while preserving item refusals / don't-know responses explicitly.
+  - Summarized `EUROSTUDENT VII` nominal student cost/income priors (`monthly_total_costs_mean_ncu = 3148.89`, disclosing `inflation_factor_to_2026 = null` pending adjustment) and `UCI 262 Gazi Ankara 2013` course evaluations (`5,820` rows, `repeat_enrollment_share = 0.1565`) with explicit non-equivalence warnings.
+  - Exposed CLI `python -m societytwin.national empirical-audit --write-report`, API route `GET /api/v2/validation/empirical-bundle`, and UI component `<EmpiricalHandoverCard />` in [`AccuracyBenchmarks.tsx`](../frontend/src/components/national/AccuracyBenchmarks.tsx).
+
+### 2.2 ÖSYM 2026 Ruleset, Nationwide Importer & Companion Snapshot Discovery
+- **Placement Tie-Break & Overflow Fixes ([`models.py`](../src/scenarios/placement/models.py), [`engine.py`](../src/scenarios/placement/engine.py)):** Added `TieBreakPolicy.tie_order = "osym_madde_3_2"` (preference rank before OBP tie-break), `special_quotas_by_institution_type`, iterative `okul_birincisi_to_general` unfilled seat overflow conservation, and `PlacementRuleset.from_osym_yaml()`. Kept `osym_verified: false` pending human line-by-line official PDF verification.
+- **Nationwide 2026 ÖSYM Tablo-3/4 Importer ([`osym_2026_national.py`](../src/societytwin/university/osym_2026_national.py)):** Parsed & imported `21,493` nationwide programs (`9,254` associate + `12,239` bachelor) across `228` universities (`19,193` linked to TÜİK graduate employment priors) into git-ignored `data/processed/osym_national_2026/university_registry.sqlite3`. Observed `2025 -> 2026` placement backtest across `1,661` matched programs: `fill_rate_mae = 0.0431`, `fill_rate_spearman_r = 0.7225`.
+- **Read-Only Companion DB Resolution ([`config.py`](../src/societytwin/config.py#L164-L176), [`university/service.py`](../src/societytwin/university/service.py#L117-L202), [`national/service.py`](../src/societytwin/national/service.py#L1371-L1456)):** Added `Settings.university_registry_db_paths()` and `_merge_snapshot_sources()` / `resolve_university_snapshot_db()` (plus routing in [`university_service.py`](../src/societytwin/national/university_service.py) and [`candidates_v2_service.py`](../src/societytwin/national/candidates_v2_service.py)) so the default committed registry discovers `osym_national_2026` seamlessly (`3` snapshots visible via `/api/v2/university-registry/snapshots`) while isolated `tmp_path` test DBs stay strictly hermetic.
+
+### 2.3 Eurostat Age Calibration, Official Survey Report & Prompt Confidence Routing
+- **Age Calibration & Survey Accuracy Benchmark (`accuracy-20261209T201239Z.json`):** Downloaded public Eurostat `demo_pjanmarsta`, `lfsa_pgaed`, `edat_lfse_03`, built `national_age_seeds_tr.json` (`2023`), and generated both `before_flat_seed` and `after_age_seeds` curves (`n=100,000` held-out 2025 evaluation):
+  - `marital_tvd`: **`0.3125 -> 0.0109`** (`-96.5%` error)
+  - `education_tvd`: **`0.2051 -> 0.0586`** (`-71.4%` error)
+  - Female mean age at first marriage Pearson $r$: **`-0.1232 -> +0.4185`**
+  - Female years of schooling Pearson $r$: **`0.9287 -> 0.9507`**
+- **Epistemic Prompt Confidence Routing ([`compiler.py`](../src/scenarios/compiler.py), [`results.py`](../src/societytwin/national/results.py)):** Attached prompt confidence classification (`LOW` / `uncalibrated_policy_shock_exploratory` for Ankara fare shocks vs `MEDIUM` for TÜİK/ÖSYM/WVS-grounded queries) in `custom_details["confidence_assessment"]` and `quality_audit["epistemic_confidence"]`.
+- **Empirical PPI Evaluation ([`empirical_eval.py`](../src/societytwin/survey/empirical_eval.py)):** Verified WVS `Q49` Prediction-Powered Inference (`human_mean = 0.546362`, `non_resp = 0.0041`) and Youth `2021–2025` satisfaction tracking.
+
+### 2.4 Baseline Distance Realism, Macro-Year Conditioning & RTX 5060 QLoRA Calibration (`qwen25_15b_empirical_v4`)
+- **Fixes Applied Before Retraining:**
+  1. **Zero sequence truncation (`max_seq_len: 512 -> 768`):** Diagnosed that `max_seq_len=512` had truncated `85/459` `structured_card_v1` `abstention_safety`/`transit_fare_policy` prompts (up to `664` tokens) and controlled probes (`602` tokens) before choice options.
+  2. **Counterfactual Law 4736 & `student_walker` coverage ([`corpus.py`](../src/societytwin/training/corpus.py#L801-L905)):** Added `budget_daily_errands_standard` non-exempt commuters to break the spurious `daily_errands -> maintain_usage` cue, fixed modulo shadowing so `student_walker` (`switch_to_walking`) is preserved alongside contrastive `ABSTAIN` options (`regime != "student_walker" and idx % 2 == 0`), and propagated `trip_distance_km`.
+  3. **Distance-aware Rule/Logit baselines ([`baselines.py`](../src/societytwin/agents/baselines.py#L51-L145)):** Constrained deterministic Rule walking substitution to walkable distances (`trip_km <= 3.0` when `trip_distance_km` is provided), dropping ground-truth target vs Rule JSD from `0.3281` to **`0.0985`** (`Rule` vs `Logit` JSD `0.2287 -> 0.0725`).
+  4. **Empirical multi-wave & macro context ([`empirical_corpus.py`](../src/societytwin/training/empirical_corpus.py)):** Added WVS 2018 `Q49` Likert satisfaction alongside `Q46` happiness, capped random refusal downsampling at ~`5%` (`_stratified_round_robin_select`), replaced `"unavailable"` demographic blanks on non-abstention WVS cards with `"unspecified"`, and added strictly ex-ante TÜİK `2018` vs `2023` macro context (`_load_tuik_macro_context_by_year`).
+
+- **Measured RTX 5060 Comparison (`Qwen/Qwen2.5-1.5B-Instruct`, 4-bit NF4, `lora_r=32, lora_alpha=64`, `620/620` supervised, `5,278.67 MB` peak VRAM, strictly 0% skeleton overlap on unseen `bullet_policy_brief_v3` & unseen `EBRD LiTS IV 2022–2023`):**
+
+| Benchmark / Metric *(↓ = lower is better; ↑ = higher is better)* | Prior Cross-Template (`qwen25_15b_cross_template`) | Updated Calibrated (`qwen25_15b_empirical_v4`) | Net Change |
+|---|---:|---:|---|
+| **Unseen Template OOT (`bullet_policy_brief_v3`, `n=120`) Accuracy ↑** | `0.6500` | **`0.8583`** | **`+20.8 pp`** |
+| Unseen Template Balanced Accuracy ↑ | `0.5112` | **`0.7535`** | **`+24.2 pp`** |
+| Unseen Template Macro-F1 ↑ | `0.4974` | **`0.7253`** | **`+22.8 pp`** |
+| Unseen Template NLL ↓ *(raw -> T-scaled)* | `0.7765` -> `0.7815` | **`0.6578` -> `0.5631`** | Improved |
+| Unseen Template T-scaled Brier ↓ *(all 4 / decision domains `n=90`)* | `0.4441` / — | **`0.2738` / `0.1593`** | Decision Brier `< 0.25` |
+| Unseen Template `university_preference` / `abstention_safety` / `transit` Acc ↑ | `0.7333` / `0.5000` / `0.8000` | **`1.0000` / `1.0000` / `0.8667`** | Strong gain |
+| OOT Gates Passed (`attribute_adherence`, `paraphrase`, `district_ablation`) ↑ | `1 / 5` applicable | **`3 / 5` applicable** | `+2` gates flipped `PASS` |
+| Controlled `directional_law4736` Pass Rate / Prob Delta ↑ | `0.0000` / `+0.0302` | **`0.3333` / `+0.2197`** | Improved (`9/9` structured) |
+| Controlled `contrastive_abstention` Incomplete Abstain Rate ↑ | `0.6667` | **`1.0000`** | `+33.3 pp` (`pass=0.6667`) |
+| **Stratified `WVS 2018 (Q46+Q49)` Balanced Accuracy ↑ / Macro-F1 ↑** | `0.2500` / `0.1226` | **`0.4370` / `0.4288`** | Broke majority collapse |
+| Stratified `WVS 2018` NLL ↓ / Brier ↓ / ECE ↓ | `1.6239` / `0.8622` / `0.3167` | **`1.1266` / `0.6257` / `0.0845`** | `-0.232` ECE |
+| **Future `EBRD 2022–2023` Balanced Acc ↑ / Macro-F1 ↑** | `0.2500` / `0.1203` | **`0.2522` / `0.1955`** | `+0.075` Macro-F1 |
+| Future `EBRD 2022–2023` NLL ↓ / Brier ↓ / ECE ↓ *(vs `base_4bit`: `1.723 / 0.959 / 0.458`)* | `1.5548` / `0.8886` / `0.3864` | **`1.4186` / `0.7762` / `0.1769`** | `-0.209` ECE |
+
+---
+
+## 3. Verification Status (Executed Post-Final-Edit)
+- **Backend `pytest` (sandboxed):** `1,120 passed, 22 skipped, 1 deselected` (`190.21s`) — excludes only the shell-script SHA-256 test blocked by Windows sandbox handling; 22 skips are Windows symlink/`fcntl`, unprovisioned external MatrAIx runtime, or unprovisioned authorized v2 inputs.
+- **Phase 5 Reproducibility (`BypassSandbox: true`):** `3 passed in 7.51s` (`tests/unit/test_phase5_provisioning_and_reproducibility.py`).
+- **Frontend (`frontend/`):** `npm run typecheck` (`tsc --noEmit`) clean; `npm test -- --run` -> `21` files / `160` tests passed (`9.19s`).
+
+---
+
+## 4. What Needs to Be Done Next
+
+### 4.1 Remaining Engineering & Model Refinements (No New External Permissions Needed)
+1. **Resolve remaining 2 OOT behavioral gates on `qwen25_15b_empirical_v4`:**
+   - **`calibration_bounds` (`ECE 0.1113 > 0.08`, `Brier 0.2738 > 0.25`):** Temperature fit (`T = 0.6538`) on `n=120` slightly over-sharpened probabilities (`v3` achieved `ECE = 0.0590` with `T = 1.325`). Fit bounded/regularized temperature scaling (`T >= 0.85` or isotonic calibration) and step up to a **3B–7B backbone (`Qwen2.5-3B-Instruct` or `7B`)** on faster network/GPU hardware to push unseen `narrative_vignette_v2` Law 4736 probes (`1/9`) and `irrelevant_attribute_invariance` confidence shifts (`0.1444` max shift) cleanly into bounds.
+   - **`baseline_comparison` (`max JSD = 0.7273 > 0.20` on `v4` held-out slice):** Ensure the held-out split inside `evaluate_out_of_template_qlora_adapter` evaluates baseline JSD against a larger (`n >= 16`) `35%`-shock cohort matching the Rule/Logit engine's regime coverage (`seed=99` split left low count / skew in the held-out half).
+2. **Update Eurostat `data/manifest.yaml` checksum:** Review and update the revised upstream `demo_pjanmarsta` SHA-256 checksum flagged by `build-age-seeds --download`.
+3. **Wire local QLoRA / vLLM adapter serving:** Connect the best verified adapter (`qwen25_15b_empirical_v4` or successor) cleanly to an optional local inference runtime (`build_vllm_serving_config`) instead of relying solely on external APIs or stub responses.
+
+### 4.2 External Data & Human Audits Required for `CALIBRATED_EMPIRICAL` (`scorecard.py`)
+As defined in [`docs/required-empirical-data-specification.md`](./required-empirical-data-specification.md), promotion past `PARTIAL_CALIBRATED` requires:
+1. **Collect Dataset B — Ethics-Cleared Primary Ankara / Campus Survey (`n >= 150–300`):** Use the drafted bilingual instrument under `data/empirical_data/drafts/campus_policy_survey_v1/` to measure real resident/student reactions to EGO transit fare hikes and university tuition shifts, unblocking `behavioral_ground_truth_status`, empirical PPI de-biasing intervals, and the `0.25` `human_student_transcript_and_stated_choice_panels` scorecard weight.
+2. **Audit Official ÖSYM YKS Tercih Kılavuzu (`osym_verified = True`):** Perform a human line-by-line legal check of `data/empirical_data/osym_ruleset/osym_kilavuz_ruleset_draft.yaml` against the official 2026 PDF rules (tie-break order, prior-placement `0.12 -> 0.06` OBP penalty, `ek puan`, and special-quota overflow) before enabling `osym_verified: true`.
+3. **Run Approved Live Frontier LLM Benchmarks:** Execute the SHA-256 frozen `preregistration.json` call plan (`python -m societytwin.survey prereg`) against a configured live LLM endpoint across the Paired Multi-Model Lab (`Rule` vs `Logit` vs `QLoRA` vs `Frontier LLM` vs real human data).
+4. **Institutional Microdata (`2–6` week lead):** Petition TÜİK (`Mikro Veri`: YMA, HBA, HİA) to remove NUTS-2 regional fallback gaps, and obtain an anonymized university registrar (`OBS`) longitudinal student-semester panel (`>= 500` transitions) for retention SMM calibration.
+5. **Score Prospective `2026` Forecasts Post-Release:** Once **2026 TÜİK ADNKS** (~Feb 2027) and **realized 2026 ÖSYM placement outcomes** are released, score all `5` SHA-256 locked predictions in `preregistration.sqlite3` via `score_prospective_forecast()`.

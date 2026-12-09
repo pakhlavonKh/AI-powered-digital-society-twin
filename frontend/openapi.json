@@ -5687,6 +5687,48 @@
         }
       }
     },
+    "/api/v2/validation/empirical-bundle": {
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "Validation Empirical Bundle",
+        "description": "Inspect staged empirical handover checksums, human microdata counts, and 2025->2026 placement backtests.",
+        "operationId": "validation_empirical_bundle_api_v2_validation_empirical_bundle_get",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/lab/overview": {
       "get": {
         "tags": [
@@ -11436,6 +11478,20 @@
             "title": "Special Quotas Enabled",
             "default": false
           },
+          "special_quotas_by_institution_type": {
+            "type": "boolean",
+            "title": "Special Quotas By Institution Type",
+            "default": false
+          },
+          "unfilled_special_quota_overflow": {
+            "type": "string",
+            "enum": [
+              "none",
+              "okul_birincisi_to_general"
+            ],
+            "title": "Unfilled Special Quota Overflow",
+            "default": "none"
+          },
           "special_quota_priority_order": {
             "items": {
               "type": "string",
@@ -11604,6 +11660,21 @@
                 "type": "null"
               }
             ]
+          },
+          "ruleset_preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hypothetical_v1",
+                  "osym_2026_draft"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleset Preset"
           },
           "university_keys": {
             "anyOf": [
@@ -14722,6 +14793,15 @@
       },
       "TieBreakPolicy": {
         "properties": {
+          "tie_order": {
+            "type": "string",
+            "enum": [
+              "obp_before_choice",
+              "osym_madde_3_2"
+            ],
+            "title": "Tie Order",
+            "default": "obp_before_choice"
+          },
           "use_raw_score": {
             "type": "boolean",
             "title": "Use Raw Score",

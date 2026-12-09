@@ -254,8 +254,10 @@ def validate_kvkk_compliance(record: GroundingCorpusRecord) -> None:
         raise KVKKComplianceError(
             f"Record {record.record_id!r} contains KVKK Art. 6 special-category attributes: {forbidden_present}"
         )
-    if not record.provenance.get("synthetic", False):
-        raise KVKKComplianceError(f"Record {record.record_id!r} must be explicitly tagged synthetic=True.")
+    if not (record.provenance.get("synthetic", False) or record.provenance.get("empirical_kvkk_safe", False)):
+        raise KVKKComplianceError(
+            f"Record {record.record_id!r} must be explicitly tagged synthetic=True or empirical_kvkk_safe=True."
+        )
     for field_name, text in (
         ("user_prompt", record.user_prompt),
         ("rationale", record.rationale),
@@ -796,8 +798,15 @@ def _build_transit_fare_records(
         else {}
     )
 
-    # 5 balanced behavioral regimes matching Law 4736, budget elasticity, car switch, and short-hop walking.
-    regimes = ("senior_law4736", "budget_commuter", "student_walker", "high_income_car", "essential_low_shock")
+    # 6 balanced behavioral regimes matching Law 4736 (ceteris paribus), budget elasticity, car switch, and short-hop walking.
+    regimes = (
+        "senior_law4736",
+        "budget_commuter",
+        "budget_daily_errands_standard",
+        "student_walker",
+        "high_income_car",
+        "essential_low_shock",
+    )
 
     for idx in range(max_records):
         template_family = families[idx % len(families)]
@@ -805,7 +814,7 @@ def _build_transit_fare_records(
         districts = _DISTRICTS_BY_PROVINCE.get(pcode, ("Merkez",))
         district = districts[int(rng.integers(0, len(districts)))]
         regime = regimes[idx % len(regimes)]
-        use_abstain_contrast_options = (idx % 3 == 0)
+        use_abstain_contrast_options = (regime != "student_walker" and idx % 2 == 0)
         option_ids = list(contrast_option_ids if use_abstain_contrast_options else base_option_ids)
 
         if regime == "senior_law4736":
@@ -856,6 +865,19 @@ def _build_transit_fare_records(
             trip_km = float(round(rng.uniform(0.8, 2.2), 1))
             trip_purpose = "short_urban_hop"
             raw_probs = [0.04, 0.08, 0.02, 0.86]
+        elif regime == "budget_daily_errands_standard":
+            # Counterfactual non-exempt twin matching senior_law4736 trip_purpose & leg to break spurious cues.
+            age = int(rng.integers(32, 61))
+            labour = "employed" if idx % 2 == 0 else "retired"
+            has_car = False
+            inc_q = int(rng.integers(1, 3))
+            income_try = float(rng.integers(12000, 24000))
+            concession_bool = False
+            concession = "standard"
+            fare_pct = float(rng.choice([25.0, 35.0, 40.0]))
+            trip_km = float(round(rng.uniform(3.5, 9.0), 1))
+            trip_purpose = "daily_errands"
+            raw_probs = [0.06, 0.89, 0.02, 0.03]
         else:
             age = int(rng.integers(20, 61))
             labour = "student" if age <= 24 else ("unemployed" if idx % 2 == 0 else "employed")
@@ -878,6 +900,7 @@ def _build_transit_fare_records(
             "concession_eligible": concession_bool,
             "concession_eligibility": concession,
             "urbanicity": "centre",
+            "trip_distance_km": trip_km,
             "transit_fare_change_pct": fare_pct,
         }
         rule_pred = predict_rule_based_choice(member, base_option_ids, tariff_change_pct=fare_pct)

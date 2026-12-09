@@ -233,6 +233,12 @@ def detect_domain_and_category(text: str) -> tuple[str, str]:
     if _has_keyword(text, ("student", "öğrenci", "school", "okul", "university", "üniversite", "burs", "scholarship")):
         return "education", "student_support"
 
+    if _has_keyword(
+        text,
+        ("happiness", "happy", "mutluluk", "life satisfaction", "yaşam memnuniyeti", "trust", "güven", "generative ai", "yapay zeka"),
+    ):
+        return "wellbeing", "attitudinal_indicator"
+
     return "public_policy", "policy_intervention"
 
 
@@ -661,6 +667,108 @@ def compile_scenario_with_llm(prompt: str, model: str | None = None) -> Scenario
         return None
 
 
+_CONFIDENCE_MATRIX: dict[str, dict[str, Any]] = {
+    "demographic_forecast": {
+        "confidence_tier": "HIGH",
+        "ground_truth_status": "calibrated_official_aggregate",
+        "calibrated_datasets": ["tuik_adnks_2025", "tuik_population_by_age_sex", "tuik_age_seeds"],
+        "missing_empirical_anchors": ["tuik_adnks_2026 (due Feb 2027)"],
+        "recommended_uncertainty_method": "Cohort-component + Conformal Quantile Regression (CQR)",
+    },
+    "wellbeing": {
+        "confidence_tier": "MEDIUM",
+        "ground_truth_status": "national_attitudinal_and_tuik_marginals",
+        "calibrated_datasets": [
+            "tuik_lss_2013", "tuik_wbi_2015", "tuik_youth_stats_2025",
+            "wvs_wave7_tr_2018", "ebrd_lits4_tr_2022_2023",
+        ],
+        "missing_empirical_anchors": ["2025_provincial_microdata_yma (NUTS-3 suppressed post-2013)"],
+        "recommended_uncertainty_method": "MRP post-stratification + Prediction-Powered Inference (PPI) + Split Conformal",
+    },
+    "university_placement": {
+        "confidence_tier": "MEDIUM",
+        "ground_truth_status": "calibrated_structural_and_official_outcomes",
+        "calibrated_datasets": [
+            "osym_ankara_2019_2026", "osym_2026_tablo3_onlisans",
+            "osym_2026_tablo4_lisans", "tuik_he_employment_2025", "eurostudent_vii_tr",
+        ],
+        "missing_empirical_anchors": ["yks_preference_panel_D2", "osym_ruleset_human_signoff (osym_verified=false)"],
+        "recommended_uncertainty_method": "Deferred Acceptance + Powell SMM + Split Conformal",
+    },
+    "university_policy": {
+        "confidence_tier": "MEDIUM",
+        "ground_truth_status": "calibrated_structural_and_official_outcomes",
+        "calibrated_datasets": [
+            "osym_ankara_2019_2026", "tuik_he_employment_2025",
+            "eurostudent_vii_tr_2018_2021", "tuik_youth_stats_2025",
+        ],
+        "missing_empirical_anchors": ["university_retention_panel_C", "yks_preference_panel_D2"],
+        "recommended_uncertainty_method": "Multi-semester hazard SMM + parametric bootstrap",
+    },
+}
+
+_DEFAULT_SHOCK_CONFIDENCE: dict[str, Any] = {
+    "confidence_tier": "LOW",
+    "ground_truth_status": "uncalibrated_policy_shock_exploratory",
+    "calibrated_datasets": ["tuik_provincial_context_and_socioeconomic_enrichment"],
+    "missing_empirical_anchors": [
+        "campus_policy_survey_v1 (Dataset B IRB-gated)",
+        "tuik_microdata_hba_yma_hia (665 TL/yr institutional request)",
+    ],
+    "recommended_uncertainty_method": "Rao-Wu cluster bootstrap + paraphrase TVD / multi-model disagreement gate",
+}
+
+
+def assess_prompt_confidence(scenario: ScenarioConfig) -> dict[str, Any]:
+    """Compute machine-readable epistemic confidence metadata for any compiled open prompt."""
+    spec = _CONFIDENCE_MATRIX.get(scenario.policy.category, _DEFAULT_SHOCK_CONFIDENCE)
+    base_tier = str(spec["confidence_tier"])
+    per_question: list[dict[str, Any]] = []
+    has_free_text = any(q.type == "free_text" for q in scenario.questions)
+    for q in scenario.questions:
+        opt_ids = [o.id for o in q.options]
+        has_abstain = any(oid in ("unsure", "abstain", "ABSTAIN") for oid in opt_ids)
+        q_tier = "LOW" if q.type == "free_text" else base_tier
+        per_question.append({
+            "question_id": q.id,
+            "question_type": q.type,
+            "option_count": len(opt_ids),
+            "has_abstention_option": has_abstain,
+            "confidence_tier": q_tier,
+            "abstention_recommended_when": (
+                "Qualitative free-text output lacks finite calibrated option support."
+                if q.type == "free_text"
+                else "Trigger ABSTAIN if paraphrase/option-order TVD > 0.10 or missing covariates exceed threshold."
+            ),
+        })
+
+    effective_tier = "LOW" if (base_tier == "LOW" or has_free_text) else base_tier
+    return {
+        "schema_version": "prompt-confidence-v1",
+        "domain_category": scenario.policy.category,
+        "confidence_tier": effective_tier,
+        "ground_truth_status": spec["ground_truth_status"],
+        "calibrated_datasets": list(spec["calibrated_datasets"]),
+        "missing_empirical_anchors": list(spec["missing_empirical_anchors"]),
+        "recommended_uncertainty_method": spec["recommended_uncertainty_method"],
+        "per_question": per_question,
+        "disclosure": (
+            f"Epistemic tier {effective_tier} ({spec['ground_truth_status']}). "
+            "Demographic baseline marginals are TÜİK-calibrated; policy-shock behavioral elasticities "
+            "without direct Dataset B/C/D2 truth remain exploratory."
+        ),
+    }
+
+
+def _attach_confidence_assessment(scenario: ScenarioConfig) -> ScenarioConfig:
+    assessment = assess_prompt_confidence(scenario)
+    custom = dict(scenario.policy.parameters.custom_details)
+    custom["confidence_assessment"] = assessment
+    params = scenario.policy.parameters.model_copy(update={"custom_details": custom})
+    policy = scenario.policy.model_copy(update={"parameters": params})
+    return scenario.model_copy(update={"policy": policy})
+
+
 def compile_scenario_from_prompt(
     prompt: str,
     model: str | None = None,
@@ -686,9 +794,9 @@ def compile_scenario_from_prompt(
     if not force_heuristic:
         compiled = compile_scenario_with_llm(clean_prompt, model=model)
         if compiled is not None:
-            return compiled
+            return _attach_confidence_assessment(compiled)
 
-    return compile_scenario_from_prompt_heuristic(clean_prompt)
+    return _attach_confidence_assessment(compile_scenario_from_prompt_heuristic(clean_prompt))
 
 
 def compile_university_query(

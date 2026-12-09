@@ -244,3 +244,57 @@ def test_corrupt_sqlite_and_university_engine_regression_guards(make_settings, t
         UniversityPolicyIntervention(aid_budget_change_pct=20.0),
     )
     assert info["aid_allocated"] <= 5000.0 * 1.2 + 1e-6
+
+
+def test_companion_university_snapshot_discovery(tmp_path):
+    from societytwin.university.db import connect, initialize_database
+    from societytwin.university.service import (
+        list_university_snapshots,
+        load_programs_from_sqlite_snapshot,
+        query_university_programs,
+        resolve_university_snapshot_db,
+        university_registry_status,
+    )
+
+    primary = tmp_path / "primary.sqlite3"
+    companion = tmp_path / "companion_2026.sqlite3"
+    initialize_database(primary)
+    initialize_database(companion)
+    with connect(companion) as conn:
+        conn.execute(
+            "INSERT INTO source_snapshots(snapshot_id, source_filename, file_sha256, imported_at, importer_version, verification_status) "
+            "VALUES ('snap-nat-2026', 'osym_2026_tablo4.csv', ?, '2026-12-09T00:00:00Z', 'osym-2026-v1', 'unverified')",
+            ("c" * 64,),
+        )
+        conn.execute(
+            "INSERT INTO universities(university_id, snapshot_id, university_key, name_original, name_normalized, university_type, city) "
+            "VALUES (1, 'snap-nat-2026', 'comp_u', 'Companion State University', 'companion state university', 'Devlet', 'Ankara')"
+        )
+        conn.execute(
+            "INSERT INTO programs(program_id, snapshot_id, university_id, program_code, name_original, degree_level, score_type, source_sheet, source_row) "
+            "VALUES (101, 'snap-nat-2026', 1, '100199999', 'Veri Bilimi', 'Lisans', 'SAY', 'Tablo4', 2)"
+        )
+        conn.execute(
+            "INSERT INTO annual_admissions(program_id, snapshot_id, admission_year, quota, placed_students, success_rank, source_sheet, source_row) "
+            "VALUES (101, 'snap-nat-2026', 2026, 60, 60, 9500, 'Tablo4', 2)"
+        )
+        conn.commit()
+
+    # Without extra_db_paths, primary stays isolated
+    st_iso = university_registry_status(primary)
+    assert st_iso["available"] is True and st_iso["snapshots"] == []
+
+    # With extra_db_paths, companion snapshot appears alongside primary cleanly
+    st = university_registry_status(primary, extra_db_paths=[companion])
+    assert st["available"] is True
+    assert [s["snapshot_id"] for s in st["snapshots"]] == ["snap-nat-2026"]
+
+    listed = list_university_snapshots(primary, extra_db_paths=[companion])
+    assert listed["total"] == 1 and listed["items"][0]["counts"]["programs"] == 1
+
+    resolved = resolve_university_snapshot_db(primary, "snap-nat-2026", extra_db_paths=[companion])
+    assert resolved == companion
+    progs = query_university_programs(resolved, "snap-nat-2026", q="Veri")
+    assert progs["total"] == 1 and progs["items"][0]["program_code"] == "100199999"
+    loaded, _meta = load_programs_from_sqlite_snapshot(resolved, "snap-nat-2026", admission_year=2026)
+    assert len(loaded) == 1 and loaded[0].program_id == "100199999"

@@ -506,6 +506,11 @@ def build_router() -> APIRouter:
     def project_confidence_scorecard(s: S, population_id: str | None = None):
         return s.project_confidence_scorecard(population_id=population_id)
 
+    @r.get("/validation/empirical-bundle", tags=["validation"],
+           description="Inspect staged empirical handover checksums, human microdata counts, and 2025->2026 placement backtests.")
+    def validation_empirical_bundle(s: S, refresh: bool = False):
+        return s.empirical_bundle_report(refresh=refresh)
+
     # ------------------------------------------------------------------ Multi-Model Simulation Lab (MatrAIx x TR)
     @r.get("/lab/overview", tags=["multi-model-lab"],
            description="List strictly separated TR_SYNTHETIC & MATRAIX_REFERENCE cohorts, agents, scenarios, and runs.")

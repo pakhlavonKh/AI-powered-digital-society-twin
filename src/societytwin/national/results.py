@@ -193,7 +193,8 @@ def aggregate(final_rows: list[dict], members: dict[str, dict], option_ids: list
               *, scenario_id: str | None = None, include_rao_wu: bool = True,
               bootstrap_replicates: int = 200, bootstrap_seed: int = 42,
               model_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
-              paraphrase_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None) -> dict:
+              paraphrase_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
+              epistemic_confidence: dict | None = None) -> dict:
     valid = [r for r in final_rows if r["status"] == "ok"]
     status_counts: dict[str, int] = {}
     for r in final_rows:
@@ -250,6 +251,11 @@ def aggregate(final_rows: list[dict], members: dict[str, dict], option_ids: list
         "min_adequate_personas": MIN_ADEQUATE_PERSONAS,
         "low_confidence_subgroup_count": low_conf_subgroups,
         "k5_benchmark_status": _benchmark_summary_for_scenario(scenario_id),
+        "epistemic_confidence": epistemic_confidence or {
+            "confidence_tier": "LOW",
+            "ground_truth_status": "uncalibrated_policy_shock_exploratory",
+            "note": "No validated direct human policy-shock ground truth is attached to this scenario.",
+        },
     }
     return {"overall": overall, "by": groups, "status_counts": status_counts, "valid_responses": len(valid),
             "final_responses": len(final_rows), "quality_audit": quality_audit, "inference_note": INFERENCE_NOTE,

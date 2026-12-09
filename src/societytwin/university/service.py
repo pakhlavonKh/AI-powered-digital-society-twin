@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -93,8 +94,82 @@ def _require_snapshot(conn: sqlite3.Connection, snapshot_id: str) -> dict:
     return dict(row)
 
 
-def university_registry_status(db_path: Path) -> dict:
-    if not db_path.is_file():
+def _merge_snapshot_sources(
+    db_path: Path,
+    extra_db_paths: Sequence[Path] = (),
+) -> tuple[bool, int | None, list[dict]]:
+    """Collect snapshot metadata from primary DB (failing closed on corrupt primary) plus optional companion DBs."""
+    snaps: list[dict] = []
+    seen_ids: set[str] = set()
+    user_ver: int | None = None
+    primary_available = False
+
+    if db_path.is_file():
+        with _open_existing(db_path) as conn:
+            user_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+            for row in _snapshot_rows(conn):
+                snaps.append(row)
+                seen_ids.add(row["snapshot_id"])
+            primary_available = True
+
+    seen_files = {db_path.resolve()} if db_path.exists() else set()
+    companion_available = False
+    for extra in extra_db_paths:
+        if not extra.is_file():
+            continue
+        resolved = extra.resolve()
+        if resolved in seen_files:
+            continue
+        seen_files.add(resolved)
+        try:
+            with _open_existing(extra) as conn:
+                if user_ver is None:
+                    user_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+                for row in _snapshot_rows(conn):
+                    if row["snapshot_id"] not in seen_ids:
+                        snaps.append(row)
+                        seen_ids.add(row["snapshot_id"])
+                companion_available = True
+        except (WorkbenchError, sqlite3.DatabaseError):
+            continue
+
+    return (primary_available or companion_available), user_ver, snaps
+
+
+def resolve_university_snapshot_db(
+    db_path: Path,
+    snapshot_id: str | None = None,
+    *,
+    extra_db_paths: Sequence[Path] = (),
+) -> Path:
+    """Resolve which SQLite registry file owns ``snapshot_id`` (primary first, then optional companion DBs)."""
+    if snapshot_id is None:
+        return db_path
+    first_valid_db: Path | None = None
+    if db_path.is_file():
+        with _open_existing(db_path) as conn:
+            first_valid_db = db_path
+            if conn.execute("SELECT 1 FROM source_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone():
+                return db_path
+    seen_files = {db_path.resolve()} if db_path.exists() else set()
+    for extra in extra_db_paths:
+        if not extra.is_file() or extra.resolve() in seen_files:
+            continue
+        seen_files.add(extra.resolve())
+        try:
+            with _open_existing(extra) as conn:
+                if first_valid_db is None:
+                    first_valid_db = extra
+                if conn.execute("SELECT 1 FROM source_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone():
+                    return extra
+        except (WorkbenchError, sqlite3.DatabaseError):
+            continue
+    return first_valid_db or db_path
+
+
+def university_registry_status(db_path: Path, *, extra_db_paths: Sequence[Path] = ()) -> dict:
+    available, user_ver, snaps = _merge_snapshot_sources(db_path, extra_db_paths)
+    if not available:
         return {
             "available": False,
             "db_path": str(db_path),
@@ -102,9 +177,6 @@ def university_registry_status(db_path: Path) -> dict:
             "snapshots": [],
             "note": "No imported university SQLite registry exists at the configured path yet.",
         }
-    with _open_existing(db_path) as conn:
-        user_ver = conn.execute("PRAGMA user_version").fetchone()[0]
-        snaps = _snapshot_rows(conn)
     return {
         "available": True,
         "db_path": str(db_path),
@@ -114,11 +186,10 @@ def university_registry_status(db_path: Path) -> dict:
     }
 
 
-def list_university_snapshots(db_path: Path) -> dict:
-    if not db_path.is_file():
+def list_university_snapshots(db_path: Path, *, extra_db_paths: Sequence[Path] = ()) -> dict:
+    available, _user_ver, items = _merge_snapshot_sources(db_path, extra_db_paths)
+    if not available:
         return {"available": False, "items": [], "total": 0}
-    with _open_existing(db_path) as conn:
-        items = _snapshot_rows(conn)
     return {"available": True, "items": items, "total": len(items)}
 
 

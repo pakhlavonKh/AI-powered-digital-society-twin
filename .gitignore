@@ -10,6 +10,7 @@ data/populations/*
 data/households/*
 data/results/*
 data/reference_package_k2_v1/
+data/empirical_data/*
 !data/*/.gitkeep
 !data/*/README.md
 

@@ -161,6 +161,20 @@ class Settings:
     def with_overrides(self, **kwargs) -> "Settings":
         return replace(self, **kwargs)
 
+    def university_registry_db_paths(self) -> tuple[Path, ...]:
+        """Return primary university DB plus optional git-ignored national 2026/2025 SQLite DBs when using defaults."""
+        if self.university_db_path is None:
+            return ()
+        primary = Path(self.university_db_path)
+        paths: list[Path] = [primary]
+        default_primary = (self.repo_root / "data" / "processed" / "university" / "university.sqlite3").resolve()
+        if primary.resolve() == default_primary:
+            for folder in ("osym_national_2026", "osym_national_2025"):
+                candidate = self.repo_root / "data" / "processed" / folder / "university_registry.sqlite3"
+                if candidate.is_file():
+                    paths.append(candidate)
+        return tuple(paths)
+
 
 def _load_dotenv_files(*paths: Path) -> None:
     if "PYTEST_CURRENT_TEST" in os.environ or _env_flag("SOCIETYTWIN_DISABLE_DOTENV", False):

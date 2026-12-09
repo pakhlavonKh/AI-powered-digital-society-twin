@@ -34,6 +34,32 @@ def _prereg_db_path(service: NationalService) -> Path:
     return Path(service.settings.state_dir) / "preregistration.sqlite3"
 
 
+def _detect_local_empirical_bundle(service: NationalService) -> dict[str, Any]:
+    """Detect staged KVKK-safe empirical handover files under ``data/empirical_data`` without reading restricted payloads."""
+    emp_root = Path(service.settings.repo_root) / "data" / "empirical_data"
+    handover = emp_root / "csv_handover"
+    assets = {
+        "wvs_wave7_tr": (handover / "wvs_wave7_turkey_2018_kvkk_safe.csv").is_file(),
+        "ebrd_lits4_tr": (handover / "ebrd_lits4_turkey_2022_2023_kvkk_safe.csv").is_file(),
+        "osym_2026_tablo3_onlisans": (handover / "osym_2026_tablo3_onlisans.csv").is_file(),
+        "osym_2026_tablo4_lisans": (handover / "osym_2026_tablo4_lisans.csv").is_file(),
+        "tuik_he_employment_2025": (handover / "tuik_he_employment_2025").is_dir(),
+        "tuik_youth_stats_2025": (handover / "tuik_youth_stats_2025").is_dir(),
+        "eurostudent_vii_tr": (handover / "eurostudent_vii_tr").is_dir(),
+        "uci_262_gazi_ankara": (handover / "uci_262_gazi_ankara_student_eval_2013.csv").is_file(),
+        "osym_2026_ruleset_draft": (emp_root / "osym_ruleset" / "osym_kilavuz_ruleset_verified.yaml").is_file(),
+    }
+    has_micro = bool(assets["wvs_wave7_tr"] or assets["ebrd_lits4_tr"])
+    return {
+        "bundle_present": handover.is_dir(),
+        "national_attitudinal_external_status": "AVAILABLE_LOCALLY" if has_micro else "UNAVAILABLE",
+        "policy_vignette_human_truth_status": "UNAVAILABLE",
+        "available_count": sum(1 for v in assets.values() if v),
+        "total_tracked": len(assets),
+        "assets": assets,
+    }
+
+
 def compute_project_confidence_scorecard(
     service: NationalService,
     *,
@@ -198,9 +224,14 @@ def compute_project_confidence_scorecard(
         and (gpu_bench.get("gates_report") or {}).get("release_decision") == "APPROVED"
     )
 
+    emp_bundle = _detect_local_empirical_bundle(service)
     p4_gaps: list[str] = [
-        "Empirical human survey benchmark validation remains UNAVAILABLE (behavioral traits are ASSUMED/TÜİK-margin constrained).",
+        "Direct Ankara policy vignette human ground truth (Dataset B) remains UNAVAILABLE (WVS 2018 / EBRD 2022-2023 cannot proxy transit fare elasticity).",
     ]
+    if emp_bundle["bundle_present"]:
+        p4_gaps.append(
+            f"Local empirical bundle staged ({emp_bundle['available_count']}/{emp_bundle['total_tracked']} sources incl. WVS-7/EBRD-LiTS4/ÖSYM-2026/TÜİK-58027&58017); live evaluation calibration runs pending."
+        )
     if gpu_bench is None:
         p4_gaps.append("Persona QLoRA vs base-LLM held-out cross-wave evaluation benchmark not yet executed.")
     else:
@@ -367,6 +398,8 @@ def compute_project_confidence_scorecard(
                 "score": round(p4_score, 4),
                 "metrics": {
                     "behavioral_ground_truth_status": "UNAVAILABLE",
+                    "national_attitudinal_external_status": emp_bundle["national_attitudinal_external_status"],
+                    "local_empirical_bundle": emp_bundle,
                     "experiments_count": n_exps,
                     "completed_runs": len(completed_runs),
                     "non_stub_runs": len(live_provider_runs),

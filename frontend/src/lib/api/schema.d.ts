@@ -1551,6 +1551,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/validation/empirical-bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Validation Empirical Bundle
+         * @description Inspect staged empirical handover checksums, human microdata counts, and 2025->2026 placement backtests.
+         */
+        get: operations["validation_empirical_bundle_api_v2_validation_empirical_bundle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/lab/overview": {
         parameters: {
             query?: never;
@@ -3602,6 +3622,17 @@ export interface components {
              * @default false
              */
             special_quotas_enabled: boolean;
+            /**
+             * Special Quotas By Institution Type
+             * @default false
+             */
+            special_quotas_by_institution_type: boolean;
+            /**
+             * Unfilled Special Quota Overflow
+             * @default none
+             * @enum {string}
+             */
+            unfilled_special_quota_overflow: "none" | "okul_birincisi_to_general";
             /** Special Quota Priority Order */
             special_quota_priority_order?: ("okul_birincisi" | "women_34_plus" | "earthquake_affected" | "sehit_gazi")[];
             /** Source Note */
@@ -3650,6 +3681,8 @@ export interface components {
             compare_baseline: boolean;
             intervention?: components["schemas"]["UniversityPolicyIntervention"] | null;
             ruleset?: components["schemas"]["PlacementRuleset"] | null;
+            /** Ruleset Preset */
+            ruleset_preset?: ("hypothetical_v1" | "osym_2026_draft") | null;
             /** University Keys */
             university_keys?: string[] | null;
             /** Scale Quotas To Cohort */
@@ -4700,6 +4733,12 @@ export interface components {
          * @description Explicit, total-order tie-breaking policy for boundary candidates.
          */
         TieBreakPolicy: {
+            /**
+             * Tie Order
+             * @default obp_before_choice
+             * @enum {string}
+             */
+            tie_order: "obp_before_choice" | "osym_madde_3_2";
             /**
              * Use Raw Score
              * @default true
@@ -9385,6 +9424,37 @@ export interface operations {
         parameters: {
             query?: {
                 population_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validation_empirical_bundle_api_v2_validation_empirical_bundle_get: {
+        parameters: {
+            query?: {
+                refresh?: boolean;
             };
             header?: never;
             path?: never;

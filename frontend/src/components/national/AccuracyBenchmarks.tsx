@@ -32,8 +32,18 @@ type HybridResult = {
   bootstrap_interval_check_split0: { coverage_first_option: number | null; mean_width_first_option_pp: number | null };
   gate_adoption?: Record<string, { hybrid: number; baseline: number }>;
 };
+export type EmpiricalHandoverAudit = {
+  schema_version?: string;
+  status: "available" | "unavailable";
+  generated_at: string;
+  checksums?: { passed?: boolean; verified_count?: number; total_entries?: number };
+  osym_ruleset?: { ruleset_id: string; osym_verified: boolean; rule_fidelity: string; tie_order: string } | null;
+  datasets?: Record<string, Record<string, unknown>>;
+  non_equivalence_disclosures?: string[];
+};
+
 export type AccuracyReport =
-  | { status: "unavailable"; reason: string }
+  | { status: "unavailable"; reason: string; empirical_handover?: EmpiricalHandoverAudit }
   | {
       status: "available";
       generated_at: string;
@@ -47,6 +57,7 @@ export type AccuracyReport =
       survey_development: Record<string, Record<string, { mae_pp: number; rmse_pp: number; pearson: number | null; skill_vs_national: number; share_item_splits_beating_national: number }>>;
       hybrid: { results: Record<string, HybridResult>; evidence_labels: Record<string, string> } | null;
       unavailable: { item: string; reason: string }[];
+      empirical_handover?: EmpiricalHandoverAudit;
     };
 
 // ------------------------------------------------------------------------------------------------ helpers
@@ -248,6 +259,39 @@ function HybridSection({ r }: { r: Extract<AccuracyReport, { status: "available"
   );
 }
 
+function EmpiricalHandoverCard({ emp }: { emp?: EmpiricalHandoverAudit }) {
+  if (!emp || emp.status !== "available" || !emp.datasets) return null;
+  const rows = Object.entries(emp.datasets);
+  return (
+    <section className="card stack" aria-labelledby="acc-emp-h">
+      <div className="card-head" style={{ marginBottom: 0 }}>
+        <h2 id="acc-emp-h">Staged Empirical Handover Assets (KVKK-Safe &amp; Non-Equivalence Audited)</h2>
+        <EvidenceBadge kind="measured" />
+      </div>
+      <p className="small muted">
+        Checksums: {emp.checksums?.passed ? `Verified (${emp.checksums.verified_count}/${emp.checksums.total_entries})` : "Unverified"}
+        {emp.osym_ruleset ? ` · ÖSYM Ruleset: ${emp.osym_ruleset.ruleset_id} (verified=${String(emp.osym_ruleset.osym_verified)}, tie=${emp.osym_ruleset.tie_order})` : ""}
+      </p>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Dataset</th><th>Summary metrics</th></tr></thead>
+          <tbody>
+            {rows.map(([name, info]) => (
+              <tr key={name}>
+                <th><code>{name}</code></th>
+                <td className="small"><code>{JSON.stringify(info)}</code></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {emp.non_equivalence_disclosures?.length ? (
+        <ul className="small muted">{emp.non_equivalence_disclosures.map((d) => <li key={d}>{d}</li>)}</ul>
+      ) : null}
+    </section>
+  );
+}
+
 export function AccuracyBenchmarks() {
   const state = useApi("v2:accuracy", (signal) => v2<AccuracyReport>("/validation/accuracy", { signal }));
   if (state.error) return <ErrorState error={state.error} onRetry={state.reload} what="accuracy benchmarks" />;
@@ -255,8 +299,11 @@ export function AccuracyBenchmarks() {
   const r = state.data;
   if (r.status !== "available") {
     return (
-      <section className="card stack" aria-labelledby="acc-h"><div className="card-head" style={{ marginBottom: 0 }}><h2 id="acc-h">Accuracy benchmarks</h2><EvidenceBadge kind="unavailable" /></div>
-        <p className="small">{r.reason}</p></section>
+      <div className="stack">
+        <section className="card stack" aria-labelledby="acc-h"><div className="card-head" style={{ marginBottom: 0 }}><h2 id="acc-h">Accuracy benchmarks</h2><EvidenceBadge kind="unavailable" /></div>
+          <p className="small">{r.reason}</p></section>
+        <EmpiricalHandoverCard emp={r.empirical_handover} />
+      </div>
     );
   }
   return (
@@ -269,6 +316,7 @@ export function AccuracyBenchmarks() {
       <PopulationSection r={r} />
       <SurveySection r={r} />
       <HybridSection r={r} />
+      <EmpiricalHandoverCard emp={r.empirical_handover} />
       <section className="card stack" aria-labelledby="acc-prov-h"><h2 id="acc-prov-h">Data roles, provenance and limitations</h2>
         <dl className="kv">{Object.entries(r.data_roles).map(([role, items]) => (
           <div key={role} style={{ display: "contents" }}><dt>{role.replace(/_/g, " ")}</dt><dd className="small">{items.join(" · ")}</dd></div>))}</dl>

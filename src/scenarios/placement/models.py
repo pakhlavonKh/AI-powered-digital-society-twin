@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import statistics
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -68,6 +69,7 @@ class TieBreakPolicy(BaseModel):
     """Explicit, total-order tie-breaking policy for boundary candidates."""
     model_config = ConfigDict(extra="forbid")
 
+    tie_order: Literal["obp_before_choice", "osym_madde_3_2"] = "obp_before_choice"
     use_raw_score: bool = True
     use_obp: bool = True
     prefer_earlier_choice: bool = False
@@ -96,12 +98,28 @@ class PlacementRuleset(BaseModel):
     )
     tie_break_policy: TieBreakPolicy = Field(default_factory=TieBreakPolicy)
     special_quotas_enabled: bool = False
+    special_quotas_by_institution_type: bool = False
+    unfilled_special_quota_overflow: Literal["none", "okul_birincisi_to_general"] = "none"
     special_quota_priority_order: list[SpecialQuotaBucket] = Field(
         default_factory=lambda: ["okul_birincisi", "sehit_gazi", "women_34_plus", "earthquake_affected"]
     )
     source_note: str | None = Field(default=None, max_length=2000)
     osym_kilavuz_year: int | None = Field(default=None, ge=2000, le=2050)
     source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @classmethod
+    def from_osym_yaml(cls, yaml_path: str | Path) -> PlacementRuleset:
+        """Load a Kılavuz ruleset YAML (e.g. ``osym_kilavuz_ruleset_verified.yaml``)."""
+        import yaml
+
+        raw = yaml.safe_load(Path(yaml_path).read_text(encoding="utf-8"))
+        block = dict(raw.get("placement_ruleset") or raw)
+        tb = dict(block.get("tie_break_policy") or {})
+        tb.setdefault("tie_order", "osym_madde_3_2")
+        block["tie_break_policy"] = tb
+        block.setdefault("special_quotas_by_institution_type", True)
+        block.setdefault("unfilled_special_quota_overflow", "okul_birincisi_to_general")
+        return cls.model_validate(block)
 
     @model_validator(mode="after")
     def _validate_provenance_and_thresholds(self) -> PlacementRuleset:
