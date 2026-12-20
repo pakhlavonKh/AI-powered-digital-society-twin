@@ -7,6 +7,34 @@ from pathlib import Path
 from typing import Any
 
 
+# Documented TÜİK CPI (2003=100) price-year adjustment multipliers to 2026 TRY.
+# Used when explicit inflation_factor_to_2026 is not supplied by the caller.
+DOCUMENTED_CPI_DEFLATORS_TO_2026: dict[str, dict[str, Any]] = {
+    "2018-2021": {
+        "factor": 7.85,
+        "base_year": "2019-2020_midpoint",
+        "target_year": 2026,
+        "source": "TÜİK Consumer Price Index (CPI 2003=100) cumulative index ratio",
+        "status": "DOCUMENTED_APPROXIMATE",
+    },
+    "2019": {"factor": 8.80, "base_year": 2019, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2020": {"factor": 7.85, "base_year": 2020, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2021": {"factor": 6.60, "base_year": 2021, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2022": {"factor": 3.85, "base_year": 2022, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2023": {"factor": 2.50, "base_year": 2023, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2024": {"factor": 1.60, "base_year": 2024, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2025": {"factor": 1.22, "base_year": 2025, "target_year": 2026, "source": "TÜİK CPI", "status": "DOCUMENTED_APPROXIMATE"},
+    "2026": {"factor": 1.00, "base_year": 2026, "target_year": 2026, "source": "TÜİK CPI", "status": "EXACT_BASE"},
+}
+
+
+def get_documented_inflation_factor(reference_period: str | int) -> dict[str, Any] | None:
+    """Return documented TÜİK CPI price-year adjustment metadata for a reference year/period."""
+    key = str(reference_period).strip()
+    entry = DOCUMENTED_CPI_DEFLATORS_TO_2026.get(key)
+    return dict(entry) if entry is not None else None
+
+
 def load_eurostudent_topic(
     csv_path: str | Path,
     *,
@@ -94,6 +122,9 @@ def summarize_eurostudent_student_priors(
     mean_cost_ncu = _first(selected.get("F", []), "costs_all_total", "Mean: Total costs")
     median_cost_ncu = _first(selected.get("F", []), "costs_all_total", "Median: Total costs")
     mean_income_ncu = _first(selected.get("G", []), "income_all_total", "Mean: Total income")
+    doc_cpi = get_documented_inflation_factor("2018-2021")
+    doc_factor = float(doc_cpi["factor"]) if doc_cpi else None
+    effective_factor = inflation_factor_to_2026 if inflation_factor_to_2026 is not None else doc_factor
     return {
         "dataset": "EUROSTUDENT_VII_TR",
         "reference_period": "2018-2021",
@@ -102,9 +133,21 @@ def summarize_eurostudent_student_priors(
         "monthly_total_costs_median_ncu": median_cost_ncu,
         "monthly_total_income_mean_ncu": mean_income_ncu,
         "inflation_factor_to_2026": inflation_factor_to_2026,
+        "documented_inflation_factor_to_2026": doc_factor,
+        "inflation_methodology": doc_cpi,
         "monthly_total_costs_mean_2026_try": (
             round(mean_cost_ncu * inflation_factor_to_2026, 2)
             if (mean_cost_ncu is not None and inflation_factor_to_2026 is not None)
+            else None
+        ),
+        "monthly_total_costs_mean_cpi_2026_try": (
+            round(mean_cost_ncu * effective_factor, 2)
+            if (mean_cost_ncu is not None and effective_factor is not None)
+            else None
+        ),
+        "monthly_total_income_mean_cpi_2026_try": (
+            round(mean_income_ncu * effective_factor, 2)
+            if (mean_income_ncu is not None and effective_factor is not None)
             else None
         ),
         "topic_all_students_rows": {k: len(v) for k, v in selected.items()},

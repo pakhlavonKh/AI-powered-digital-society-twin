@@ -181,6 +181,7 @@ def build_year_evaluation_context(
     cohort_size: int = 240,
     seed: int = 42,
     loaded_population: LoadedPopulation | None = None,
+    candidate_records: list[CandidateRecord] | None = None,
     use_ankara_od_flows: bool = True,
     evidence_dir: Path | None = None,
 ) -> YearEvaluationContext:
@@ -202,7 +203,11 @@ def build_year_evaluation_context(
     cdf_bins, cdf_year = _load_osym_cdf_bins_with_year(str(ev_dir), exam_year=eff_as_of)
     emp_priors = bool(cdf_bins)
 
-    if loaded_population is not None:
+    if candidate_records is not None:
+        if not candidate_records:
+            raise ValueError("candidate_records must not be empty when supplied explicitly.")
+        candidates_out = list(candidate_records)
+    elif loaded_population is not None:
         cohort = build_tuik_anchored_candidates(
             loaded_population,
             scaled_programs,
@@ -213,6 +218,7 @@ def build_year_evaluation_context(
             exam_year=eff_as_of,
             use_ankara_od_flows=use_ankara_od_flows,
         )
+        candidates_out = cohort.candidates
     else:
         cohort = build_standalone_test_cohort(
             scaled_programs,
@@ -222,12 +228,13 @@ def build_year_evaluation_context(
             populate_initial_preferences=False,
             exam_year=eff_as_of,
         )
+        candidates_out = cohort.candidates
 
     return YearEvaluationContext(
         year=admission_year,
         as_of_year=eff_as_of,
         programs=scaled_programs,
-        candidates=cohort.candidates,
+        candidates=candidates_out,
         realized=realized,
         cdf_bins=cdf_bins or None,
         cdf_exam_year=cdf_year,

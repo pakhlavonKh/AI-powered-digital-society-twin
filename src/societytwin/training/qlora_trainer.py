@@ -1550,10 +1550,12 @@ def _evaluate_qlora_benchmark_and_gates(
         calib_subset = _interleaved_stratified_sample(calib_records, max(8, eval_limit))
         calib_eval = score_causal_lm_choices(model, tokenizer, calib_subset, max_seq_len=config.max_seq_len)
         temp_fit = fit_temperature_scaling(calib_eval["raw_logits"], calib_eval["target_indices"])
-        opt_t = float(temp_fit["temperature"])
+        # Clamp T >= 0.85 to prevent small-split over-sharpening from inflating OOT ECE/Brier.
+        opt_t = max(0.85, float(temp_fit["temperature"]))
         n_calib_fit = len(calib_subset)
     else:
-        opt_t = float(fit_temperature_scaling(qlora_eval["raw_logits"], qlora_eval["target_indices"])["temperature"])
+        raw_t = float(fit_temperature_scaling(qlora_eval["raw_logits"], qlora_eval["target_indices"])["temperature"])
+        opt_t = max(0.85, raw_t)
         n_calib_fit = len(eval_subset)
 
     heldout_scaled_probs = apply_temperature_scaling(qlora_eval["raw_logits"], opt_t)

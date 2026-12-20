@@ -73,6 +73,8 @@ class PlacementRunRequest(BaseModel):
     strict_temporal: bool = False
     use_ankara_od_flows: bool = False
     population_id: str | None = Field(default=None, max_length=160)
+    candidate_v2_run_id: str | None = Field(default=None, max_length=128)
+    candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     compare_baseline: bool = True
@@ -257,6 +259,8 @@ class UniversityQueryPlanRequest(BaseModel):
     strict_temporal: bool = False
     use_ankara_od_flows: bool = False
     population_id: str | None = Field(default=None, max_length=160)
+    candidate_v2_run_id: str | None = Field(default=None, max_length=128)
+    candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
@@ -277,6 +281,8 @@ class UniversityQueryRunRequest(BaseModel):
     strict_temporal: bool = False
     use_ankara_od_flows: bool = False
     population_id: str | None = Field(default=None, max_length=160)
+    candidate_v2_run_id: str | None = Field(default=None, max_length=128)
+    candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
@@ -1130,6 +1136,86 @@ def placement_programs_catalog() -> dict[str, Any]:
     }
 
 
+def _resolve_candidate_v2_cohort(
+    service: NationalService,
+    run_id: str,
+    *,
+    method: Literal["method_a", "method_b"] = "method_a",
+):
+    """Build a CandidateCohort directly from a persisted Candidate V2 run without silent replacement."""
+    from scenarios.placement.models import CandidateCohort, CandidateRecord
+
+    row = service.db.candidate_v2_run(run_id, include_candidates=True)
+    if row is None:
+        raise not_found("unknown_candidate_v2_run", f"No candidate v2 run '{run_id}'.")
+    raw_candidates = list(row.get("candidates") or [])
+    if not raw_candidates:
+        raise invalid("empty_candidate_v2_run", f"Candidate v2 run '{run_id}' contains no candidates.")
+
+    records: list[CandidateRecord] = []
+    for item in raw_candidates:
+        cid = str(item.get("candidate_id") or "")
+        if not cid:
+            continue
+        pref_block = item.get(method) or {}
+        if method == "method_b" and not pref_block:
+            raise invalid(
+                "missing_method_b_preferences",
+                f"Candidate v2 run '{run_id}' does not contain Method B preferences for candidate '{cid}'.",
+            )
+        ranked_codes = [
+            str(ch.get("program_code") or "")
+            for ch in (pref_block.get("choices") or [])
+            if ch.get("program_code")
+        ]
+        scores_raw = item.get("scores") or {}
+        scores = {str(k): float(v) for k, v in scores_raw.items() if v is not None}
+        demo = item.get("demographics") or {}
+        econ = item.get("economics") or {}
+        records.append(
+            CandidateRecord(
+                candidate_id=cid,
+                age=int(demo.get("age") or 19),
+                province_code=str(demo.get("home_province") or "06"),
+                sex=demo.get("sex"),
+                education_level=demo.get("educational_background"),
+                scores=scores,
+                raw_scores=dict(scores),
+                ranks={},
+                obp_contribution=float(item.get("obp_contribution") or 0.0),
+                diploma_eligible=True if item.get("diploma_eligible") is None else bool(item.get("diploma_eligible")),
+                income_band=econ.get("income_band") or "middle",
+                liquid_budget=float(econ["liquid_budget_try"]) if econ.get("liquid_budget_try") is not None else None,
+                need_aid_grant=float(econ.get("need_aid_grant_try") or 0.0),
+                max_affordable_tuition=(
+                    float(econ["tuition_ceiling_try"]) if econ.get("tuition_ceiling_try") is not None else None
+                ),
+                preferences=ranked_codes,
+                field_provenance={"candidate_v2_run_id": run_id, "method": method},
+            )
+        )
+    if not records:
+        raise invalid("empty_candidate_v2_run", f"Candidate v2 run '{run_id}' produced no valid placement records.")
+
+    req_meta = row.get("request") or {}
+    return CandidateCohort(
+        cohort_id=f"cv2-{run_id}"[:80],
+        demographic_source="tuik_population" if req_meta.get("population_id") else "standalone_test_fixture",
+        source_population_id=req_meta.get("population_id"),
+        seed=int(row.get("seed") or 42),
+        field_provenance={
+            "candidate_v2": {
+                "run_id": run_id,
+                "method": method,
+                "evidence": "modeled",
+                "silent_replacement": False,
+            },
+            "scores": {"source": "candidate_v2", "evidence": "modeled"},
+        },
+        candidates=records,
+    )
+
+
 def _resolve_candidate_cohort(
     service: NationalService,
     population_id: str | None,
@@ -1280,16 +1366,23 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         ruleset = PlacementRuleset.from_osym_yaml(yaml_path)
     if ruleset is None:
         ruleset = PlacementRuleset()
-    cohort = _resolve_candidate_cohort(
-        service,
-        req.population_id,
-        programs,
-        req.cohort_size,
-        req.seed,
-        empirical_priors=use_empirical_priors,
-        exam_year=cohort_exam_year,
-        use_ankara_od_flows=req.use_ankara_od_flows,
-    )
+    if req.candidate_v2_run_id:
+        cohort = _resolve_candidate_v2_cohort(
+            service,
+            req.candidate_v2_run_id,
+            method=req.candidate_v2_method,
+        )
+    else:
+        cohort = _resolve_candidate_cohort(
+            service,
+            req.population_id,
+            programs,
+            req.cohort_size,
+            req.seed,
+            empirical_priors=use_empirical_priors,
+            exam_year=cohort_exam_year,
+            use_ankara_od_flows=req.use_ankara_od_flows,
+        )
 
     policy_result = run_placement(
         candidates=cohort.candidates,
@@ -1323,6 +1416,9 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         "comparison": comparison_dict,
         "handoff": handoff,
         "demographic_source": cohort.demographic_source,
+        "candidate_source": "candidate_v2" if req.candidate_v2_run_id else "cohort_synth",
+        "candidate_v2_run_id": req.candidate_v2_run_id,
+        "candidate_v2_method": req.candidate_v2_method if req.candidate_v2_run_id else None,
         "admitted_count": handoff["student_count"],
         "catalog_meta": catalog_meta,
         "catalog": catalog_meta,
