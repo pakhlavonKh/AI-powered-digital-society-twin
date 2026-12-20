@@ -288,11 +288,20 @@ def compute_project_confidence_scorecard(
         + (0.15 * (1.0 if integrity_ok else 0.0)),
         4,
     )
+    has_local_attitudinal = emp_bundle.get("national_attitudinal_external_status") == "AVAILABLE_LOCALLY"
     empirical_score = round(
         (0.25 * (1.0 if (controls_built and uni_snapshots > 0) else 0.0))
         + (0.20 * min(1.0, (0.6 if any_pref_calibrated else 0.25) + (0.4 if any_osym_verified else 0.0)))
         + (0.25 * (0.0))  # Institutional retention transcripts & individual stated-choice panels unavailable
-        + (0.20 * (0.35 if live_provider_runs else 0.0))
+        + (
+            0.20
+            * min(
+                1.0,
+                (0.35 if live_provider_runs else 0.0)
+                + (0.20 if has_local_attitudinal else 0.0)
+                + (0.25 if gpu_gates_approved else (0.10 if gpu_bench is not None else 0.0)),
+            )
+        )
         + (0.10 * (1.0 if (prereg_scored > 0 and integrity_ok) else 0.0)),
         4,
     )
