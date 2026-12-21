@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import json
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -737,6 +738,14 @@ def run_placement(
     eff_cands_sorted = sorted(eff_cands, key=lambda c: c.candidate_id)
     eff_progs_sorted = sorted(eff_progs, key=lambda p: p.program_id)
 
+    def _prefs_sha256(cands_seq: list[CandidateRecord]) -> str:
+        payload = [{"candidate_id": c.candidate_id, "preferences": list(c.preferences)} for c in cands_seq]
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+
+    submitted_prefs_sha256 = _prefs_sha256(eff_cands_sorted)
+
     pre_dropped_counts: dict[str, int] | None = None
     top_k = preference_config.top_k_definition if preference_config is not None else 3
     if preference_config is not None and preference_config.enabled:
@@ -756,12 +765,27 @@ def run_placement(
             baseline_ranks=baseline_ranks,
             preference_cache=preference_cache,
         )
+        consumed_prefs_sha256 = _prefs_sha256(eff_cands_sorted)
         intervention_meta = {
             **intervention_meta,
             "preference_model_enabled": True,
+            "preference_mode": "regenerated_behavioral_model",
+            "preference_lists_regenerated": True,
+            "submitted_preferences_sha256": submitted_prefs_sha256,
+            "consumed_preferences_sha256": consumed_prefs_sha256,
             "elasticity_preset": preference_config.elasticity_preset,
             "coefficients_calibrated": preference_config.coefficients_calibrated,
             "top_k_definition": top_k,
+        }
+    else:
+        consumed_prefs_sha256 = submitted_prefs_sha256
+        intervention_meta = {
+            **intervention_meta,
+            "preference_model_enabled": False,
+            "preference_mode": "fixed_list",
+            "preference_lists_regenerated": False,
+            "submitted_preferences_sha256": submitted_prefs_sha256,
+            "consumed_preferences_sha256": consumed_prefs_sha256,
         }
 
     initial_caps = {p.program_id: p.capacity for p in base_progs_sorted}

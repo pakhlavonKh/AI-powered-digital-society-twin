@@ -1,6 +1,240 @@
 """Explicit, loss-aware projection to the existing placement contract."""
 from dataclasses import dataclass
+import hashlib
+import json
+import math
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from .contracts_v2 import Academic, CandidateV2, Circumstances, Demographics, ExamResult, Money, PreferenceChoice, PreferenceList, CohortV2, validate_preference_list
+
+SERIALIZED_V2_ROW_SCHEMA_VERSION = "candidate-v2-serialized-row-v2"
+_VALID_PLATES_CACHE: set[str] | None = None
+
+
+def _valid_plate_codes() -> set[str]:
+    global _VALID_PLATES_CACHE
+    if _VALID_PLATES_CACHE is None:
+        from societytwin.national.geography import _ROWS
+
+        _VALID_PLATES_CACHE = {r[0] for r in _ROWS}
+    return _VALID_PLATES_CACHE
+
+
+class SerializedMoneyV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: float = Field(ge=0.0)
+    currency: str = Field(min_length=3, max_length=3)
+    period: str = Field(min_length=1)
+    reference_period: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_annual_try(self) -> "SerializedMoneyV2":
+        if not math.isfinite(self.amount):
+            raise ValueError("money amount must be finite")
+        if self.currency != "TRY":
+            raise ValueError(f"placement handoff requires currency='TRY', got {self.currency!r}")
+        if self.period != "annual":
+            raise ValueError(f"placement handoff requires period='annual', got {self.period!r}")
+        return self
+
+
+class SerializedExamResultV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    score_type: Literal["TYT", "SAY", "EA", "SÖZ", "DİL", "SOZ", "DIL"]
+    raw_score_type: Literal["TYT", "SAY", "EA", "SOZ", "DIL"] | None = None
+    cycle: int | None = Field(default=None, ge=1900, le=9999)
+    score: float | None = Field(default=None, ge=0.0, le=600.0)
+    placement_score: float | None = Field(default=None, ge=0.0, le=600.0)
+    exam_score: float | None = Field(default=None, ge=0.0, le=600.0)
+    score_kind: Literal[
+        "placement_score",
+        "exam_score",
+        "placement_score_obp_adjusted",
+        "raw_exam_score",
+        "none",
+    ] | None = None
+    observed_national_rank: int | None = Field(default=None, gt=0)
+    estimated_national_rank: int | None = Field(default=None, gt=0)
+    estimated_rank_lower_bound: int | None = Field(default=None, gt=0)
+    estimated_rank_upper_bound: int | None = Field(default=None, gt=0)
+    cohort_rank: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_bounds_and_kind(self) -> "SerializedExamResultV2":
+        for val in (self.score, self.placement_score, self.exam_score):
+            if val is not None and not math.isfinite(val):
+                raise ValueError("exam scores must be finite")
+        if (self.estimated_rank_lower_bound is None) != (self.estimated_rank_upper_bound is None):
+            raise ValueError("estimated rank interval requires both lower and upper bounds")
+        if (
+            self.estimated_rank_lower_bound is not None
+            and self.estimated_rank_upper_bound is not None
+            and self.estimated_rank_lower_bound > self.estimated_rank_upper_bound
+        ):
+            raise ValueError("estimated rank interval bounds are reversed")
+        if (
+            self.score is not None
+            and self.placement_score is None
+            and self.exam_score is None
+            and self.score_kind in (None, "none")
+        ):
+            raise ValueError("numeric score without placement_score/exam_score requires explicit score_kind")
+        return self
+
+    def normalized_score_type(self) -> str:
+        return {"SOZ": "SÖZ", "DIL": "DİL"}.get(self.score_type, self.score_type)
+
+    def resolved_placement_and_raw(self) -> tuple[float | None, float | None]:
+        p_score = self.placement_score
+        r_score = self.exam_score
+        if p_score is None and self.score is not None and self.score_kind in (
+            "placement_score",
+            "placement_score_obp_adjusted",
+        ):
+            p_score = self.score
+        if r_score is None and self.score is not None and self.score_kind in (
+            "exam_score",
+            "raw_exam_score",
+        ):
+            r_score = self.score
+        return p_score, r_score
+
+
+class SerializedDemographicsV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    age: int | None = Field(default=None, ge=0, le=120)
+    age_source_bin: str | None = None
+    sex: Literal["male", "female"] | None = None
+    home_province: str | None = None
+    educational_background: str | None = None
+    applicant_status: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_province(self) -> "SerializedDemographicsV2":
+        if self.home_province is not None:
+            code = self.home_province.strip()
+            if code not in _valid_plate_codes():
+                raise ValueError(f"invalid home_province plate code {self.home_province!r}")
+        return self
+
+
+class SerializedAcademicV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    availability: dict[str, Literal["available", "unavailable", "unknown"]] = Field(default_factory=dict)
+    results: list[SerializedExamResultV2] = Field(default_factory=list)
+    diploma_eligible: bool | None = None
+    diploma_grade: float | None = Field(default=None, ge=0.0, le=100.0)
+    obp_contribution: float | None = Field(default=None, ge=0.0, le=60.0)
+
+    @model_validator(mode="after")
+    def _validate_unique_score_types(self) -> "SerializedAcademicV2":
+        seen: set[str] = set()
+        for res in self.results:
+            st = res.normalized_score_type()
+            if st in seen:
+                raise ValueError(f"duplicate score_type {st!r} in serialized academic.results")
+            seen.add(st)
+        return self
+
+
+class SerializedCircumstancesV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    household_resource_category: Literal["low", "middle", "high"] | None = None
+    annual_education_budget: float | None = Field(default=None, ge=0.0)
+    currency: str = "TRY"
+    period: str = "annual"
+    reference_period: str | None = None
+    annual_education_budget_money: SerializedMoneyV2 | None = None
+    liquid_budget: float | None = Field(default=None, ge=0.0)
+    liquid_budget_money: SerializedMoneyV2 | None = None
+    tuition_ceiling: float | None = Field(default=None, ge=0.0)
+    tuition_ceiling_money: SerializedMoneyV2 | None = None
+    need_aid_grant: float | None = Field(default=None, ge=0.0)
+    need_aid_grant_money: SerializedMoneyV2 | None = None
+    allowed_provinces: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _validate_money_units(self) -> "SerializedCircumstancesV2":
+        for val in (self.annual_education_budget, self.liquid_budget, self.tuition_ceiling, self.need_aid_grant):
+            if val is not None and not math.isfinite(val):
+                raise ValueError("financial amounts must be finite")
+        has_scalar_money = any(
+            v is not None
+            for v in (self.annual_education_budget, self.liquid_budget, self.tuition_ceiling, self.need_aid_grant)
+        )
+        if has_scalar_money:
+            if self.currency != "TRY":
+                raise ValueError(f"placement handoff requires currency='TRY', got {self.currency!r}")
+            if self.period != "annual":
+                raise ValueError(f"placement handoff requires period='annual', got {self.period!r}")
+        if self.allowed_provinces is not None:
+            if not self.allowed_provinces or not set(self.allowed_provinces) <= _valid_plate_codes():
+                raise ValueError("allowed_provinces must contain valid two-digit plate codes")
+        return self
+
+
+class SerializedChoiceItemV2(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    position: int = Field(ge=1)
+    program_code: str = Field(min_length=1)
+
+
+class SerializedPreferenceBlockV2(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    status: Literal["generated", "submitted_empty", "no_feasible_alternatives", "failed", "not_generated"] = "generated"
+    choice_count: int | None = Field(default=None, ge=0)
+    choices: list[SerializedChoiceItemV2] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_positions(self) -> "SerializedPreferenceBlockV2":
+        positions = [c.position for c in self.choices]
+        if positions != list(range(1, len(positions) + 1)):
+            raise ValueError("serialized preference choices must have contiguous 1-based positions")
+        codes = [c.program_code.strip() for c in self.choices]
+        if any(not code for code in codes) or len(codes) != len(set(codes)):
+            raise ValueError("serialized preference choices must contain non-empty unique program codes")
+        return self
+
+
+class SerializedCandidateRowV2(BaseModel):
+    """Strict versioned contract for persisted Candidate V2 rows consumed by placement."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["candidate-v2-serialized-row-v2", "candidate-v2-serialized-row-v1"] = (
+        SERIALIZED_V2_ROW_SCHEMA_VERSION
+    )
+    cohort_id: str | None = None
+    reference_cycle: int | None = Field(default=None, ge=1900, le=9999)
+    candidate_id: str = Field(min_length=1, max_length=64)
+    demographics: SerializedDemographicsV2
+    academic: SerializedAcademicV2
+    circumstances: SerializedCircumstancesV2
+    behavior: dict[str, Any] | None = None
+    priorities: dict[str, Any] | None = None
+    method_a: SerializedPreferenceBlockV2
+    method_b: SerializedPreferenceBlockV2 | None = None
+    compatibility: dict[str, Any] | None = None
+
+
+def preferences_digest(candidates: list[Any]) -> str:
+    """Deterministic SHA-256 over ordered (candidate_id, preferences) pairs."""
+    canonical = [
+        {"candidate_id": c.candidate_id, "preferences": list(c.preferences)}
+        for c in sorted(candidates, key=lambda item: item.candidate_id)
+    ]
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
 
 
 @dataclass(frozen=True)
@@ -350,4 +584,237 @@ def cohort_v2_to_placement_cohort(
         seed=cohort.manifest.seed,
         field_provenance=manifest_prov,
         candidates=projected,
+    )
+
+
+def serialized_v2_rows_to_placement_cohort(
+    raw_candidates: list[dict[str, Any]],
+    *,
+    run_id: str,
+    method: Literal["method_a", "method_b"] = "method_a",
+    subset_policy: Literal["require_complete", "declared_paired_subset"] = "require_complete",
+    strict_diploma: bool = False,
+    allow_unadjusted_raw_score: bool = True,
+    seed: int = 42,
+    source_population_id: str | None = None,
+    run_manifest: dict[str, Any] | None = None,
+):
+    """Validate persisted Candidate V2 rows under SerializedCandidateRowV2 and project to CandidateCohort.
+
+    Never invents scores, demographics, income bands, provinces, or ages. Preserves distinct
+    placement (`scores`) and exam (`raw_scores`) fields, conservative national rank upper bounds,
+    and validated annual TRY budgets while failing closed on malformed or incompatible records.
+    """
+    from scenarios.placement.models import CandidateCohort, CandidateRecord
+
+    if not raw_candidates:
+        raise ValueError(f"Candidate v2 run '{run_id}' contains no candidates.")
+
+    validated_rows: list[SerializedCandidateRowV2] = []
+    seen_ids: set[str] = set()
+    for idx, raw in enumerate(raw_candidates):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Candidate v2 row #{idx} must be a JSON object.")
+        parsed = SerializedCandidateRowV2.model_validate(raw)
+        if parsed.candidate_id in seen_ids:
+            raise ValueError(f"Duplicate candidate_id '{parsed.candidate_id}' in run '{run_id}'.")
+        seen_ids.add(parsed.candidate_id)
+        validated_rows.append(parsed)
+
+    method_b_present = [
+        r.candidate_id
+        for r in validated_rows
+        if r.method_b is not None and r.method_b.status != "failed"
+    ]
+    method_b_set = set(method_b_present)
+    total_count = len(validated_rows)
+
+    if method == "method_b" and len(method_b_set) < total_count:
+        if subset_policy == "require_complete" or len(method_b_set) == 0:
+            missing_count = total_count - len(method_b_set)
+            first_missing = next(r.candidate_id for r in validated_rows if r.candidate_id not in method_b_set)
+            raise ValueError(
+                f"Incomplete Method B coverage in run '{run_id}': {len(method_b_set)}/{total_count} "
+                f"candidates have valid Method B lists ({missing_count} missing, first='{first_missing}'). "
+                f"Use subset_policy='declared_paired_subset' for paired subset evaluation."
+            )
+
+    selected_rows = (
+        [r for r in validated_rows if r.candidate_id in method_b_set]
+        if (method == "method_b" and subset_policy == "declared_paired_subset" and len(method_b_set) < total_count)
+        else validated_rows
+    )
+    excluded_ids = [r.candidate_id for r in validated_rows if r.candidate_id not in {x.candidate_id for x in selected_rows}]
+
+    records: list[CandidateRecord] = []
+    assumed_defaults: set[str] = set()
+    for row in selected_rows:
+        pref_block = row.method_a if method == "method_a" else row.method_b
+        if pref_block is None or pref_block.status == "failed":
+            raise ValueError(
+                f"Candidate '{row.candidate_id}' in run '{run_id}' has missing or failed {method} preferences."
+            )
+        ranked_codes = [ch.program_code.strip() for ch in pref_block.choices]
+
+        scores: dict[str, float | None] = {}
+        raw_scores: dict[str, float | None] = {}
+        ranks: dict[str, int | None] = {}
+        score_prov = "none"
+        rank_prov = "none"
+        obp = row.academic.obp_contribution
+
+        for res in row.academic.results:
+            st = res.normalized_score_type()
+            p_val, r_val = res.resolved_placement_and_raw()
+            if r_val is not None:
+                raw_scores[st] = float(r_val)
+            if p_val is not None:
+                scores[st] = float(p_val)
+                score_prov = "candidate_v2_placement_score"
+            elif r_val is not None and obp is not None:
+                scores[st] = round(float(r_val) + float(obp), 5)
+                score_prov = "derived_raw_exam_plus_obp"
+            elif r_val is not None and allow_unadjusted_raw_score:
+                scores[st] = float(r_val)
+                score_prov = "raw_exam_score_unadjusted_proxy"
+                assumed_defaults.add("unadjusted_raw_exam_score_as_placement_score")
+
+            if res.observed_national_rank is not None:
+                ranks[st] = int(res.observed_national_rank)
+                rank_prov = "observed_national_rank"
+            elif res.estimated_national_rank is not None:
+                ranks[st] = int(res.estimated_national_rank)
+                rank_prov = "estimated_national_rank"
+            elif res.estimated_rank_upper_bound is not None:
+                ranks[st] = int(res.estimated_rank_upper_bound)
+                rank_prov = "estimated_national_rank_upper_bound_conservative"
+
+        if row.academic.diploma_eligible is not None:
+            diploma_val: bool | None = bool(row.academic.diploma_eligible)
+            diploma_prov = "direct_v2"
+        elif strict_diploma:
+            diploma_val = None
+            diploma_prov = "unknown_preserved"
+        else:
+            diploma_val = True
+            diploma_prov = "assumed_true_for_simulation_unobserved_in_v2"
+            assumed_defaults.add("diploma_eligible")
+
+        circ = row.circumstances
+        budget_amt = (
+            circ.annual_education_budget_money.amount
+            if circ.annual_education_budget_money is not None
+            else circ.annual_education_budget
+        )
+        liq_amt = (
+            circ.liquid_budget_money.amount
+            if circ.liquid_budget_money is not None
+            else circ.liquid_budget
+        )
+        ceil_amt = (
+            circ.tuition_ceiling_money.amount
+            if circ.tuition_ceiling_money is not None
+            else circ.tuition_ceiling
+        )
+        aid_amt = (
+            circ.need_aid_grant_money.amount
+            if circ.need_aid_grant_money is not None
+            else circ.need_aid_grant
+        )
+        if ceil_amt is not None and budget_amt is not None:
+            max_tuition: float | None = round(min(float(ceil_amt), float(budget_amt)), 2)
+            tuition_prov = "min_tuition_ceiling_and_annual_education_budget_try"
+        elif ceil_amt is not None:
+            max_tuition = round(float(ceil_amt), 2)
+            tuition_prov = "candidate_v2_tuition_ceiling_try"
+        elif budget_amt is not None:
+            max_tuition = round(float(budget_amt), 2)
+            tuition_prov = "candidate_v2_annual_education_budget_try"
+        else:
+            max_tuition = None
+            tuition_prov = "unknown_preserved"
+
+        if aid_amt is not None:
+            eff_aid = round(float(aid_amt), 2)
+            aid_prov = "direct_v2_need_aid_grant_try"
+        else:
+            eff_aid = 0.0
+            aid_prov = "assumed_zero_unobserved_in_v2"
+            assumed_defaults.add("need_aid_grant")
+
+        manifest_meta = run_manifest or {}
+        ev_max_year = int(manifest_meta.get("evidence_max_year") or row.reference_cycle or 2026)
+
+        rec_prov = {
+            "candidate_v2_run_id": run_id,
+            "method": method,
+            "scores": score_prov,
+            "raw_scores": "candidate_v2_exam_score" if raw_scores else "unknown_preserved",
+            "ranks": rank_prov,
+            "diploma_eligible": diploma_prov,
+            "age": "direct_v2" if row.demographics.age is not None else "unknown_preserved",
+            "province_code": "direct_v2" if row.demographics.home_province is not None else "unknown_preserved",
+            "income_band": (
+                "candidate_v2_household_resource_category"
+                if circ.household_resource_category is not None
+                else "unknown_preserved"
+            ),
+            "liquid_budget": "direct_v2_liquid_budget_try" if liq_amt is not None else "unknown_preserved",
+            "max_affordable_tuition": tuition_prov,
+            "need_aid_grant": aid_prov,
+            "evidence_max_year": str(ev_max_year),
+        }
+
+        records.append(
+            CandidateRecord(
+                candidate_id=row.candidate_id,
+                age=row.demographics.age,
+                province_code=row.demographics.home_province,
+                sex=row.demographics.sex,
+                education_level=row.demographics.educational_background,
+                scores=scores,
+                raw_scores=raw_scores,
+                ranks=ranks,
+                obp_contribution=obp,
+                diploma_eligible=diploma_val,
+                income_band=circ.household_resource_category,
+                liquid_budget=round(float(liq_amt), 2) if liq_amt is not None else None,
+                need_aid_grant=eff_aid,
+                max_affordable_tuition=max_tuition,
+                preferences=ranked_codes,
+                field_provenance=rec_prov,
+            )
+        )
+
+    snap_meta = (run_manifest or {}).get("snapshot") or {}
+    ev_max_year_cohort = int((run_manifest or {}).get("evidence_max_year") or 2026)
+    return CandidateCohort(
+        cohort_id=f"cv2-{run_id}"[:80],
+        demographic_source="tuik_population" if source_population_id else "standalone_test_fixture",
+        source_population_id=source_population_id,
+        seed=int(seed),
+        field_provenance={
+            "candidate_v2": {
+                "run_id": run_id,
+                "method": method,
+                "schema_version": SERIALIZED_V2_ROW_SCHEMA_VERSION,
+                "snapshot_id": snap_meta.get("snapshot_id") or (run_manifest or {}).get("snapshot_id"),
+                "catalog_sha256": (run_manifest or {}).get("catalog_sha256"),
+                "guide_sha256": (run_manifest or {}).get("guide_sha256"),
+                "reference_cycle": int((run_manifest or {}).get("reference_cycle") or 2026),
+                "evidence_max_year": ev_max_year_cohort,
+                "subset_policy": subset_policy,
+                "total_run_candidates": total_count,
+                "selected_candidates": len(records),
+                "excluded_candidate_count": len(excluded_ids),
+                "excluded_candidates_sha256": (
+                    hashlib.sha256(json.dumps(excluded_ids).encode("utf-8")).hexdigest() if excluded_ids else None
+                ),
+                "submitted_preferences_sha256": preferences_digest(records),
+                "assumed_defaults_applied": sorted(assumed_defaults),
+                "silent_replacement": False,
+            },
+            "scores": {"source": "candidate_v2", "evidence": "modeled"},
+        },
+        candidates=records,
     )

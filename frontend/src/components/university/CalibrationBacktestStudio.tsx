@@ -42,6 +42,9 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
   const [useOdFlows, setUseOdFlows] = useState(true);
   const [candidateV2RunId, setCandidateV2RunId] = useState("");
   const [candidateV2Method, setCandidateV2Method] = useState<"method_a" | "method_b">("method_a");
+  const [preferenceMode, setPreferenceMode] = useState<"regenerate_preference_model" | "fixed_list">(
+    "regenerate_preference_model",
+  );
 
   const [calibrating, setCalibrating] = useState(false);
   const [calErr, setCalErr] = useState<ApiError | null>(null);
@@ -94,6 +97,7 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
           population_id: populationId,
           candidate_v2_run_id: candidateV2RunId.trim() || null,
           candidate_v2_method: candidateV2Method,
+          preference_mode: preferenceMode,
           use_ankara_od_flows: useOdFlows,
           max_evals: maxEvals,
         },
@@ -126,6 +130,7 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
           population_id: populationId,
           candidate_v2_run_id: candidateV2RunId.trim() || null,
           candidate_v2_method: candidateV2Method,
+          preference_mode: preferenceMode,
           use_ankara_od_flows: useOdFlows,
           calibrate_if_missing: true,
           max_evals: maxEvals,
@@ -216,6 +221,17 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
               <option value="method_b">Method B (Shortlist / LLM)</option>
             </select>
           </div>
+          <div className="field">
+            <label htmlFor="ucal-pref-mode">Evaluated preference rule</label>
+            <select
+              id="ucal-pref-mode"
+              value={preferenceMode}
+              onChange={(e) => setPreferenceMode(e.target.value as "regenerate_preference_model" | "fixed_list")}
+            >
+              <option value="regenerate_preference_model">Regenerated Behavioral Logit (Aggregate SMM)</option>
+              <option value="fixed_list">Fixed Submitted Lists (No Regeneration)</option>
+            </select>
+          </div>
           <div className="field" style={{ justifyContent: "flex-end" }}>
             <label className="check">
               <input type="checkbox" checked={useOdFlows} onChange={(e) => setUseOdFlows(e.target.checked)} />
@@ -237,8 +253,8 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
           <div className="tiles">
             <StatTile label="Initial SMM Loss" value={calRes.smm_diagnostics.initial_loss.toFixed(5)} sub={`${calRes.smm_diagnostics.n_evaluations} solver evals`} />
             <StatTile label="Final SMM Loss" value={calRes.smm_diagnostics.final_loss.toFixed(5)} sub={`Reduced by ${calRes.smm_diagnostics.loss_reduction_pct.toFixed(2)}%`} />
-            <StatTile label="Estimated beta_rank" value={fmtDecimal(calRes.parameter_estimates.beta_rank, 3)} sub={`SE ±${fmtDecimal(calRes.parameter_se.beta_rank, 3)}`} />
-            <StatTile label="Estimated beta_home" value={fmtDecimal(calRes.parameter_estimates.beta_home, 3)} sub={`SE ±${fmtDecimal(calRes.parameter_se.beta_home, 3)}`} />
+            <StatTile label="Estimated beta_rank" value={fmtDecimal(calRes.parameter_estimates.beta_rank, 3)} sub={`Curvature pseudo-SE ±${fmtDecimal(calRes.parameter_se.beta_rank, 3)}`} />
+            <StatTile label="Estimated beta_home" value={fmtDecimal(calRes.parameter_estimates.beta_home, 3)} sub={`Curvature pseudo-SE ±${fmtDecimal(calRes.parameter_se.beta_home, 3)}`} />
           </div>
         </section>
       ) : null}
@@ -249,7 +265,17 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
             <h2 id="bt-res-h">Ex-Ante {btRes.temporal_protocol.test_year} Placement Backtest</h2>
             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
               <Badge tone="good">as_of_year: {btRes.temporal_protocol.test_as_of_year}</Badge>
-              <Badge tone="good">future_leakage_prevented: {String(btRes.temporal_protocol.future_leakage_prevented)}</Badge>
+              <Badge tone={btRes.temporal_protocol.future_leakage_prevented ? "good" : "warn"}>
+                future_leakage_prevented: {String(btRes.temporal_protocol.future_leakage_prevented)}
+              </Badge>
+              <Badge tone="info">
+                mode: {btRes.model_identity?.preference_mode ?? "regenerate_preference_model"}
+              </Badge>
+              {btRes.model_identity?.test_consumed_preferences_sha256 ? (
+                <Badge tone="neutral">
+                  lists sha256: {btRes.model_identity.test_consumed_preferences_sha256.slice(0, 10)}
+                </Badge>
+              ) : null}
               <Badge tone={btRes.preference_model.coefficients_calibrated ? "good" : "warn"}>
                 coefficients_calibrated: {String(btRes.preference_model.coefficients_calibrated)}
               </Badge>
@@ -279,7 +305,10 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
 
           <div className="table-wrap">
             <table>
-              <caption>Held-out {btRes.temporal_protocol.test_year} program forecasts with Split Conformal uncertainty bounds (showing up to 50 programs).</caption>
+              <caption>
+                Held-out {btRes.temporal_protocol.test_year} program forecasts with Split Conformal uncertainty bounds (exporting all{" "}
+                {fmtInt(btRes.program_forecasts_total ?? btRes.program_forecasts.length)} matched programs; showing first 25 below).
+              </caption>
               <thead>
                 <tr>
                   <th>Program ID</th>

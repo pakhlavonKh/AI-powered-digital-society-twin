@@ -2255,6 +2255,12 @@ export interface components {
             admission_year?: number | null;
             /** Seeds */
             seeds?: number[];
+            /**
+             * Comparison Scope
+             * @default declared_paired_subset
+             * @enum {string}
+             */
+            comparison_scope: "declared_paired_subset" | "require_full_coverage";
             /** Ruleset Preset */
             ruleset_preset?: ("hypothetical_v1" | "osym_2026_draft") | null;
             /** University Keys */
@@ -2309,7 +2315,7 @@ export interface components {
              * @default stabilized
              * @enum {string}
              */
-            method_a_preset: "stabilized" | "reference" | "stabilized_gap" | "missing_low";
+            method_a_preset: "stabilized" | "reference" | "stabilized_gap" | "missing_low" | "seeded_tie_penalized" | "exclude_unknown_tuition";
             /**
              * Scenario Preset
              * @default baseline
@@ -3732,6 +3738,20 @@ export interface components {
              */
             candidate_v2_method: "method_a" | "method_b";
             /**
+             * Subset Policy
+             * @default require_complete
+             * @enum {string}
+             */
+            subset_policy: "require_complete" | "declared_paired_subset";
+            /**
+             * Strict V2 Diploma
+             * @default false
+             */
+            strict_v2_diploma: boolean;
+            /** Preference Mode */
+            preference_mode?: ("fixed_list" | "regenerate_preference_model") | null;
+            preference_config?: components["schemas"]["PreferenceModelConfig"] | null;
+            /**
              * Cohort Size
              * @default 200
              */
@@ -4964,6 +4984,24 @@ export interface components {
              */
             candidate_v2_method: "method_a" | "method_b";
             /**
+             * Preference Mode
+             * @default regenerate_preference_model
+             * @enum {string}
+             */
+            preference_mode: "fixed_list" | "regenerate_preference_model";
+            /**
+             * Allow Cross Year Cohort Transfer
+             * @default false
+             */
+            allow_cross_year_cohort_transfer: boolean;
+            /**
+             * Forecast Offset
+             * @default 0
+             */
+            forecast_offset: number;
+            /** Forecast Limit */
+            forecast_limit?: number | null;
+            /**
              * Use Ankara Od Flows
              * @default true
              */
@@ -5006,6 +5044,11 @@ export interface components {
              * @enum {string}
              */
             candidate_v2_method: "method_a" | "method_b";
+            /**
+             * Allow Cross Year Cohort Transfer
+             * @default false
+             */
+            allow_cross_year_cohort_transfer: boolean;
             /**
              * Use Ankara Od Flows
              * @default true
@@ -5167,6 +5210,20 @@ export interface components {
              */
             candidate_v2_method: "method_a" | "method_b";
             /**
+             * Subset Policy
+             * @default require_complete
+             * @enum {string}
+             */
+            subset_policy: "require_complete" | "declared_paired_subset";
+            /**
+             * Strict V2 Diploma
+             * @default false
+             */
+            strict_v2_diploma: boolean;
+            /** Preference Mode */
+            preference_mode?: ("fixed_list" | "regenerate_preference_model") | null;
+            preference_config?: components["schemas"]["PreferenceModelConfig"] | null;
+            /**
              * Cohort Size
              * @default 200
              */
@@ -5230,6 +5287,20 @@ export interface components {
              */
             candidate_v2_method: "method_a" | "method_b";
             /**
+             * Subset Policy
+             * @default require_complete
+             * @enum {string}
+             */
+            subset_policy: "require_complete" | "declared_paired_subset";
+            /**
+             * Strict V2 Diploma
+             * @default false
+             */
+            strict_v2_diploma: boolean;
+            /** Preference Mode */
+            preference_mode?: ("fixed_list" | "regenerate_preference_model") | null;
+            preference_config?: components["schemas"]["PreferenceModelConfig"] | null;
+            /**
              * Cohort Size
              * @default 200
              */
@@ -5245,7 +5316,6 @@ export interface components {
              * @enum {string}
              */
             elasticity_preset: "low" | "medium" | "high";
-            preference_config?: components["schemas"]["PreferenceModelConfig"] | null;
             /**
              * Execution Mode
              * @default crn

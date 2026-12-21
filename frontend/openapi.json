@@ -7641,6 +7641,15 @@
             "minItems": 1,
             "title": "Seeds"
           },
+          "comparison_scope": {
+            "type": "string",
+            "enum": [
+              "declared_paired_subset",
+              "require_full_coverage"
+            ],
+            "title": "Comparison Scope",
+            "default": "declared_paired_subset"
+          },
           "ruleset_preset": {
             "anyOf": [
               {
@@ -7785,7 +7794,9 @@
               "stabilized",
               "reference",
               "stabilized_gap",
-              "missing_low"
+              "missing_low",
+              "seeded_tie_penalized",
+              "exclude_unknown_tuition"
             ],
             "title": "Method A Preset",
             "default": "stabilized"
@@ -11858,6 +11869,45 @@
             "title": "Candidate V2 Method",
             "default": "method_a"
           },
+          "subset_policy": {
+            "type": "string",
+            "enum": [
+              "require_complete",
+              "declared_paired_subset"
+            ],
+            "title": "Subset Policy",
+            "default": "require_complete"
+          },
+          "strict_v2_diploma": {
+            "type": "boolean",
+            "title": "Strict V2 Diploma",
+            "default": false
+          },
+          "preference_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fixed_list",
+                  "regenerate_preference_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Mode"
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cohort_size": {
             "type": "integer",
             "maximum": 5000.0,
@@ -15530,6 +15580,39 @@
             "title": "Candidate V2 Method",
             "default": "method_a"
           },
+          "preference_mode": {
+            "type": "string",
+            "enum": [
+              "fixed_list",
+              "regenerate_preference_model"
+            ],
+            "title": "Preference Mode",
+            "default": "regenerate_preference_model"
+          },
+          "allow_cross_year_cohort_transfer": {
+            "type": "boolean",
+            "title": "Allow Cross Year Cohort Transfer",
+            "default": false
+          },
+          "forecast_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Forecast Offset",
+            "default": 0
+          },
+          "forecast_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Limit"
+          },
           "use_ankara_od_flows": {
             "type": "boolean",
             "title": "Use Ankara Od Flows",
@@ -15628,6 +15711,11 @@
             ],
             "title": "Candidate V2 Method",
             "default": "method_a"
+          },
+          "allow_cross_year_cohort_transfer": {
+            "type": "boolean",
+            "title": "Allow Cross Year Cohort Transfer",
+            "default": false
           },
           "use_ankara_od_flows": {
             "type": "boolean",
@@ -16062,6 +16150,45 @@
             "title": "Candidate V2 Method",
             "default": "method_a"
           },
+          "subset_policy": {
+            "type": "string",
+            "enum": [
+              "require_complete",
+              "declared_paired_subset"
+            ],
+            "title": "Subset Policy",
+            "default": "require_complete"
+          },
+          "strict_v2_diploma": {
+            "type": "boolean",
+            "title": "Strict V2 Diploma",
+            "default": false
+          },
+          "preference_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fixed_list",
+                  "regenerate_preference_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Mode"
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cohort_size": {
             "type": "integer",
             "maximum": 5000.0,
@@ -16233,6 +16360,45 @@
             "title": "Candidate V2 Method",
             "default": "method_a"
           },
+          "subset_policy": {
+            "type": "string",
+            "enum": [
+              "require_complete",
+              "declared_paired_subset"
+            ],
+            "title": "Subset Policy",
+            "default": "require_complete"
+          },
+          "strict_v2_diploma": {
+            "type": "boolean",
+            "title": "Strict V2 Diploma",
+            "default": false
+          },
+          "preference_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fixed_list",
+                  "regenerate_preference_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Mode"
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cohort_size": {
             "type": "integer",
             "maximum": 5000.0,
@@ -16256,16 +16422,6 @@
             ],
             "title": "Elasticity Preset",
             "default": "medium"
-          },
-          "preference_config": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PreferenceModelConfig"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "execution_mode": {
             "type": "string",

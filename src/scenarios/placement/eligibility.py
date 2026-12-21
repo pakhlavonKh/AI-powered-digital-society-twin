@@ -316,6 +316,17 @@ def _evaluate_single_choice(
 
     fin = compute_candidate_program_financials(candidate, program, intervention)
     if affordability_mode == "hard_exclude" and fin.net_tuition > 0.0:
+        if candidate.liquid_budget is None and candidate.max_affordable_tuition is None:
+            return (
+                ChoiceEvaluation(
+                    submitted_rank=rank_idx,
+                    program_id=pid,
+                    status="unavailable",
+                    reason_code="MISSING_ELIGIBILITY_ATTR",
+                    detail="Paid program cannot be evaluated under hard_exclude when candidate budget/ceiling is unknown.",
+                ),
+                None,
+            )
         exceeds_max = candidate.max_affordable_tuition is not None and fin.net_tuition > candidate.max_affordable_tuition
         has_gap = fin.liquidity_gap is not None and fin.liquidity_gap > 0.0
         if exceeds_max or has_gap:
@@ -373,7 +384,14 @@ def evaluate_candidate_and_choices(
         missing.append("diploma_eligible")
 
     if affordability_mode == "hard_exclude" and candidate.liquid_budget is None and candidate.max_affordable_tuition is None:
-        missing.append("liquid_budget")
+        prefs_window = candidate.preferences[: ruleset.max_preferences]
+        known_choices = [programs_by_id[pid] for pid in prefs_window if pid in programs_by_id]
+        all_paid_or_empty = not known_choices or all(
+            compute_candidate_program_financials(candidate, p, intervention).net_tuition > 0.0
+            for p in known_choices
+        )
+        if all_paid_or_empty:
+            missing.append("liquid_budget")
 
     if missing:
         return CandidateEligibilityAudit(

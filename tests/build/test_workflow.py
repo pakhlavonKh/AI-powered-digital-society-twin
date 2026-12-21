@@ -182,7 +182,9 @@ def test_cli(config,tmp_path):
     import subprocess
     import sys
     p=tmp_path/'build.yaml';p.write_text(yaml.safe_dump(config.model_dump(mode='json')))
-    environment={**os.environ,'PYTHONPATH':'src','PYTHONDONTWRITEBYTECODE':'1'}
+    existing_py=os.environ.get('PYTHONPATH')
+    py_path=os.pathsep.join(['src',existing_py]) if existing_py else 'src'
+    environment={**os.environ,'PYTHONPATH':py_path,'PYTHONDONTWRITEBYTECODE':'1'}
     run=subprocess.run([sys.executable,'-B','-m','societytwin.build','run','--config',str(p)],env=environment,capture_output=True,text=True)
     assert run.returncode==0,run.stderr
     inspect=subprocess.run([sys.executable,'-B','-m','societytwin.build','inspect',run.stdout.strip()],env=environment,capture_output=True,text=True)

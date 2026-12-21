@@ -1,7 +1,7 @@
 # SocietyTwin Empirical Integration, Calibration & Validation Report
 
 - **Branch:** `feature/calibration-statistical-validation-merge`
-- **Date:** 2026-12-09 *(updated 2026-12-21: §2.5 placement calibration, uncertainty & platform wave; §3 verification; §4.1 status)*
+- **Date:** 2026-12-09 *(updated 2026-12-22: §2.5 calibration/platform wave; §2.6 Candidate V2 placement & temporal audit remediation; §3 verification)*
 - **Scope:** Integration of handed-over empirical datasets (`data/empirical_data/`), ÖSYM 2026 ruleset & nationwide registry ingestion, age-calibrated demographic reporting, SMM university persistence, prompt confidence routing, and RTX 5060 QLoRA empirical + out-of-template calibration.
 - **Companion Specification:** [`docs/required-empirical-data-specification.md`](./required-empirical-data-specification.md)
 
@@ -117,9 +117,40 @@ Before these changes, `overall_readiness_score` stood at **`0.685`** (`empirical
 - Updated the Eurostat SHA-256 checksums in `data/manifest.yaml` (closes §4.1 item 2).
 - [`workbench.yml`](../.github/workflows/workbench.yml): `ruff check --select F821,B023,RUF034,E9 src` gate and a `backend-windows` job. Vitest uses `pool: "vmThreads"` (`12.1s -> 7.8s`). OpenAPI snapshot and TS client regenerated.
 
+### 2.6 Candidate V2 Placement & Temporal Audit Remediation (2026-12-22)
+
+Following the peer technical audit of commit `fb71743`, all actionable engineering defects across Priorities 1–10 were resolved and verified with end-to-end acceptance tests:
+
+1. **Typed Versioned Candidate V2 → Placement Adapter ([`compatibility_v2.py`](../src/societytwin/candidates/compatibility_v2.py), [`candidates_v2_service.py`](../src/societytwin/national/candidates_v2_service.py), [`university_service.py`](../src/societytwin/national/university_service.py)):**
+   - Unified persisted rows under strict Pydantic `SerializedCandidateRowV2` (`candidate-v2-serialized-row-v2`) with `extra="forbid"`, rejecting malformed records, non-TRY currencies, non-annual periods, and reversed rank intervals.
+   - Preserved distinct adjusted `scores` (`placement_score`) vs. unadjusted `raw_scores` (`exam_score`), conservative national rank upper bounds (`estimated_rank_upper_bound`), annual TRY budgets (`max_affordable_tuition`), and unknown attributes (`age=None`, `province_code=None`, `income_band=None`, `diploma_eligible=False` exclusions) without silent default overwrites (`19`, `"06"`, `"middle"`).
+   - **Measured 1,000-row real V2 round-trip (`seed=42`, Method A, Ankara `e0e6…` snapshot):** transferred **`987 / 987`** academic score maps and rank intervals (`was 0 / 987`), **`1,000 / 1,000`** annual TRY budgets (`was 0 / 1,000`), and filled **`209 / 860`** scaled seats (`was 0 / 860`, with `770 CAPACITY_EXHAUSTED`, `8 NO_ELIGIBLE_CHOICES`, `13 NO_PREFERENCES`).
+2. **Strict Pre-Score Temporal Isolation & Cohort Release-Year Guards ([`calibration.py`](../src/scenarios/placement/calibration.py)):**
+   - Split `evaluate_year_placement()` into `predict_year_placement()` (zero access to `ctx.realized`; missing-CDF fallback uses strictly prior-year `ctx.prior_realized` rank denominators) and `score_year_predictions()`. Multiplying or permuting all target-year test ranks/fills by `10x` with `cdf_bins=None` leaves pre-score forecasts **100% byte-identical**.
+   - Enforced `train_years < calibration_year < test_year`, blocked future-dated (`evidence_max_year > as_of_year`) or static multi-year Candidate V2 cohorts in strict mode, and computed `future_leakage_prevented` dynamically from explicit `temporal_checks`.
+3. **Model Identity, Snapshot Binding & Paired Method B Subsets:**
+   - Added explicit `preference_mode` (`"fixed_list"` vs. `"regenerate_preference_model"`), `submitted_preferences_sha256` and `consumed_preferences_sha256` in `PlacementResult` and `CalibrationBacktestStudio.tsx`, and snapshot-mismatch rejection (`candidate_v2_snapshot_mismatch`).
+   - Blocked partial (`10 / 1,000`) Method B cohorts under `require_complete` / `require_full_coverage`, while supporting `declared_paired_subset` evaluation on the exact `10` paired candidate IDs under common scaled quotas (`excluded_candidate_count = 990`, `method_b_transport = "offline_stub"`, `method_b_is_live_llm = false`).
+4. **Symmetric Quota-Weighted Objective, Disjoint Conformal Calibration & Full Export:**
+   - Weighted both observed and predicted aggregate fill in `agg_fill_gap_sq` by identical original program quotas (`agg_fill_gap_sq == 0.0` whenever per-program predictions match, regardless of quota skew).
+   - Switched `fit_hurdle_fill_conformal` to **strictly disjoint `calibration_year` (`2024`) residuals by default** (`reused_train_residuals = false`), exported **all `192 / 192` (`608 / 608` at `n=800`)** program forecasts without `[:50]` truncation, labeled parameter curvature sensitivity explicitly as heuristic pseudo-SEs (`is_asymptotic_frequentist_se = false`), added rank-unit interval widths (`width_ranks`, `rank_unit_mpiw`), and added common-frame paired baseline tables (`common_frame_comparison` + `derived_count_summary`). Removed the visible 2025 test-win assertion from unit tests in favor of deterministic calculation checks.
+   - **Measured strictly disjoint `2024 -> 2025` conformal coverage (`target 0.90`):**
+     - `n=240, seed=42`: fill PICP **`0.8958`**, rank PICP **`0.9051`**, raw simulated fill MAE `0.2262 -> 0.1414` (`-37.5%`), EB fill MAE `0.0841 -> 0.0583` (prior-year persistence `0.0284` on the 189 common programs).
+     - `n=240, seed=43`: fill PICP **`0.8958`**, rank PICP **`0.8889`**.
+     - `n=240, seed=44`: fill PICP **`0.9010`**, rank PICP **`0.8981`**.
+     - `n=800, seed=42`: SMM loss reduction **`30.68%`**, fill PICP **`0.9161`**, rank PICP **`0.8996`**, raw simulated fill MAE `0.2810 -> 0.1517` (`-46.0%`).
+5. **Method A Missingness & Tie-Policy Sensitivity ([`method_a_engine.py`](../src/societytwin/candidates/method_a_engine.py)):**
+   - Added per-field catalog missingness reporting and automatic sensitivity auditing (`n=250` sample): reversing tie order (`program_code_desc`) flips `13.2%` of first choices, candidate-seeded tie hashing flips `8.0%`, and coverage-penalized missingness (`missing_value=0.0`) flips `42.0%` (`mean_length: 23.52 -> 12.89`).
+
 ---
 
 ## 3. Verification Status (Executed Post-Final-Edit)
+
+**2026-12-22 post-audit remediation (sandboxed):**
+- `pytest tests/university/test_candidate_v2_placement_and_leakage.py tests/university/test_hurdle_fill_conformal.py`: **`8 passed, 0 failed, 0 skipped`** (`32.33s`, including real 1,000-row Candidate V2 round-trip placement, missing-CDF 10x label permutation, opposite first-choice fixed/regenerated check, paired 10/1,000 vs 100% Method B benchmark, and unequal-quota zero-penalty reconciliation).
+- `pytest` across `tests/candidates`, `tests/national/test_candidates_v2_api.py`, `tests/api/test_api_contract.py`, `tests/build/test_workflow.py` (with preserved `PYTHONPATH`), and `tests/test_scenarios`: **`241 passed, 0 failed`** (`8` unprovisioned optional fixture skips).
+- `ruff check --select F821,B023,RUF034,E9 src tests/university/test_candidate_v2_placement_and_leakage.py`: clean.
+- Frontend OpenAPI sync + `npm run typecheck` (`tsc --noEmit`): `0` errors; Vitest: **`21` files / `160` tests passed** (`9.78s`).
 
 **2026-12-21 wave (sandboxed):**
 - `pytest tests/university tests/national/test_phase2_calibration_uncertainty.py tests/api/test_api_contract.py tests/test_scenarios`: `247 passed` (after the hurdle-conformal change, including the new [`test_hurdle_fill_conformal.py`](../tests/university/test_hurdle_fill_conformal.py)).

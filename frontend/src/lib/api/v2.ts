@@ -1250,9 +1250,18 @@ export type DemographicBacktestResponse = {
 
 export type UniversityCalibrateResponse = {
   snapshot_id: string;
+  model_identity?: {
+    preference_mode: string;
+    preference_origin: string;
+  };
   calibrated_config: PreferenceModelConfig;
   parameter_estimates: Record<string, number>;
   parameter_se: Record<string, number>;
+  parameter_se_metadata?: {
+    method: string;
+    is_asymptotic_frequentist_se: boolean;
+    disclosure: string;
+  } | null;
   smm_diagnostics: {
     snapshot_id: string;
     train_years: number[];
@@ -1282,10 +1291,21 @@ export type UniversityBacktestResponse = {
   candidate_source?: string;
   candidate_v2_run_id?: string | null;
   candidate_v2_method?: "method_a" | "method_b" | null;
+  model_identity?: {
+    preference_mode: "regenerate_preference_model" | "fixed_list" | string;
+    preference_lists_regenerated: boolean;
+    test_submitted_preferences_sha256?: string | null;
+    test_consumed_preferences_sha256?: string | null;
+    eb_prior_pseudo_seats_tau?: number;
+    eb_prior_weight_at_1_seat?: number;
+  };
   temporal_protocol: {
     train_years: number[];
     fill_conformal_calibration_year: number;
+    fill_hurdle_calibration_years?: number[] | null;
+    fill_hurdle_disjoint_only?: boolean | null;
     rank_conformal_calibration_year: number | null;
+    rank_conformal_reused_train_residuals?: boolean;
     test_year: number;
     test_as_of_year: number;
     strict_temporal: boolean;
@@ -1294,11 +1314,15 @@ export type UniversityBacktestResponse = {
   preference_model: PreferenceModelConfig;
   smm_calibration: UniversityCalibrateResponse["smm_diagnostics"] | null;
   parameter_se: Record<string, number> | null;
+  parameter_se_metadata?: UniversityCalibrateResponse["parameter_se_metadata"];
   test_metrics: {
     matched_programs: number;
     ranked_programs: number;
+    placed_candidates?: number;
+    unplaced_rate?: number;
     fill_rate: {
       mae: number | null;
+      raw_simulated_mae?: number | null;
       rmse: number | null;
       pearson_r: number | null;
       conformal: ConformalDiagnosticSummary | null;
@@ -1307,7 +1331,22 @@ export type UniversityBacktestResponse = {
       log10_mae: number | null;
       log10_rmse: number | null;
       spearman_r: number | null;
-      conformal: ConformalDiagnosticSummary | null;
+      conformal: (ConformalDiagnosticSummary & {
+        rank_unit_mpiw?: number;
+        rank_unit_median_width?: number;
+        reused_train_residuals?: boolean;
+      }) | null;
+    };
+    common_frame_comparison?: {
+      common_prior_fill_program_count: number;
+      prior_year_persistence_fill_mae: number | null;
+      uncalibrated_eb_fill_mae: number | null;
+      calibrated_eb_fill_mae: number | null;
+      uncalibrated_raw_simulated_fill_mae: number | null;
+      calibrated_raw_simulated_fill_mae: number | null;
+      paired_ranked_program_count: number;
+      uncalibrated_paired_log10_rank_mae: number | null;
+      calibrated_paired_log10_rank_mae: number | null;
     };
     naive_baselines?: {
       prior_year_persistence: {
@@ -1328,6 +1367,9 @@ export type UniversityBacktestResponse = {
       beats_persistence_fill_mae: boolean | null;
     };
   };
+  program_forecasts_total?: number;
+  program_forecasts_returned?: number;
+  program_forecasts_truncated?: boolean;
   program_forecasts: {
     program_id: string;
     university_id?: string | null;
@@ -1366,8 +1408,24 @@ export type CandidateV2PlacementBenchmarkResponse = {
     osym_verified: boolean;
     seeds: number[];
     cohort_size: number;
+    total_run_cohort_size?: number;
     program_count: number;
+    common_total_seats?: number;
     catalog_source: string | null;
+    preference_mode?: string;
+    method_b_transport?: string;
+    method_b_is_live_llm?: boolean;
+  };
+  coverage_audit?: {
+    comparison_scope: string;
+    full_cohort_comparison_valid: boolean;
+    total_cohort_size: number;
+    method_a_available_count: number;
+    method_b_available_count: number;
+    paired_evaluated_count: number;
+    excluded_candidate_count: number;
+    method_b_transport: string;
+    method_b_is_live_llm: boolean;
   };
   method_a: Record<string, { mean: number; std: number }>;
   method_b: Record<string, { mean: number; std: number }>;
@@ -1384,6 +1442,7 @@ export async function benchmarkCandidateV2Placement(body: {
   snapshot_id?: string | null;
   admission_year?: number | null;
   seeds?: number[];
+  comparison_scope?: "declared_paired_subset" | "require_full_coverage";
   ruleset_preset?: "hypothetical_v1" | "osym_2026_draft" | null;
   university_keys?: string[] | null;
   scale_quotas_to_cohort?: boolean | null;

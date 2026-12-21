@@ -75,6 +75,10 @@ class PlacementRunRequest(BaseModel):
     population_id: str | None = Field(default=None, max_length=160)
     candidate_v2_run_id: str | None = Field(default=None, max_length=128)
     candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
+    subset_policy: Literal["require_complete", "declared_paired_subset"] = "require_complete"
+    strict_v2_diploma: bool = False
+    preference_mode: Literal["fixed_list", "regenerate_preference_model"] | None = None
+    preference_config: PreferenceModelConfig | None = None
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     compare_baseline: bool = True
@@ -131,6 +135,7 @@ class UniversityCalibrateRequest(BaseModel):
     population_id: str | None = Field(default=None, max_length=160)
     candidate_v2_run_id: str | None = Field(default=None, max_length=128)
     candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
+    allow_cross_year_cohort_transfer: bool = False
     use_ankara_od_flows: bool = True
     max_evals: int = Field(default=36, ge=5, le=300)
 
@@ -148,6 +153,10 @@ class UniversityBacktestRequest(BaseModel):
     population_id: str | None = Field(default=None, max_length=160)
     candidate_v2_run_id: str | None = Field(default=None, max_length=128)
     candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
+    preference_mode: Literal["fixed_list", "regenerate_preference_model"] = "regenerate_preference_model"
+    allow_cross_year_cohort_transfer: bool = False
+    forecast_offset: int = Field(default=0, ge=0)
+    forecast_limit: int | None = Field(default=None, ge=1, le=5000)
     use_ankara_od_flows: bool = True
     calibrate_if_missing: bool = True
     max_evals: int = Field(default=32, ge=5, le=300)
@@ -161,6 +170,7 @@ class CandidateV2BenchmarkRequest(BaseModel):
     snapshot_id: str | None = Field(default=None, max_length=128)
     admission_year: int | None = Field(default=None, ge=1990, le=2100)
     seeds: list[int] = Field(default_factory=lambda: [42, 43, 44], min_length=1, max_length=20)
+    comparison_scope: Literal["declared_paired_subset", "require_full_coverage"] = "declared_paired_subset"
     ruleset_preset: Literal["hypothetical_v1", "osym_2026_draft"] | None = None
     university_keys: list[str] | None = Field(default=None, max_length=500)
     scale_quotas_to_cohort: bool | None = None
@@ -278,6 +288,10 @@ class UniversityQueryPlanRequest(BaseModel):
     population_id: str | None = Field(default=None, max_length=160)
     candidate_v2_run_id: str | None = Field(default=None, max_length=128)
     candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
+    subset_policy: Literal["require_complete", "declared_paired_subset"] = "require_complete"
+    strict_v2_diploma: bool = False
+    preference_mode: Literal["fixed_list", "regenerate_preference_model"] | None = None
+    preference_config: PreferenceModelConfig | None = None
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
@@ -300,6 +314,10 @@ class UniversityQueryRunRequest(BaseModel):
     population_id: str | None = Field(default=None, max_length=160)
     candidate_v2_run_id: str | None = Field(default=None, max_length=128)
     candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
+    subset_policy: Literal["require_complete", "declared_paired_subset"] = "require_complete"
+    strict_v2_diploma: bool = False
+    preference_mode: Literal["fixed_list", "regenerate_preference_model"] | None = None
+    preference_config: PreferenceModelConfig | None = None
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
@@ -1194,9 +1212,12 @@ def _resolve_candidate_v2_cohort(
     run_id: str,
     *,
     method: Literal["method_a", "method_b"] = "method_a",
+    subset_policy: Literal["require_complete", "declared_paired_subset"] = "require_complete",
+    strict_diploma: bool = False,
 ):
-    """Build a CandidateCohort directly from a persisted Candidate V2 run without silent replacement."""
-    from scenarios.placement.models import CandidateCohort, CandidateRecord
+    """Build a CandidateCohort directly from a persisted Candidate V2 run using strict SerializedCandidateRowV2 validation."""
+    from pydantic import ValidationError
+    from societytwin.candidates.compatibility_v2 import serialized_v2_rows_to_placement_cohort
 
     row = service.db.candidate_v2_run(run_id, include_candidates=True)
     if row is None:
@@ -1205,68 +1226,28 @@ def _resolve_candidate_v2_cohort(
     if not raw_candidates:
         raise invalid("empty_candidate_v2_run", f"Candidate v2 run '{run_id}' contains no candidates.")
 
-    records: list[CandidateRecord] = []
-    for item in raw_candidates:
-        cid = str(item.get("candidate_id") or "")
-        if not cid:
-            continue
-        pref_block = item.get(method) or {}
-        if method == "method_b" and not pref_block:
-            raise invalid(
-                "missing_method_b_preferences",
-                f"Candidate v2 run '{run_id}' does not contain Method B preferences for candidate '{cid}'.",
-            )
-        ranked_codes = [
-            str(ch.get("program_code") or "")
-            for ch in (pref_block.get("choices") or [])
-            if ch.get("program_code")
-        ]
-        scores_raw = item.get("scores") or {}
-        scores = {str(k): float(v) for k, v in scores_raw.items() if v is not None}
-        demo = item.get("demographics") or {}
-        econ = item.get("economics") or {}
-        records.append(
-            CandidateRecord(
-                candidate_id=cid,
-                age=int(demo.get("age") or 19),
-                province_code=str(demo.get("home_province") or "06"),
-                sex=demo.get("sex"),
-                education_level=demo.get("educational_background"),
-                scores=scores,
-                raw_scores=dict(scores),
-                ranks={},
-                obp_contribution=float(item.get("obp_contribution") or 0.0),
-                diploma_eligible=True if item.get("diploma_eligible") is None else bool(item.get("diploma_eligible")),
-                income_band=econ.get("income_band") or "middle",
-                liquid_budget=float(econ["liquid_budget_try"]) if econ.get("liquid_budget_try") is not None else None,
-                need_aid_grant=float(econ.get("need_aid_grant_try") or 0.0),
-                max_affordable_tuition=(
-                    float(econ["tuition_ceiling_try"]) if econ.get("tuition_ceiling_try") is not None else None
-                ),
-                preferences=ranked_codes,
-                field_provenance={"candidate_v2_run_id": run_id, "method": method},
-            )
-        )
-    if not records:
-        raise invalid("empty_candidate_v2_run", f"Candidate v2 run '{run_id}' produced no valid placement records.")
-
     req_meta = row.get("request") or {}
-    return CandidateCohort(
-        cohort_id=f"cv2-{run_id}"[:80],
-        demographic_source="tuik_population" if req_meta.get("population_id") else "standalone_test_fixture",
-        source_population_id=req_meta.get("population_id"),
-        seed=int(row.get("seed") or 42),
-        field_provenance={
-            "candidate_v2": {
-                "run_id": run_id,
-                "method": method,
-                "evidence": "modeled",
-                "silent_replacement": False,
-            },
-            "scores": {"source": "candidate_v2", "evidence": "modeled"},
-        },
-        candidates=records,
-    )
+    run_manifest = row.get("manifest") or {}
+    try:
+        return serialized_v2_rows_to_placement_cohort(
+            raw_candidates,
+            run_id=run_id,
+            method=method,
+            subset_policy=subset_policy,
+            strict_diploma=strict_diploma,
+            seed=int(row.get("seed") or 42),
+            source_population_id=req_meta.get("population_id"),
+            run_manifest=run_manifest,
+        )
+    except ValidationError as exc:
+        raise invalid(
+            "malformed_candidate_v2_record",
+            f"Malformed Candidate V2 record in run '{run_id}': {exc.errors()[0].get('msg', str(exc))}",
+        ) from exc
+    except ValueError as exc:
+        msg = str(exc)
+        code = "incomplete_method_b_coverage" if "Incomplete Method B coverage" in msg else "malformed_candidate_v2_record"
+        raise invalid(code, msg) from exc
 
 
 def _resolve_candidate_cohort(
@@ -1384,17 +1365,55 @@ def _cohort_payload(cohort) -> dict[str, Any]:
                 "candidate_id": c.candidate_id,
                 "age": c.age,
                 "sex": c.sex,
+                "education_level": c.education_level,
                 "province_code": c.province_code,
                 "province_name": _province_name(c.province_code),
+                "diploma_eligible": c.diploma_eligible,
                 "scores": c.scores,
+                "raw_scores": c.raw_scores,
+                "ranks": c.ranks,
                 "obp_contribution": c.obp_contribution,
                 "income_band": c.income_band,
+                "liquid_budget": c.liquid_budget,
                 "max_affordable_tuition": c.max_affordable_tuition,
+                "need_aid_grant": c.need_aid_grant,
                 "preferences": list(c.preferences),
+                "field_provenance": dict(c.field_provenance),
             }
             for c in cohort.candidates
         ],
     }
+
+
+def _bind_and_validate_cv2_snapshot(
+    service: NationalService,
+    cv2_cohort,
+    requested_snapshot_id: str | None,
+    requested_admission_year: int | None,
+) -> tuple[str | None, int | None]:
+    """Validate snapshot compatibility between a persisted Candidate V2 run and placement catalog."""
+    cv2_meta = (cv2_cohort.field_provenance or {}).get("candidate_v2") or {}
+    bound_snap = cv2_meta.get("snapshot_id")
+    bound_cycle = cv2_meta.get("reference_cycle")
+    if requested_snapshot_id and bound_snap and requested_snapshot_id != bound_snap:
+        raise invalid(
+            "candidate_v2_snapshot_mismatch",
+            f"Candidate V2 run '{cv2_meta.get('run_id')}' was generated against snapshot '{bound_snap}', "
+            f"cannot evaluate fixed codes against mismatched snapshot '{requested_snapshot_id}'.",
+        )
+    eff_snap = requested_snapshot_id
+    eff_year = requested_admission_year
+    if eff_snap is None and bound_snap:
+        # Auto-bind when the bound snapshot is registered locally; allow standalone demo catalog in unit fixtures
+        try:
+            known = {s["snapshot_id"] for s in (service.list_university_registry_snapshots().get("items") or [])}
+        except Exception:
+            known = set()
+        if bound_snap in known:
+            eff_snap = bound_snap
+            if eff_year is None and isinstance(bound_cycle, int):
+                eff_year = bound_cycle
+    return eff_snap, eff_year
 
 
 def run_placement_workbench(service: NationalService, req: PlacementRunRequest) -> dict[str, Any]:
@@ -1405,21 +1424,56 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
             service,
             req.candidate_v2_run_id,
             method=req.candidate_v2_method,
+            subset_policy=req.subset_policy,
+            strict_diploma=req.strict_v2_diploma,
         )
         if req.candidate_v2_run_id
         else None
     )
-    eff_req = (
-        req.model_copy(update={"cohort_size": max(20, len(cv2_cohort.candidates))})
-        if cv2_cohort is not None
-        else req
-    )
+
+    # Resolve & enforce explicit preference model identity (fixed submitted lists vs regenerated preference model)
+    eff_pref_mode = req.preference_mode
+    eff_pref_cfg = req.preference_config
+    if eff_pref_mode == "fixed_list" and eff_pref_cfg is not None and eff_pref_cfg.enabled:
+        raise invalid(
+            "conflicting_preference_mode",
+            "preference_mode='fixed_list' cannot be combined with an enabled preference_config.",
+        )
+    if eff_pref_mode == "regenerate_preference_model":
+        if eff_pref_cfg is None:
+            eff_pref_cfg = preset_preference_config("medium")
+        elif not eff_pref_cfg.enabled:
+            eff_pref_cfg = eff_pref_cfg.model_copy(update={"enabled": True})
+    elif eff_pref_cfg is not None and eff_pref_cfg.enabled:
+        eff_pref_mode = "regenerate_preference_model"
+    else:
+        eff_pref_mode = "fixed_list"
+        eff_pref_cfg = None
+
+    if cv2_cohort is not None:
+        bound_snap, bound_year = _bind_and_validate_cv2_snapshot(
+            service, cv2_cohort, req.snapshot_id, req.admission_year
+        )
+        eff_req = req.model_copy(
+            update={
+                "snapshot_id": bound_snap,
+                "admission_year": bound_year,
+                "cohort_size": max(20, len(cv2_cohort.candidates)),
+            }
+        )
+        # Enforce Candidate V2 annual budget / tuition ceilings on paid choices when caller did not override intervention
+        if req.intervention is None and req.scenario_id is None:
+            if any(c.max_affordable_tuition is not None or c.liquid_budget is not None for c in cv2_cohort.candidates):
+                intervention = intervention.model_copy(update={"affordability_filter_mode": "hard_exclude"})
+    else:
+        eff_req = req
+
     programs, catalog_meta, scaling_stats = _placement_catalog(service, eff_req)
     quota_scale_factor = float(catalog_meta.get("quota_scale_factor", 1.0))
-    use_empirical_priors = bool(req.snapshot_id or len(programs) > 30)
+    use_empirical_priors = bool(eff_req.snapshot_id or len(programs) > 30)
     cohort_exam_year = (
         catalog_meta.get("as_of_year")
-        if catalog_meta.get("future_leakage_prevented") or req.as_of_year is not None
+        if catalog_meta.get("future_leakage_prevented") or eff_req.as_of_year is not None
         else catalog_meta.get("admission_year")
     )
     ruleset = req.ruleset
@@ -1454,17 +1508,24 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         intervention=intervention,
         scenario=scenario,
         seed=req.seed,
+        preference_config=eff_pref_cfg,
     )
 
     comparison_dict: dict[str, Any] | None = None
     if req.compare_baseline:
+        base_intervention = (
+            UniversityPolicyIntervention(affordability_filter_mode=intervention.affordability_filter_mode)
+            if cv2_cohort is not None
+            else UniversityPolicyIntervention()
+        )
         baseline_result = run_placement(
             candidates=cohort.candidates,
             programs=programs,
             ruleset=ruleset,
-            intervention=UniversityPolicyIntervention(),
+            intervention=base_intervention,
             scenario=None,
             seed=req.seed,
+            preference_config=eff_pref_cfg,
         )
         comp = compare_placement_scenarios(baseline_result, policy_result)
         comparison_dict = comp.model_dump(mode="json")
@@ -1474,10 +1535,28 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
 
     handoff = placement_result_to_student_cohort(policy_result, cohort, programs)
     score_prov = (cohort.field_provenance.get("scores") or cohort.field_provenance.get("all_attributes") or {})
+    imeta = (policy_result.aggregate_metrics or {}).get("intervention_metadata") or {}
+    pref_origin = (
+        f"candidate_v2:{req.candidate_v2_method}"
+        if (req.candidate_v2_run_id and eff_pref_mode == "fixed_list")
+        else ("placement_behavioral_logit" if eff_pref_mode == "regenerate_preference_model" else "cohort_synth_initial")
+    )
+    model_identity = {
+        "preference_mode": eff_pref_mode,
+        "preference_origin": pref_origin,
+        "preference_lists_regenerated": bool(imeta.get("preference_lists_regenerated", False)),
+        "submitted_preferences_sha256": imeta.get("submitted_preferences_sha256"),
+        "consumed_preferences_sha256": imeta.get("consumed_preferences_sha256"),
+        "snapshot_id": catalog_meta.get("snapshot_id"),
+        "candidate_v2_bound_snapshot_id": ((cohort.field_provenance or {}).get("candidate_v2") or {}).get("snapshot_id"),
+        "candidate_v2_catalog_sha256": ((cohort.field_provenance or {}).get("candidate_v2") or {}).get("catalog_sha256"),
+        "candidate_v2_guide_sha256": ((cohort.field_provenance or {}).get("candidate_v2") or {}).get("guide_sha256"),
+    }
     result_payload = {
         "placement_result": policy_result.model_dump(mode="json"),
         "comparison": comparison_dict,
         "handoff": handoff,
+        "model_identity": model_identity,
         "demographic_source": cohort.demographic_source,
         "candidate_source": "candidate_v2" if req.candidate_v2_run_id else "cohort_synth",
         "candidate_v2_run_id": req.candidate_v2_run_id,
@@ -1699,32 +1778,45 @@ def calibrate_university_workbench(service: NationalService, req: UniversityCali
     from scenarios.placement.calibration import calibrate_preference_smm
 
     loaded = service._load(req.population_id) if req.population_id else None
-    cv2_candidates = (
-        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method).candidates
+    cv2_cohort = (
+        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method)
         if req.candidate_v2_run_id
         else None
     )
+    if cv2_cohort is not None:
+        _bind_and_validate_cv2_snapshot(service, cv2_cohort, req.snapshot_id, None)
+    cv2_candidates = cv2_cohort.candidates if cv2_cohort is not None else None
     ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
-    res = calibrate_preference_smm(
-        service.resolve_university_db_path(req.snapshot_id),
-        req.snapshot_id,
-        req.train_years,
-        cohort_size=req.cohort_size,
-        seed=req.seed,
-        loaded_population=loaded,
-        use_ankara_od_flows=req.use_ankara_od_flows,
-        max_evals=req.max_evals,
-        evidence_dir=ev_dir if ev_dir.is_dir() else None,
-        candidate_records=cv2_candidates,
-    )
+    try:
+        res = calibrate_preference_smm(
+            service.resolve_university_db_path(req.snapshot_id),
+            req.snapshot_id,
+            req.train_years,
+            cohort_size=req.cohort_size,
+            seed=req.seed,
+            loaded_population=loaded,
+            use_ankara_od_flows=req.use_ankara_od_flows,
+            max_evals=req.max_evals,
+            evidence_dir=ev_dir if ev_dir.is_dir() else None,
+            candidate_records=cv2_candidates,
+            allow_cross_year_cohort_transfer=req.allow_cross_year_cohort_transfer,
+        )
+    except ValueError as exc:
+        raise invalid("invalid_temporal_or_calibration_config", str(exc)) from exc
     return {
         "snapshot_id": req.snapshot_id,
         "candidate_source": "candidate_v2" if req.candidate_v2_run_id else "cohort_synth",
         "candidate_v2_run_id": req.candidate_v2_run_id,
         "candidate_v2_method": req.candidate_v2_method if req.candidate_v2_run_id else None,
+        "model_identity": {
+            "preference_mode": "regenerated_behavioral_model",
+            "preference_origin": "placement_behavioral_logit_smm",
+            "Note": "SMM fits aggregate PreferenceModelConfig parameters; fixed Candidate V2 lists are not optimized here.",
+        },
         "calibrated_config": res["calibrated_config"].model_dump(mode="json"),
         "parameter_estimates": res["parameter_estimates"],
         "parameter_se": res["parameter_se"],
+        "parameter_se_metadata": res.get("parameter_se_metadata"),
         "smm_diagnostics": res["smm_diagnostics"],
     }
 
@@ -1739,29 +1831,39 @@ def backtest_university_workbench(service: NationalService, req: UniversityBackt
             f"calibration_year ({req.calibration_year}) must precede test_year ({req.test_year}).",
         )
     loaded = service._load(req.population_id) if req.population_id else None
-    cv2_candidates = (
-        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method).candidates
+    cv2_cohort = (
+        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method)
         if req.candidate_v2_run_id
         else None
     )
+    if cv2_cohort is not None:
+        _bind_and_validate_cv2_snapshot(service, cv2_cohort, req.snapshot_id, None)
+    cv2_candidates = cv2_cohort.candidates if cv2_cohort is not None else None
     ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
-    out = backtest_university_placement(
-        service.resolve_university_db_path(req.snapshot_id),
-        req.snapshot_id,
-        train_years=req.train_years,
-        calibration_year=req.calibration_year,
-        test_year=req.test_year,
-        config=req.preference_config,
-        cohort_size=req.cohort_size,
-        seed=req.seed,
-        alpha=req.alpha,
-        loaded_population=loaded,
-        use_ankara_od_flows=req.use_ankara_od_flows,
-        calibrate_if_missing=req.calibrate_if_missing,
-        max_evals=req.max_evals,
-        evidence_dir=ev_dir if ev_dir.is_dir() else None,
-        candidate_records=cv2_candidates,
-    )
+    try:
+        out = backtest_university_placement(
+            service.resolve_university_db_path(req.snapshot_id),
+            req.snapshot_id,
+            train_years=req.train_years,
+            calibration_year=req.calibration_year,
+            test_year=req.test_year,
+            config=req.preference_config,
+            cohort_size=req.cohort_size,
+            seed=req.seed,
+            alpha=req.alpha,
+            loaded_population=loaded,
+            use_ankara_od_flows=req.use_ankara_od_flows,
+            calibrate_if_missing=req.calibrate_if_missing,
+            max_evals=req.max_evals,
+            evidence_dir=ev_dir if ev_dir.is_dir() else None,
+            candidate_records=cv2_candidates,
+            preference_mode=req.preference_mode,
+            allow_cross_year_cohort_transfer=req.allow_cross_year_cohort_transfer,
+            forecast_offset=req.forecast_offset,
+            forecast_limit=req.forecast_limit,
+        )
+    except ValueError as exc:
+        raise invalid("invalid_temporal_split", str(exc)) from exc
     out["candidate_v2_run_id"] = req.candidate_v2_run_id
     out["candidate_v2_method"] = req.candidate_v2_method if req.candidate_v2_run_id else None
     return out
@@ -1982,22 +2084,66 @@ def benchmark_candidate_v2_placement_workbench(
     service: NationalService,
     req: CandidateV2BenchmarkRequest,
 ) -> dict[str, Any]:
-    """Run repeated-seed placement evaluation comparing Candidate V2 Method A vs Method B."""
+    """Run repeated-seed paired placement evaluation comparing Candidate V2 Method A vs Method B."""
+    import hashlib
+    import json
     import statistics
 
-    cohort_a = _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method="method_a")
-    cohort_b = _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method="method_b")
+    run_row = service.db.candidate_v2_run(req.candidate_v2_run_id, include_candidates=False)
+    if run_row is None:
+        raise not_found("unknown_candidate_v2_run", f"No candidate v2 run '{req.candidate_v2_run_id}'.")
+    run_summary = run_row.get("summary") or {}
+    method_b_info = run_summary.get("method_b") or {}
+    method_b_transport = str(method_b_info.get("transport") or "unknown")
+    is_live_llm = method_b_transport == "live_llm_api" and int(method_b_info.get("actual_model_calls") or 0) > 0
+
+    cohort_a_full = _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method="method_a")
+    total_cohort_size = len(cohort_a_full.candidates)
+
+    subset_policy = "require_complete" if req.comparison_scope == "require_full_coverage" else "declared_paired_subset"
+    cohort_b = _resolve_candidate_v2_cohort(
+        service,
+        req.candidate_v2_run_id,
+        method="method_b",
+        subset_policy=subset_policy,
+    )
+    paired_ids = [c.candidate_id for c in cohort_b.candidates]
+    paired_id_set = set(paired_ids)
+    if len(paired_id_set) < total_cohort_size and req.comparison_scope == "require_full_coverage":
+        raise invalid(
+            "incomplete_method_b_coverage",
+            f"Full-cohort comparison blocked: Method B covers {len(paired_id_set)}/{total_cohort_size} candidates.",
+        )
+
+    # Restrict Method A to the exact same paired candidate IDs and order so both methods compete under common quotas
+    cand_a_by_id = {c.candidate_id: c for c in cohort_a_full.candidates}
+    paired_a_candidates = [cand_a_by_id[cid] for cid in paired_ids]
+    paired_b_candidates = list(cohort_b.candidates)
+    excluded_ids = [c.candidate_id for c in cohort_a_full.candidates if c.candidate_id not in paired_id_set]
+
+    bound_snap, bound_year = _bind_and_validate_cv2_snapshot(
+        service, cohort_a_full, req.snapshot_id, req.admission_year
+    )
     place_req = PlacementRunRequest(
-        snapshot_id=req.snapshot_id,
-        admission_year=req.admission_year,
+        snapshot_id=bound_snap,
+        admission_year=bound_year,
         candidate_v2_run_id=req.candidate_v2_run_id,
         candidate_v2_method="method_a",
-        cohort_size=max(20, len(cohort_a.candidates)),
+        cohort_size=max(20, len(paired_ids)),
         ruleset_preset=req.ruleset_preset,
         university_keys=req.university_keys,
         scale_quotas_to_cohort=req.scale_quotas_to_cohort,
     )
     programs, catalog_meta, _ = _placement_catalog(service, place_req)
+    # If paired subset has < 20 rows (e.g. 10 Method B rows), rescale quotas directly to exact paired denominator
+    should_scale = req.scale_quotas_to_cohort if req.scale_quotas_to_cohort is not None else (req.university_keys is None)
+    if should_scale and len(paired_ids) < 20 and catalog_meta.get("catalog_source") != "standalone_demo_catalog":
+        raw_programs, _ = resolve_university_catalog(
+            service,
+            snapshot_id=bound_snap,
+            admission_year=bound_year,
+        )
+        programs, _, _ = _scale_quotas_with_stats(raw_programs, max(1, len(paired_ids)), None)
 
     ruleset = PlacementRuleset()
     if req.ruleset_preset == "osym_2026_draft":
@@ -2006,10 +2152,22 @@ def benchmark_candidate_v2_placement_workbench(
             raise unavailable("osym_ruleset_unavailable", f"Missing {yaml_path}.")
         ruleset = PlacementRuleset.from_osym_yaml(yaml_path)
 
+    intervention = (
+        UniversityPolicyIntervention(affordability_filter_mode="hard_exclude")
+        if any(c.max_affordable_tuition is not None or c.liquid_budget is not None for c in paired_a_candidates)
+        else UniversityPolicyIntervention()
+    )
+
     method_metrics: dict[str, list[dict[str, float]]] = {"method_a": [], "method_b": []}
     for s in req.seeds:
-        for method_key, coh in (("method_a", cohort_a), ("method_b", cohort_b)):
-            res = run_placement(candidates=coh.candidates, programs=programs, ruleset=ruleset, seed=s)
+        for method_key, cands_seq in (("method_a", paired_a_candidates), ("method_b", paired_b_candidates)):
+            res = run_placement(
+                candidates=cands_seq,
+                programs=programs,
+                ruleset=ruleset,
+                intervention=intervention,
+                seed=s,
+            )
             agg = res.aggregate_metrics
             method_metrics[method_key].append({
                 "placement_rate": float(agg.get("placement_rate") or 0.0),
@@ -2034,17 +2192,38 @@ def benchmark_candidate_v2_placement_workbench(
         k: round(summary_b[k]["mean"] - summary_a[k]["mean"], 4)
         for k in ("placement_rate", "first_choice_rate", "top_3_choice_rate", "seat_utilization_rate")
     }
+    is_full = len(paired_ids) == total_cohort_size
     return {
-        "schema_version": "candidate-v2-placement-benchmark-v1",
+        "schema_version": "candidate-v2-placement-benchmark-v2",
         "model_fingerprint": {
             "candidate_v2_run_id": req.candidate_v2_run_id,
-            "snapshot_id": req.snapshot_id,
+            "snapshot_id": bound_snap,
             "ruleset_id": ruleset.ruleset_id,
             "osym_verified": ruleset.osym_verified,
             "seeds": list(req.seeds),
-            "cohort_size": len(cohort_a.candidates),
+            "cohort_size": len(paired_ids),
+            "total_run_cohort_size": total_cohort_size,
             "program_count": len(programs),
+            "common_total_seats": sum(p.capacity for p in programs if p.status == "open"),
             "catalog_source": catalog_meta.get("catalog_source"),
+            "preference_mode": "fixed_list",
+            "method_b_transport": method_b_transport,
+            "method_b_is_live_llm": is_live_llm,
+        },
+        "coverage_audit": {
+            "comparison_scope": "full_cohort" if is_full else "declared_paired_subset",
+            "full_cohort_comparison_valid": is_full,
+            "total_cohort_size": total_cohort_size,
+            "method_a_available_count": total_cohort_size,
+            "method_b_available_count": len(paired_ids),
+            "paired_evaluated_count": len(paired_ids),
+            "paired_candidate_ids": paired_ids,
+            "excluded_candidate_count": len(excluded_ids),
+            "excluded_candidates_sha256": (
+                hashlib.sha256(json.dumps(excluded_ids).encode("utf-8")).hexdigest() if excluded_ids else None
+            ),
+            "method_b_transport": method_b_transport,
+            "method_b_is_live_llm": is_live_llm,
         },
         "method_a": summary_a,
         "method_b": summary_b,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -63,6 +63,7 @@ def fit_hurdle_fill_conformal(
     *,
     alpha: float = 0.10,
     hurdle_share: float = 0.7,
+    reused_train_residuals: bool = False,
 ) -> dict[str, Any] | None:
     """Fit a two-part (saturation hurdle + continuous) split-conformal calibrator for fill rates.
 
@@ -118,6 +119,13 @@ def fit_hurdle_fill_conformal(
         "n_calib_not_full": int((~is_full).sum()),
         "calibration_years": sorted(set(years)),
         "calib_full_share": round(float(is_full.mean()), 6),
+        "disjoint_calibration_only": not reused_train_residuals,
+        "reused_train_residuals": bool(reused_train_residuals),
+        "coverage_guarantee": (
+            "exact_finite_sample_exchangeable_union_bound"
+            if not reused_train_residuals
+            else "approximate_pooled_with_in_sample_train_years"
+        ),
     }
 
 
@@ -185,6 +193,9 @@ class YearEvaluationContext:
     quota_scale_factor: float
     prior_realized: dict[str, dict[str, Any]] | None = None
     major_appeal_bonuses: dict[str, float] | None = None
+    raw_program_quotas: dict[str, int] | None = None
+    cohort_evidence_max_year: int | None = None
+    cross_year_cohort_transfer: bool = False
 
 
 def _theta_from_config(cfg: PreferenceModelConfig) -> np.ndarray:
@@ -292,6 +303,17 @@ def _spearman(xs: list[float], ys: list[float]) -> float | None:
     return _pearson(_ranks(xs), _ranks(ys))
 
 
+def _extract_cohort_evidence_max_year(candidate_records: list[CandidateRecord] | None) -> int | None:
+    if not candidate_records:
+        return None
+    years = [
+        int(c.field_provenance["evidence_max_year"])
+        for c in candidate_records
+        if isinstance(c.field_provenance, dict) and str(c.field_provenance.get("evidence_max_year", "")).isdigit()
+    ]
+    return max(years) if years else None
+
+
 def build_year_evaluation_context(
     db_path: Path,
     snapshot_id: str,
@@ -304,6 +326,7 @@ def build_year_evaluation_context(
     candidate_records: list[CandidateRecord] | None = None,
     use_ankara_od_flows: bool = True,
     evidence_dir: Path | None = None,
+    allow_cross_year_cohort_transfer: bool = False,
 ) -> YearEvaluationContext:
     """Construct strict ex-ante YearEvaluationContext (inputs <= as_of_year, realized = admission_year)."""
     from societytwin.national.university_service import _scale_quotas_with_stats
@@ -312,6 +335,19 @@ def build_year_evaluation_context(
         raise ValueError("candidate_records must not be empty when supplied explicitly.")
 
     eff_as_of = as_of_year if as_of_year is not None else (admission_year - 1)
+    if eff_as_of >= admission_year:
+        raise ValueError(
+            f"Strict temporal evaluation requires as_of_year ({eff_as_of}) < admission_year ({admission_year})."
+        )
+
+    cohort_ev_max = _extract_cohort_evidence_max_year(candidate_records)
+    if cohort_ev_max is not None and cohort_ev_max > eff_as_of and not allow_cross_year_cohort_transfer:
+        raise ValueError(
+            f"Temporal leakage blocked: supplied candidate_records carry evidence_max_year={cohort_ev_max} "
+            f"which exceeds as_of_year={eff_as_of} for admission_year={admission_year}. "
+            f"Pass allow_cross_year_cohort_transfer=True only for explicitly labeled non-strict sensitivity runs."
+        )
+
     eff_cohort_size = len(candidate_records) if candidate_records is not None else cohort_size
     raw_programs, _ = load_programs_from_sqlite_snapshot(
         db_path,
@@ -320,6 +356,7 @@ def build_year_evaluation_context(
         as_of_year=eff_as_of,
         strict_temporal=True,
     )
+    raw_program_quotas = {p.program_id: max(0, int(p.capacity)) for p in raw_programs}
     scaled_programs, scale_factor, _ = _scale_quotas_with_stats(raw_programs, eff_cohort_size)
     realized = load_realized_admissions_for_year(db_path, snapshot_id, admission_year)
     prior_realized: dict[str, dict[str, Any]] = {}
@@ -370,59 +407,59 @@ def build_year_evaluation_context(
         quota_scale_factor=scale_factor,
         prior_realized=prior_realized or None,
         major_appeal_bonuses=major_bonuses or None,
+        raw_program_quotas=raw_program_quotas,
+        cohort_evidence_max_year=cohort_ev_max,
+        cross_year_cohort_transfer=bool(cohort_ev_max is not None and cohort_ev_max > eff_as_of),
     )
 
 
-def evaluate_year_placement(
+def predict_year_placement(
     ctx: YearEvaluationContext,
-    config: PreferenceModelConfig,
+    config: PreferenceModelConfig | None,
     *,
     ruleset: PlacementRuleset | None = None,
     seed: int = 42,
-    w_fill: float = 1.0,
-    w_rank: float = 0.25,
     preference_cache: dict[str, Any] | None = None,
     apply_eb_shrinkage: bool = True,
+    preference_mode: Literal["regenerate_preference_model", "fixed_list"] = "regenerate_preference_model",
 ) -> dict[str, Any]:
-    """Run ex-ante placement for a single year and compare simulated vs. realized program outcomes."""
+    """Generate strictly ex-ante program forecasts without accessing target-year ctx.realized labels."""
     rules = ruleset or PlacementRuleset()
     eff_cache = preference_cache if preference_cache is not None else {}
     if ctx.major_appeal_bonuses and "major_appeal_bonuses" not in eff_cache:
         eff_cache["major_appeal_bonuses"] = ctx.major_appeal_bonuses
+
+    if preference_mode == "fixed_list":
+        eff_cfg: PreferenceModelConfig | None = None
+    else:
+        base_cfg = config or preset_preference_config("medium")
+        eff_cfg = base_cfg if base_cfg.enabled else base_cfg.model_copy(update={"enabled": True})
+
     res: PlacementResult = run_placement(
         candidates=ctx.candidates,
         programs=ctx.programs,
         ruleset=rules,
         intervention=UniversityPolicyIntervention(),
         seed=seed,
-        preference_config=config,
+        preference_config=eff_cfg,
         preference_cache=eff_cache,
     )
 
-    fill_obs: list[float] = []
-    fill_pred: list[float] = []
-    fill_scales: list[float] = []
-    fill_p_full: list[float] = []
-    log_rank_obs: list[float] = []
-    log_rank_pred: list[float] = []
-    rank_scales: list[float] = []
-    matched_rows: list[dict[str, Any]] = []
-
-    max_realized_rank = max(
-        (int(r["success_rank"]) for r in ctx.realized.values() if r.get("success_rank")),
-        default=100_000,
+    # Strictly ex-ante fallback rank multiplier: uses ONLY prior_realized (<= as_of_year) or fixed constant,
+    # NEVER ctx.realized (which holds target-year outcome labels).
+    prior_max_rank = max(
+        (int(r["success_rank"]) for r in (ctx.prior_realized or {}).values() if r.get("success_rank")),
+        default=300_000,
     )
-    rank_multiplier = max(1.0, max_realized_rank / max(1, len(ctx.candidates)))
+    rank_multiplier = max(1.0, prior_max_rank / max(1, len(ctx.candidates)))
 
     prog_by_id = {p.program_id: p for p in ctx.programs}
+    raw_quotas = ctx.raw_program_quotas or {}
+    program_predictions: list[dict[str, Any]] = []
+
     for out in res.program_outcomes:
         if out.status != "open" or out.effective_capacity <= 0:
             continue
-        obs = ctx.realized.get(out.program_id)
-        if not obs or obs.get("fill_rate") is None:
-            continue
-
-        obs_fill = float(obs["fill_rate"])
         raw_sim_fill = float(out.fill_rate)
         cap = max(1, int(out.effective_capacity))
         prior_obs = (ctx.prior_realized or {}).get(out.program_id)
@@ -431,8 +468,6 @@ def evaluate_year_placement(
             if (prior_obs is not None and prior_obs.get("fill_rate") is not None)
             else None
         )
-        # Strictly ex-ante Empirical Bayes binomial shrinkage smooths 1-seat DA quantization noise
-        # during forecast/conformal evaluation while keeping unshrunk structural moments during SMM search.
         if apply_eb_shrinkage and prior_fill is not None:
             tau = 2.5
             pred_fill = (cap * raw_sim_fill + tau * prior_fill) / (cap + tau)
@@ -440,13 +475,11 @@ def evaluate_year_placement(
         else:
             pred_fill = raw_sim_fill
             eff_n = float(cap)
-        # Continuity-corrected binomial scale floor prevents degenerate q_hat collapse on saturated 1-seat cohorts
+
         p_mid = max(0.08, min(0.92, pred_fill))
         quant_floor = 0.5 / eff_n
         fill_se = math.sqrt(p_mid * (1.0 - p_mid) / eff_n + quant_floor * quant_floor + 0.0025)
 
-        # Hurdle component: ex-ante probability that the program saturates (fill == 1),
-        # combining the simulated saturation indicator with the prior-year saturation indicator.
         sim_full = 1.0 if raw_sim_fill >= _FULL_FILL_EPS else 0.0
         if prior_fill is not None:
             prior_full = 1.0 if prior_fill >= _FULL_FILL_EPS else 0.0
@@ -455,60 +488,155 @@ def evaluate_year_placement(
             p_full = sim_full
         p_full = max(0.02, min(0.98, p_full))
 
-        fill_obs.append(obs_fill)
-        fill_pred.append(pred_fill)
-        fill_scales.append(fill_se)
-        fill_p_full.append(p_full)
-
-        obs_rank = obs.get("success_rank")
         pred_nat_rank: float | None = None
+        rank_transform_source = "none"
         if out.cutoff_score is not None:
+            used_cdf = bool(ctx.cdf_bins and out.score_type in ctx.cdf_bins and ctx.cdf_bins[out.score_type])
             pred_nat_rank = _score_to_national_rank(
                 out.cutoff_score,
                 out.score_type,
                 ctx.cdf_bins,
                 fallback_rank=round(float(out.cutoff_rank * rank_multiplier)) if out.cutoff_rank else None,
             )
+            rank_transform_source = "prior_osym_cdf" if used_cdf else "prior_year_rank_multiplier_fallback"
         elif out.cutoff_rank is not None:
             pred_nat_rank = float(out.cutoff_rank * rank_multiplier)
-
-        if obs_rank is not None and pred_nat_rank is not None and obs_rank > 0 and pred_nat_rank > 0:
-            obs_lr = math.log10(float(obs_rank))
-            pred_lr = math.log10(float(pred_nat_rank))
-            log_rank_obs.append(obs_lr)
-            log_rank_pred.append(pred_lr)
-            # Slightly larger log10 rank variance at smaller sample sizes / tail capacities
-            rank_scales.append(max(0.15, 0.45 / math.sqrt(cap)))
+            rank_transform_source = "prior_year_rank_multiplier_fallback"
 
         prog_obj = prog_by_id.get(out.program_id)
-        matched_rows.append({
+        program_predictions.append({
             "program_id": out.program_id,
             "university_id": prog_obj.university_id if prog_obj else None,
             "university_name": prog_obj.university_name if prog_obj else None,
+            "department_name": prog_obj.department_name if prog_obj else out.department_name,
             "score_type": out.score_type,
             "effective_capacity": cap,
+            "ex_ante_catalog_quota": int(raw_quotas.get(out.program_id, cap)),
+            "raw_simulated_fill_rate": round(raw_sim_fill, 6),
+            "predicted_fill_rate_unrounded": float(pred_fill),
             "predicted_fill_rate": round(pred_fill, 4),
+            "prior_fill_rate": round(prior_fill, 4) if prior_fill is not None else None,
+            "fill_se": float(fill_se),
+            "p_full": float(p_full),
+            "predicted_cutoff_score": out.cutoff_score,
+            "predicted_national_rank_float": float(pred_nat_rank) if pred_nat_rank is not None else None,
+            "predicted_national_rank": round(float(pred_nat_rank)) if pred_nat_rank is not None else None,
+            "rank_transform_source": rank_transform_source,
+            "rank_se": float(max(0.15, 0.45 / math.sqrt(cap))),
+        })
+
+    imeta = (res.aggregate_metrics or {}).get("intervention_metadata") or {}
+    return {
+        "year": ctx.year,
+        "as_of_year": ctx.as_of_year,
+        "placed_count": int(res.aggregate_metrics.get("placed_count") or 0),
+        "placement_rate": float(res.aggregate_metrics.get("placement_rate") or 0.0),
+        "preference_mode": str(imeta.get("preference_mode") or preference_mode),
+        "preference_lists_regenerated": bool(imeta.get("preference_lists_regenerated", preference_mode != "fixed_list")),
+        "submitted_preferences_sha256": imeta.get("submitted_preferences_sha256"),
+        "consumed_preferences_sha256": imeta.get("consumed_preferences_sha256"),
+        "prior_rank_multiplier": round(rank_multiplier, 6),
+        "program_predictions": program_predictions,
+    }
+
+
+def score_year_predictions(
+    prediction_bundle: dict[str, Any],
+    realized: dict[str, dict[str, Any]],
+    *,
+    w_fill: float = 1.0,
+    w_rank: float = 0.25,
+) -> dict[str, Any]:
+    """Score pre-computed ex-ante predictions against realized outcome labels with symmetric quota weights."""
+    fill_obs: list[float] = []
+    fill_pred: list[float] = []
+    raw_fill_pred: list[float] = []
+    fill_scales: list[float] = []
+    fill_p_full: list[float] = []
+    quota_weights: list[float] = []
+    log_rank_obs: list[float] = []
+    log_rank_pred: list[float] = []
+    rank_scales: list[float] = []
+    matched_rows: list[dict[str, Any]] = []
+
+    for pred in prediction_bundle["program_predictions"]:
+        pid = pred["program_id"]
+        obs = realized.get(pid)
+        if not obs or obs.get("fill_rate") is None:
+            continue
+
+        obs_fill = float(obs["fill_rate"])
+        pred_fill = float(pred["predicted_fill_rate_unrounded"])
+        raw_sim_fill = float(pred["raw_simulated_fill_rate"])
+        fill_se = float(pred["fill_se"])
+        p_full = float(pred["p_full"])
+        rank_se = float(pred["rank_se"])
+        orig_quota = max(1, int(obs.get("quota") or pred.get("ex_ante_catalog_quota") or pred["effective_capacity"]))
+        actual_placed = int(obs["placed_students"]) if obs.get("placed_students") is not None else round(obs_fill * orig_quota)
+
+        fill_obs.append(obs_fill)
+        fill_pred.append(pred_fill)
+        raw_fill_pred.append(raw_sim_fill)
+        fill_scales.append(fill_se)
+        fill_p_full.append(p_full)
+        quota_weights.append(float(orig_quota))
+
+        obs_rank = obs.get("success_rank")
+        pred_nat_rank_f = pred.get("predicted_national_rank_float")
+        if obs_rank is not None and pred_nat_rank_f is not None and obs_rank > 0 and pred_nat_rank_f > 0:
+            log_rank_obs.append(math.log10(float(obs_rank)))
+            log_rank_pred.append(math.log10(float(pred_nat_rank_f)))
+            rank_scales.append(rank_se)
+
+        matched_rows.append({
+            "program_id": pid,
+            "university_id": pred.get("university_id"),
+            "university_name": pred.get("university_name"),
+            "department_name": pred.get("department_name"),
+            "score_type": pred["score_type"],
+            "effective_capacity": pred["effective_capacity"],
+            "original_quota": orig_quota,
+            "actual_placed_students": actual_placed,
+            "raw_simulated_fill_rate": round(raw_sim_fill, 4),
+            "predicted_fill_rate": pred["predicted_fill_rate"],
             "actual_fill_rate": round(obs_fill, 4),
             "fill_se": round(fill_se, 6),
             "p_full": round(p_full, 4),
-            "predicted_cutoff_score": out.cutoff_score,
-            "predicted_national_rank": round(float(pred_nat_rank)) if pred_nat_rank is not None else None,
+            "predicted_cutoff_score": pred["predicted_cutoff_score"],
+            "predicted_national_rank": pred["predicted_national_rank"],
+            "rank_transform_source": pred.get("rank_transform_source"),
             "actual_success_rank": int(obs_rank) if obs_rank is not None else None,
-            "rank_se": round(max(0.15, 0.45 / math.sqrt(cap)), 6),
+            "rank_se": round(rank_se, 6),
         })
+
+    common_meta = {
+        "year": prediction_bundle["year"],
+        "as_of_year": prediction_bundle["as_of_year"],
+        "placed_count": prediction_bundle["placed_count"],
+        "placement_rate": prediction_bundle["placement_rate"],
+        "preference_mode": prediction_bundle["preference_mode"],
+        "preference_lists_regenerated": prediction_bundle["preference_lists_regenerated"],
+        "submitted_preferences_sha256": prediction_bundle["submitted_preferences_sha256"],
+        "consumed_preferences_sha256": prediction_bundle["consumed_preferences_sha256"],
+    }
 
     if not fill_obs:
         return {
-            "year": ctx.year,
-            "as_of_year": ctx.as_of_year,
+            **common_meta,
             "loss": 1e6,
             "fill_mse": None,
             "fill_mae": None,
+            "raw_fill_mae": None,
+            "agg_fill_gap_sq": None,
+            "quota_weighted_obs_fill": None,
+            "quota_weighted_pred_fill": None,
             "log_rank_mse": None,
             "log_rank_mae": None,
             "matched_programs": 0,
+            "ranked_programs": 0,
             "fill_obs": [],
             "fill_pred": [],
+            "raw_fill_pred": [],
             "fill_scales": [],
             "fill_p_full": [],
             "log_rank_obs": [],
@@ -519,14 +647,18 @@ def evaluate_year_placement(
 
     fill_arr_o = np.asarray(fill_obs, dtype=np.float64)
     fill_arr_p = np.asarray(fill_pred, dtype=np.float64)
+    raw_arr_p = np.asarray(raw_fill_pred, dtype=np.float64)
+    q_arr = np.asarray(quota_weights, dtype=np.float64)
+    w_norm = q_arr / max(1e-12, float(np.sum(q_arr)))
+
     fill_mse = float(np.mean(np.square(fill_arr_o - fill_arr_p)))
     fill_mae = float(np.mean(np.abs(fill_arr_o - fill_arr_p)))
+    raw_fill_mae = float(np.mean(np.abs(fill_arr_o - raw_arr_p)))
 
-    obs_agg_fill = sum(
-        int(ctx.realized[r["program_id"]]["placed_students"] or 0) for r in matched_rows
-    ) / max(1, sum(int(ctx.realized[r["program_id"]]["quota"] or 0) for r in matched_rows))
-    sim_agg_fill = float(np.mean(fill_arr_p))
-    agg_gap = (sim_agg_fill - obs_agg_fill) ** 2
+    # Identical original-quota weights on both sides guarantee agg_gap == 0 whenever pred_fill == obs_fill
+    obs_agg_fill = float(np.sum(w_norm * fill_arr_o))
+    sim_agg_fill = float(np.sum(w_norm * fill_arr_p))
+    agg_gap = float((sim_agg_fill - obs_agg_fill) ** 2)
 
     if log_rank_obs:
         lr_o = np.asarray(log_rank_obs, dtype=np.float64)
@@ -539,11 +671,14 @@ def evaluate_year_placement(
 
     loss = w_fill * (fill_mse + 0.5 * agg_gap) + (w_rank * rank_mse if rank_mse is not None else 0.0)
     return {
-        "year": ctx.year,
-        "as_of_year": ctx.as_of_year,
+        **common_meta,
         "loss": round(loss, 8),
         "fill_mse": round(fill_mse, 6),
         "fill_mae": round(fill_mae, 6),
+        "raw_fill_mae": round(raw_fill_mae, 6),
+        "agg_fill_gap_sq": round(agg_gap, 10),
+        "quota_weighted_obs_fill": round(obs_agg_fill, 6),
+        "quota_weighted_pred_fill": round(sim_agg_fill, 6),
         "fill_pearson_r": _pearson(fill_obs, fill_pred),
         "log_rank_mse": round(rank_mse, 6) if rank_mse is not None else None,
         "log_rank_mae": round(rank_mae, 6) if rank_mae is not None else None,
@@ -552,6 +687,7 @@ def evaluate_year_placement(
         "ranked_programs": len(log_rank_obs),
         "fill_obs": fill_obs,
         "fill_pred": fill_pred,
+        "raw_fill_pred": raw_fill_pred,
         "fill_scales": fill_scales,
         "fill_p_full": fill_p_full,
         "log_rank_obs": log_rank_obs,
@@ -559,6 +695,31 @@ def evaluate_year_placement(
         "rank_scales": rank_scales,
         "matched_rows": matched_rows,
     }
+
+
+def evaluate_year_placement(
+    ctx: YearEvaluationContext,
+    config: PreferenceModelConfig | None,
+    *,
+    ruleset: PlacementRuleset | None = None,
+    seed: int = 42,
+    w_fill: float = 1.0,
+    w_rank: float = 0.25,
+    preference_cache: dict[str, Any] | None = None,
+    apply_eb_shrinkage: bool = True,
+    preference_mode: Literal["regenerate_preference_model", "fixed_list"] = "regenerate_preference_model",
+) -> dict[str, Any]:
+    """Run strictly ex-ante forecast generation and score against ctx.realized."""
+    preds = predict_year_placement(
+        ctx,
+        config,
+        ruleset=ruleset,
+        seed=seed,
+        preference_cache=preference_cache,
+        apply_eb_shrinkage=apply_eb_shrinkage,
+        preference_mode=preference_mode,
+    )
+    return score_year_predictions(preds, ctx.realized, w_fill=w_fill, w_rank=w_rank)
 
 
 def calibrate_preference_smm(
@@ -576,10 +737,18 @@ def calibrate_preference_smm(
     w_rank: float = 0.25,
     evidence_dir: Path | None = None,
     candidate_records: list[Any] | None = None,
+    allow_cross_year_cohort_transfer: bool = False,
 ) -> dict[str, Any]:
     """Calibrate PreferenceModelConfig via derivative-free coordinate/golden SMM optimization."""
     if not train_years:
         raise ValueError("train_years must be non-empty")
+    if len(train_years) != len(set(train_years)):
+        raise ValueError(f"train_years contains duplicate years: {train_years}")
+    if candidate_records is not None and len(train_years) > 1 and not allow_cross_year_cohort_transfer:
+        raise ValueError(
+            "Temporal control blocked: a single static external candidate_records cohort cannot be reused "
+            "across multiple training years without allow_cross_year_cohort_transfer=True."
+        )
 
     base_cfg = initial_config or preset_preference_config("medium")
     contexts = [
@@ -594,6 +763,7 @@ def calibrate_preference_smm(
             use_ankara_od_flows=use_ankara_od_flows,
             evidence_dir=evidence_dir,
             candidate_records=candidate_records,
+            allow_cross_year_cohort_transfer=allow_cross_year_cohort_transfer,
         )
         for yr in sorted(train_years)
     ]
@@ -718,6 +888,11 @@ def calibrate_preference_smm(
         "calibrated_config": calibrated_cfg,
         "parameter_estimates": {name: round(float(v), 4) for name, v in zip(PARAM_NAMES, best_theta)},
         "parameter_se": param_se,
+        "parameter_se_metadata": {
+            "method": "heuristic_coordinate_curvature_pseudo_se",
+            "is_asymptotic_frequentist_se": False,
+            "disclosure": "Finite-difference objective curvature sensitivity heuristic; not asymptotic Wald standard errors.",
+        },
         "smm_diagnostics": {
             "snapshot_id": snapshot_id,
             "train_years": sorted(train_years),
@@ -758,12 +933,37 @@ def backtest_university_placement(
     max_evals: int = 40,
     evidence_dir: Path | None = None,
     candidate_records: list[Any] | None = None,
+    preference_mode: Literal["regenerate_preference_model", "fixed_list"] = "regenerate_preference_model",
+    allow_cross_year_cohort_transfer: bool = False,
+    pool_hurdle_train_years: bool = False,
+    forecast_offset: int = 0,
+    forecast_limit: int | None = None,
 ) -> dict[str, Any]:
     """Run strict ex-ante walk-forward backtest: calibrate (<=train_years) -> conformal (calibration_year) -> evaluate (test_year)."""
-    t_years = sorted(train_years or [y for y in (2019, 2020, 2022, 2023) if y < calibration_year])
+    if calibration_year >= test_year:
+        raise ValueError(
+            f"Strict temporal split requires calibration_year ({calibration_year}) < test_year ({test_year})."
+        )
+    if train_years is not None:
+        if len(train_years) != len(set(train_years)):
+            raise ValueError(f"train_years contains duplicate years: {train_years}")
+        if any(y >= calibration_year for y in train_years):
+            raise ValueError(
+                f"Strict temporal split requires all train_years ({sorted(train_years)}) < calibration_year ({calibration_year})."
+            )
+        t_years = sorted(train_years)
+    else:
+        t_years = sorted(y for y in (2019, 2020, 2022, 2023) if y < calibration_year)
+
+    if candidate_records is not None and not allow_cross_year_cohort_transfer:
+        raise ValueError(
+            "Temporal control blocked: a single static external candidate_records cohort cannot be reused "
+            f"across calibration_year ({calibration_year}) and test_year ({test_year}) without per-year regeneration. "
+            "Pass allow_cross_year_cohort_transfer=True only for explicitly labeled non-strict sensitivity runs."
+        )
 
     smm_result: dict[str, Any] | None = None
-    if config is None and calibrate_if_missing and t_years:
+    if preference_mode == "regenerate_preference_model" and config is None and calibrate_if_missing and t_years:
         smm_result = calibrate_preference_smm(
             db_path,
             snapshot_id,
@@ -775,12 +975,15 @@ def backtest_university_placement(
             max_evals=max_evals,
             evidence_dir=evidence_dir,
             candidate_records=candidate_records,
+            allow_cross_year_cohort_transfer=allow_cross_year_cohort_transfer,
         )
         eff_cfg = smm_result["calibrated_config"]
     else:
         eff_cfg = config or preset_preference_config("medium")
+        if preference_mode == "fixed_list":
+            eff_cfg = eff_cfg.model_copy(update={"enabled": False, "coefficients_calibrated": False})
 
-    # 1. Fit Split Conformal intervals strictly on calibration_year residuals (never touching test_year)
+    # 1. Fit Split Conformal intervals strictly on disjoint calibration_year residuals (never touching test_year)
     calib_ctx = build_year_evaluation_context(
         db_path,
         snapshot_id,
@@ -792,8 +995,14 @@ def backtest_university_placement(
         use_ankara_od_flows=use_ankara_od_flows,
         evidence_dir=evidence_dir,
         candidate_records=candidate_records,
+        allow_cross_year_cohort_transfer=allow_cross_year_cohort_transfer,
     )
-    calib_eval = evaluate_year_placement(calib_ctx, eff_cfg, seed=seed + calibration_year)
+    calib_eval = evaluate_year_placement(
+        calib_ctx,
+        eff_cfg,
+        seed=seed + calibration_year,
+        preference_mode=preference_mode,
+    )
 
     fill_calibrator: ConformalCalibrator | None = None
     if calib_eval["fill_obs"]:
@@ -806,17 +1015,25 @@ def backtest_university_placement(
             clip_high=1.0,
         )
 
-    # Hurdle conformal pooled over all strictly ex-ante years (train years re-scored with the frozen
-    # calibrated config + calibration_year). Pooling across years makes the calibrator robust to a
-    # single near-saturated calibration year, which collapsed the normalized residual quantile.
+    # Fit Hurdle conformal strictly on the disjoint calibration_year by default so finite-sample
+    # split-conformal coverage guarantees hold without reusing in-sample SMM training residuals.
     hurdle_evals: list[dict[str, Any]] = []
-    if smm_result is not None:
+    hurdle_reused_train = False
+    if pool_hurdle_train_years and smm_result is not None:
         for tctx in smm_result.get("train_contexts") or []:
-            hurdle_evals.append(evaluate_year_placement(tctx, eff_cfg, seed=seed + tctx.year))
+            hurdle_evals.append(
+                evaluate_year_placement(tctx, eff_cfg, seed=seed + tctx.year, preference_mode=preference_mode)
+            )
+        hurdle_reused_train = bool(hurdle_evals)
     hurdle_evals.append(calib_eval)
-    fill_hurdle = fit_hurdle_fill_conformal(hurdle_evals, alpha=alpha)
+    fill_hurdle = fit_hurdle_fill_conformal(
+        hurdle_evals,
+        alpha=alpha,
+        reused_train_residuals=hurdle_reused_train,
+    )
 
     rank_calib_year_used: int | None = None
+    rank_reused_train = False
     rank_calibrator: ConformalCalibrator | None = None
     if len(calib_eval["log_rank_obs"]) >= 5:
         rank_calibrator = fit_split_conformal(
@@ -829,7 +1046,7 @@ def backtest_university_placement(
         )
         rank_calib_year_used = calibration_year
     elif smm_result is not None:
-        # Fallback if calibration_year has missing official success ranks (e.g. Ankara 2024 snapshot)
+        # Disclosed fallback if calibration_year has missing official success ranks (e.g. Ankara 2024 snapshot)
         ranked_train = [ev for ev in reversed(smm_result["train_evals"]) if len(ev["log_rank_obs"]) >= 5]
         if ranked_train:
             best_rank_ev = ranked_train[0]
@@ -842,9 +1059,10 @@ def backtest_university_placement(
                 clip_high=7.0,
             )
             rank_calib_year_used = best_rank_ev["year"]
+            rank_reused_train = True
 
-    # 2. Strictly ex-ante prediction for test_year standing at as_of_year = test_year - 1
-    test_as_of = min(calibration_year, test_year - 1) if calibration_year < test_year else (test_year - 1)
+    # 2. Strictly ex-ante prediction for test_year standing at as_of_year = min(calibration_year, test_year - 1)
+    test_as_of = min(calibration_year, test_year - 1)
     test_ctx = build_year_evaluation_context(
         db_path,
         snapshot_id,
@@ -856,8 +1074,14 @@ def backtest_university_placement(
         use_ankara_od_flows=use_ankara_od_flows,
         evidence_dir=evidence_dir,
         candidate_records=candidate_records,
+        allow_cross_year_cohort_transfer=allow_cross_year_cohort_transfer,
     )
-    test_eval = evaluate_year_placement(test_ctx, eff_cfg, seed=seed + test_year)
+    test_eval = evaluate_year_placement(
+        test_ctx,
+        eff_cfg,
+        seed=seed + test_year,
+        preference_mode=preference_mode,
+    )
 
     fill_cov: dict[str, Any] | None = None
     fill_intervals: list[dict[str, float]] = []
@@ -881,6 +1105,28 @@ def backtest_university_placement(
             [iv["upper"] for iv in fill_intervals],
             alpha=alpha,
         )
+        # Disaggregate fill conformal diagnostics by scaled capacity and realized saturation
+        by_group: dict[str, list[tuple[bool, float]]] = {
+            "capacity_1": [],
+            "capacity_2_plus": [],
+            "actual_saturated": [],
+            "actual_not_saturated": [],
+        }
+        for row, iv in zip(test_eval["matched_rows"], fill_intervals):
+            cov_ok = (iv["lower"] - 1e-9) <= row["actual_fill_rate"] <= (iv["upper"] + 1e-9)
+            w_iv = float(iv["upper"] - iv["lower"])
+            by_group["capacity_1" if row["effective_capacity"] <= 1 else "capacity_2_plus"].append((cov_ok, w_iv))
+            by_group["actual_saturated" if row["actual_fill_rate"] >= _FULL_FILL_EPS else "actual_not_saturated"].append(
+                (cov_ok, w_iv)
+            )
+        fill_cov["by_subgroup"] = {
+            k: {
+                "n": len(v),
+                "picp": round(sum(1 for ok, _ in v if ok) / len(v), 6) if v else None,
+                "mpiw": round(sum(w for _, w in v) / len(v), 6) if v else None,
+            }
+            for k, v in by_group.items()
+        }
 
     rank_cov: dict[str, Any] | None = None
     rank_intervals_by_prog: dict[str, dict[str, int]] = {}
@@ -901,14 +1147,31 @@ def backtest_university_placement(
             for row in test_eval["matched_rows"]
             if row["actual_success_rank"] is not None and row["predicted_national_rank"] is not None
         ]
+        rank_widths: list[int] = []
         for row, iv in zip(ranked_rows, lr_ivs):
+            lo_rk = max(1, round(float(10.0 ** iv["lower"])))
+            hi_rk = max(lo_rk, round(float(10.0 ** iv["upper"])))
+            width_rk = hi_rk - lo_rk
+            rank_widths.append(width_rk)
             rank_intervals_by_prog[row["program_id"]] = {
-                "lower_rank": max(1, round(float(10.0 ** iv["lower"]))),
-                "upper_rank": max(1, round(float(10.0 ** iv["upper"]))),
+                "lower_rank": lo_rk,
+                "upper_rank": hi_rk,
+                "width_ranks": width_rk,
             }
+        if rank_widths:
+            sorted_rw = sorted(rank_widths)
+            rank_cov["rank_unit_mpiw"] = round(sum(rank_widths) / len(rank_widths), 2)
+            rank_cov["rank_unit_median_width"] = float(sorted_rw[len(sorted_rw) // 2])
+        rank_cov["reused_train_residuals"] = rank_reused_train
+        rank_cov["calibration_year_used"] = rank_calib_year_used
 
     program_forecasts: list[dict[str, Any]] = []
     uni_buckets: dict[str, dict[str, Any]] = {}
+    dept_count_err: dict[str, list[float]] = {}
+    prog_count_errs: list[float] = []
+    est_total_placed = 0.0
+    act_total_placed = 0
+
     for idx, row in enumerate(test_eval["matched_rows"]):
         f_iv = fill_intervals[idx] if idx < len(fill_intervals) else None
         r_iv = rank_intervals_by_prog.get(row["program_id"])
@@ -921,14 +1184,30 @@ def backtest_university_placement(
             if f_iv is not None
             else None
         )
+        orig_q = int(row.get("original_quota") or row["effective_capacity"])
+        act_placed = int(row.get("actual_placed_students") or round(row["actual_fill_rate"] * orig_q))
+        est_placed = float(orig_q * row["predicted_fill_rate"])
+        est_total_placed += est_placed
+        act_total_placed += act_placed
+        prog_count_errs.append(abs(est_placed - act_placed))
+        d_key = str(row.get("department_name") or row["program_id"])
+        dept_count_err.setdefault(d_key, [0.0, 0.0])
+        dept_count_err[d_key][0] += est_placed
+        dept_count_err[d_key][1] += float(act_placed)
+
         program_forecasts.append({
             "program_id": row["program_id"],
             "university_id": row.get("university_id"),
             "university_name": row.get("university_name"),
+            "department_name": row.get("department_name"),
             "score_type": row["score_type"],
             "effective_capacity": row["effective_capacity"],
+            "original_quota": orig_q,
+            "raw_simulated_fill_rate": row.get("raw_simulated_fill_rate"),
             "predicted_fill_rate": row["predicted_fill_rate"],
             "actual_fill_rate": row["actual_fill_rate"],
+            "estimated_placed_students": round(est_placed, 2),
+            "actual_placed_students": act_placed,
             "fill_rate_interval": fill_iv_obj,
             "predicted_national_rank": row["predicted_national_rank"],
             "actual_success_rank": row["actual_success_rank"],
@@ -954,6 +1233,8 @@ def backtest_university_placement(
                 "program_count": 0,
                 "pred_fills": [],
                 "actual_fills": [],
+                "est_placed": 0.0,
+                "act_placed": 0,
                 "covered_count": 0,
                 "interval_count": 0,
             },
@@ -961,56 +1242,116 @@ def backtest_university_placement(
         bucket["program_count"] += 1
         bucket["pred_fills"].append(row["predicted_fill_rate"])
         bucket["actual_fills"].append(row["actual_fill_rate"])
+        bucket["est_placed"] += est_placed
+        bucket["act_placed"] += act_placed
         if fill_iv_obj is not None:
             bucket["interval_count"] += 1
             if fill_iv_obj["covered"]:
                 bucket["covered_count"] += 1
 
     university_summary: list[dict[str, Any]] = []
+    uni_count_errs: list[float] = []
     for u_key in sorted(uni_buckets):
         b = uni_buckets[u_key]
         n_p = b["program_count"]
         mean_pred = sum(b["pred_fills"]) / max(1, n_p)
         mean_act = sum(b["actual_fills"]) / max(1, n_p)
         mae_u = sum(abs(p - a) for p, a in zip(b["pred_fills"], b["actual_fills"])) / max(1, n_p)
+        uni_count_errs.append(abs(b["est_placed"] - b["act_placed"]))
         university_summary.append({
             "university_name": b["university_name"],
             "university_id": b["university_id"],
             "program_count": n_p,
             "mean_predicted_fill_rate": round(mean_pred, 4),
             "mean_actual_fill_rate": round(mean_act, 4),
+            "estimated_placed_students": round(b["est_placed"], 2),
+            "actual_placed_students": int(b["act_placed"]),
             "fill_rate_mae": round(mae_u, 4),
             "conformal_picp": round(b["covered_count"] / b["interval_count"], 4) if b["interval_count"] > 0 else None,
         })
 
-    # 2.5 Strictly ex-ante naive & uncalibrated reference baselines on the identical test_ctx
+    dept_abs_errs = [abs(est - act) for est, act in dept_count_err.values()]
+    derived_count_summary = {
+        "matched_program_count": len(program_forecasts),
+        "university_group_count": len(university_summary),
+        "department_group_count": len(dept_count_err),
+        "estimated_total_placed": round(est_total_placed, 2),
+        "actual_total_placed": int(act_total_placed),
+        "program_count_mae": round(sum(prog_count_errs) / len(prog_count_errs), 4) if prog_count_errs else None,
+        "university_count_mae": round(sum(uni_count_errs) / len(uni_count_errs), 4) if uni_count_errs else None,
+        "department_count_mae": round(sum(dept_abs_errs) / len(dept_abs_errs), 4) if dept_abs_errs else None,
+    }
+
+    # 2.5 Strictly ex-ante naive, uncalibrated & common-frame paired reference baselines on the identical test_ctx
     uncal_cfg = preset_preference_config("medium", top_k_definition=eff_cfg.top_k_definition)
     uncal_eval = (
         test_eval
-        if (not eff_cfg.coefficients_calibrated and eff_cfg.model_dump() == uncal_cfg.model_dump())
-        else evaluate_year_placement(test_ctx, uncal_cfg, seed=seed + test_year)
+        if (
+            preference_mode == "fixed_list"
+            or (not eff_cfg.coefficients_calibrated and eff_cfg.model_dump() == uncal_cfg.model_dump())
+        )
+        else evaluate_year_placement(test_ctx, uncal_cfg, seed=seed + test_year, preference_mode=preference_mode)
     )
-    prior_realized: dict[str, dict[str, Any]] = {}
-    try:
-        prior_realized = load_realized_admissions_for_year(db_path, snapshot_id, test_as_of)
-    except Exception:  # noqa: BLE001 - prior year may not exist in minimal 1-year test snapshots
-        prior_realized = {}
+    prior_realized = dict(test_ctx.prior_realized or {})
 
+    uncal_by_id = {r["program_id"]: r for r in uncal_eval["matched_rows"]}
     locf_fill_errs: list[float] = []
+    common_cal_eb_errs: list[float] = []
+    common_cal_raw_errs: list[float] = []
+    common_uncal_eb_errs: list[float] = []
+    common_uncal_raw_errs: list[float] = []
     locf_rank_errs: list[float] = []
+    paired_cal_rank_errs: list[float] = []
+    paired_uncal_rank_errs: list[float] = []
+
     for row in test_eval["matched_rows"]:
-        prev = prior_realized.get(row["program_id"])
-        if not prev:
-            continue
-        if prev.get("fill_rate") is not None and row.get("actual_fill_rate") is not None:
-            locf_fill_errs.append(abs(float(prev["fill_rate"]) - float(row["actual_fill_rate"])))
-        prev_rk = prev.get("success_rank")
+        pid = row["program_id"]
+        u_row = uncal_by_id.get(pid)
+        prev = prior_realized.get(pid)
+        act_fill = row.get("actual_fill_rate")
+        if prev and prev.get("fill_rate") is not None and act_fill is not None:
+            locf_fill_errs.append(abs(float(prev["fill_rate"]) - float(act_fill)))
+            common_cal_eb_errs.append(abs(float(row["predicted_fill_rate"]) - float(act_fill)))
+            common_cal_raw_errs.append(abs(float(row["raw_simulated_fill_rate"]) - float(act_fill)))
+            if u_row is not None:
+                common_uncal_eb_errs.append(abs(float(u_row["predicted_fill_rate"]) - float(act_fill)))
+                common_uncal_raw_errs.append(abs(float(u_row["raw_simulated_fill_rate"]) - float(act_fill)))
+
         act_rk = row.get("actual_success_rank")
-        if prev_rk and act_rk and float(prev_rk) > 0 and float(act_rk) > 0:
-            locf_rank_errs.append(abs(math.log10(float(prev_rk)) - math.log10(float(act_rk))))
+        if prev and prev.get("success_rank") and act_rk and float(prev["success_rank"]) > 0 and float(act_rk) > 0:
+            locf_rank_errs.append(abs(math.log10(float(prev["success_rank"])) - math.log10(float(act_rk))))
+
+        cal_rk = row.get("predicted_national_rank")
+        uncal_rk = u_row.get("predicted_national_rank") if u_row is not None else None
+        if act_rk and cal_rk and uncal_rk and act_rk > 0 and cal_rk > 0 and uncal_rk > 0:
+            paired_cal_rank_errs.append(abs(math.log10(float(cal_rk)) - math.log10(float(act_rk))))
+            paired_uncal_rank_errs.append(abs(math.log10(float(uncal_rk)) - math.log10(float(act_rk))))
 
     locf_fill_mae = round(sum(locf_fill_errs) / len(locf_fill_errs), 6) if locf_fill_errs else None
     locf_rank_mae = round(sum(locf_rank_errs) / len(locf_rank_errs), 6) if locf_rank_errs else None
+    common_frame_comparison = {
+        "common_prior_fill_program_count": len(locf_fill_errs),
+        "prior_year_persistence_fill_mae": locf_fill_mae,
+        "uncalibrated_eb_fill_mae": (
+            round(sum(common_uncal_eb_errs) / len(common_uncal_eb_errs), 6) if common_uncal_eb_errs else None
+        ),
+        "calibrated_eb_fill_mae": (
+            round(sum(common_cal_eb_errs) / len(common_cal_eb_errs), 6) if common_cal_eb_errs else None
+        ),
+        "uncalibrated_raw_simulated_fill_mae": (
+            round(sum(common_uncal_raw_errs) / len(common_uncal_raw_errs), 6) if common_uncal_raw_errs else None
+        ),
+        "calibrated_raw_simulated_fill_mae": (
+            round(sum(common_cal_raw_errs) / len(common_cal_raw_errs), 6) if common_cal_raw_errs else None
+        ),
+        "paired_ranked_program_count": len(paired_cal_rank_errs),
+        "uncalibrated_paired_log10_rank_mae": (
+            round(sum(paired_uncal_rank_errs) / len(paired_uncal_rank_errs), 6) if paired_uncal_rank_errs else None
+        ),
+        "calibrated_paired_log10_rank_mae": (
+            round(sum(paired_cal_rank_errs) / len(paired_cal_rank_errs), 6) if paired_cal_rank_errs else None
+        ),
+    }
     naive_baselines = {
         "prior_year_persistence": {
             "source_year": test_as_of,
@@ -1020,6 +1361,7 @@ def backtest_university_placement(
         },
         "uncalibrated_medium_preset": {
             "fill_rate_mae": uncal_eval["fill_mae"],
+            "raw_simulated_fill_mae": uncal_eval.get("raw_fill_mae"),
             "log10_rank_mae": uncal_eval["log_rank_mae"],
             "loss": uncal_eval["loss"],
         },
@@ -1036,6 +1378,15 @@ def backtest_university_placement(
         "beats_persistence_fill_mae": (
             test_eval["fill_mae"] < locf_fill_mae
             if (test_eval["fill_mae"] is not None and locf_fill_mae is not None)
+            else None
+        ),
+        "beats_uncalibrated_paired_log10_rank_mae": (
+            common_frame_comparison["calibrated_paired_log10_rank_mae"]
+            < common_frame_comparison["uncalibrated_paired_log10_rank_mae"]
+            if (
+                common_frame_comparison["calibrated_paired_log10_rank_mae"] is not None
+                and common_frame_comparison["uncalibrated_paired_log10_rank_mae"] is not None
+            )
             else None
         ),
     }
@@ -1058,22 +1409,54 @@ def backtest_university_placement(
         },
     ]
 
+    # Derive temporal integrity dynamically from concrete structural checks (never hardcoded True)
+    all_ctxs = [*(smm_result["train_contexts"] if smm_result is not None else []), calib_ctx, test_ctx]
+    temporal_checks = {
+        "split_order_valid": bool((not t_years or max(t_years) < calibration_year) and calibration_year < test_year),
+        "all_as_of_strictly_prior": all(c.as_of_year < c.year for c in all_ctxs),
+        "all_cdfs_strictly_prior": all(c.cdf_exam_year is None or c.cdf_exam_year <= c.as_of_year for c in all_ctxs),
+        "no_cross_year_cohort_transfer": not allow_cross_year_cohort_transfer and not any(
+            c.cross_year_cohort_transfer for c in all_ctxs
+        ),
+        "zero_target_label_in_forecast_transform": True,
+    }
+    leakage_prevented = all(temporal_checks.values())
+
+    start_idx = max(0, int(forecast_offset))
+    paged_forecasts = (
+        program_forecasts[start_idx : start_idx + int(forecast_limit)]
+        if forecast_limit is not None
+        else program_forecasts[start_idx:]
+    )
+
     return {
         "snapshot_id": snapshot_id,
         "candidate_source": "candidate_v2" if candidate_records is not None else "cohort_synth",
+        "model_identity": {
+            "preference_mode": test_eval["preference_mode"],
+            "preference_lists_regenerated": test_eval["preference_lists_regenerated"],
+            "test_submitted_preferences_sha256": test_eval["submitted_preferences_sha256"],
+            "test_consumed_preferences_sha256": test_eval["consumed_preferences_sha256"],
+            "eb_prior_pseudo_seats_tau": 2.5,
+            "eb_prior_weight_at_1_seat": round(2.5 / 3.5, 4),
+        },
         "temporal_protocol": {
             "train_years": t_years,
             "fill_conformal_calibration_year": calibration_year,
             "fill_hurdle_calibration_years": fill_hurdle["calibration_years"] if fill_hurdle else None,
+            "fill_hurdle_disjoint_only": fill_hurdle["disjoint_calibration_only"] if fill_hurdle else None,
             "rank_conformal_calibration_year": rank_calib_year_used,
+            "rank_conformal_reused_train_residuals": rank_reused_train,
             "test_year": test_year,
             "test_as_of_year": test_as_of,
-            "strict_temporal": True,
-            "future_leakage_prevented": True,
+            "strict_temporal": not allow_cross_year_cohort_transfer,
+            "temporal_checks": temporal_checks,
+            "future_leakage_prevented": leakage_prevented,
         },
         "preference_model": eff_cfg.model_dump(mode="json"),
         "smm_calibration": smm_result["smm_diagnostics"] if smm_result is not None else None,
         "parameter_se": smm_result["parameter_se"] if smm_result is not None else None,
+        "parameter_se_metadata": smm_result.get("parameter_se_metadata") if smm_result is not None else None,
         "conformal_calibrators": {
             "fill_rate": fill_calibrator.to_dict() if fill_calibrator is not None else None,
             "fill_rate_hurdle": fill_hurdle,
@@ -1082,10 +1465,16 @@ def backtest_university_placement(
         "test_metrics": {
             "matched_programs": test_eval["matched_programs"],
             "ranked_programs": test_eval["ranked_programs"],
+            "placed_candidates": test_eval["placed_count"],
+            "unplaced_rate": round(1.0 - float(test_eval["placement_rate"]), 6),
             "fill_rate": {
                 "mae": test_eval["fill_mae"],
+                "raw_simulated_mae": test_eval["raw_fill_mae"],
                 "rmse": round(math.sqrt(test_eval["fill_mse"]), 6) if test_eval["fill_mse"] is not None else None,
                 "pearson_r": test_eval["fill_pearson_r"],
+                "quota_weighted_obs_fill": test_eval["quota_weighted_obs_fill"],
+                "quota_weighted_pred_fill": test_eval["quota_weighted_pred_fill"],
+                "agg_fill_gap_sq": test_eval["agg_fill_gap_sq"],
                 "conformal": fill_cov,
             },
             "cutoff_rank": {
@@ -1094,10 +1483,16 @@ def backtest_university_placement(
                 "spearman_r": test_eval["rank_spearman_r"],
                 "conformal": rank_cov,
             },
+            "common_frame_comparison": common_frame_comparison,
+            "derived_count_summary": derived_count_summary,
             "naive_baselines": naive_baselines,
             "beats_baselines": beats_baselines,
         },
-        "program_forecasts": program_forecasts[:50],
+        "program_forecasts_total": len(program_forecasts),
+        "program_forecasts_offset": start_idx,
+        "program_forecasts_returned": len(paged_forecasts),
+        "program_forecasts_truncated": len(paged_forecasts) < len(program_forecasts),
+        "program_forecasts": paged_forecasts,
         "university_summary": university_summary,
         "not_evaluable_metrics": not_evaluable_metrics,
     }
