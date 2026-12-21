@@ -123,7 +123,7 @@ datasets:
     units: [persons]
     licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
     file: data/raw/eurostat/demo_pjanmarsta_TR.json
-    checksum: sha256:00cb6f39e18f5e1fd8d7a1c2f832057d01d96e3b9a34075ff036a41a96bb1485
+    checksum: sha256:caa2f344488fe6f7152994b43e793ec241d6da3afa0eb1c3ef5c9d0167cd0f7c
     transformations:
       - 2023 only -> national age x sex x marital seed (python -m societytwin.national build-age-seeds)
       - 2024 development and 2025 final evaluation in python -m societytwin.survey report
@@ -168,7 +168,7 @@ datasets:
     units: [percent]
     licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
     file: data/raw/eurostat/edat_lfse_03_TR.json
-    checksum: sha256:e617a8dcf817909d1467706cc2c1ac6f2823d2ec5e51d75ca384e2225a215346
+    checksum: sha256:b740ce5bc86427f57cfba105600be05d473793b379501419222631888f0e048b
     transformations:
       - Evaluation only (2024 development, 2025 final); never used to build anything
     limitations:

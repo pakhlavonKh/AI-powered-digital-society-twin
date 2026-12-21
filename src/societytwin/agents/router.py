@@ -257,10 +257,12 @@ def _parse_behavior_frame(
     )
     conf_raw = payload.get("confidence")
     conf: float | None = None
-    if isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool):
+    choice_val = payload.get("choice")
+    if opt_probs and isinstance(choice_val, str) and choice_val in opt_probs:
+        # Prefer temperature-scaled empirical token logprob probability over uncalibrated verbal self-confidence
+        conf = opt_probs[choice_val]
+    elif isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool):
         conf = max(0.0, min(1.0, float(conf_raw)))
-    elif opt_probs and payload.get("choice") in opt_probs:
-        conf = opt_probs[str(payload["choice"])]
 
     try:
         frame = BehaviorFrame(
@@ -603,6 +605,9 @@ class NativeRouterBackend:
         resps = self.router.execute_batch(r_reqs)
         out: list[CallResult] = []
         for resp in resps:
+            frame = resp.frame
+            opt_probs = (dict(frame.option_probs) if (frame and frame.option_probs) else None)
+            cal_conf = frame.confidence if frame is not None else None
             out.append(
                 CallResult(
                     text=resp.raw_text,
@@ -615,6 +620,8 @@ class NativeRouterBackend:
                     error_kind=resp.error_kind,
                     from_cache=resp.from_cache,
                     attempted=resp.error_kind != "budget",
+                    option_probs=opt_probs,
+                    calibrated_confidence=cal_conf,
                 )
             )
         return out

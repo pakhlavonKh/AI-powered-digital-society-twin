@@ -710,11 +710,7 @@ def run_placement(
     """Execute deterministic Candidate-Proposing Deferred Acceptance over general quotas."""
     base_ruleset = ruleset or PlacementRuleset()
     if intervention is None and scenario is not None:
-        intervention = (
-            scenario.university_intervention
-            if isinstance(scenario, PlacementScenarioConfig)
-            else scenario.university_intervention
-        )
+        intervention = scenario.university_intervention
 
     base_cands_sorted = sorted(candidates, key=lambda c: c.candidate_id)
     base_progs_sorted = sorted(programs, key=lambda p: p.program_id)

@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 from typing import Sequence
 
-from societytwin.uncertainty.bootstrap import rao_wu_bootstrap_ci
+from societytwin.uncertainty.bootstrap import mrp_poststratify, rao_wu_bootstrap_ci
 
 MIN_GROUP_PERSONAS = 10
 MIN_ADEQUATE_PERSONAS = 15
@@ -91,6 +91,64 @@ def _clustered_effective_n(per_persona: list[tuple[float, float]], share: float,
     return min(share * (1 - share) / var, cap)
 
 
+def _encode_mrp_cell_key(attrs: dict) -> tuple[int, ...]:
+    """Encode universal resident demographics into a 9-feature binary tuple for Ridge-MRP post-stratification."""
+    sex_f = 1 if str(attrs.get("sex") or "").lower() == "female" else 0
+    age_raw = attrs.get("age")
+    if isinstance(age_raw, (int, float)):
+        age_v = int(age_raw)
+    else:
+        ag = str(attrs.get("age_group") or "30-34")
+        digits = "".join(ch for ch in ag.split("-", 1)[0] if ch.isdigit())
+        age_v = int(digits) if digits else 35
+    a_30_49 = 1 if 30 <= age_v < 50 else 0
+    a_50_64 = 1 if 50 <= age_v < 65 else 0
+    a_65p = 1 if age_v >= 65 else 0
+
+    mar = str(attrs.get("marital_status") or "").lower()
+    m_married = 1 if mar in ("married", "evli") else 0
+    m_wid_div = 1 if mar in ("widowed", "divorced", "boşandı", "eşi öldü") else 0
+
+    edu = str(attrs.get("education_level") or "").lower()
+    e_high = 1 if edu in ("higher_education", "higher", "masters", "doctorate") else 0
+    e_usec = 1 if edu == "upper_secondary" else 0
+
+    urb = str(attrs.get("urbanicity") or "").lower()
+    u_rural = 1 if urb in ("town_village", "rural") else 0
+    return (sex_f, a_30_49, a_50_64, a_65p, m_married, m_wid_div, e_high, e_usec, u_rural)
+
+
+def build_target_poststrat_frame(table) -> dict | None:
+    """Collapse a PyArrow population/cohort table into grouped demographic cells for fast O(1) Ridge-MRP."""
+    import numpy as np
+
+    if table is None or getattr(table, "num_rows", 0) < 2:
+        return None
+    cols = set(table.column_names)
+    sexes = table["sex"].to_pylist() if "sex" in cols else [None] * table.num_rows
+    ages = table["age"].to_pylist() if "age" in cols else [None] * table.num_rows
+    mars = table["marital_status"].to_pylist() if "marital_status" in cols else [None] * table.num_rows
+    edus = table["education_level"].to_pylist() if "education_level" in cols else [None] * table.num_rows
+    urbs = table["urbanicity"].to_pylist() if "urbanicity" in cols else [None] * table.num_rows
+    weights = table["population_weight"].to_pylist() if "population_weight" in cols else [1.0] * table.num_rows
+
+    cell_weights: dict[tuple[int, ...], float] = {}
+    for s, a, m, e, u, w in zip(sexes, ages, mars, edus, urbs, weights):
+        wv = float(w or 0.0)
+        if wv <= 0.0:
+            continue
+        key = _encode_mrp_cell_key({"sex": s, "age": a, "marital_status": m, "education_level": e, "urbanicity": u})
+        cell_weights[key] = cell_weights.get(key, 0.0) + wv
+    if len(cell_weights) < 2:
+        return None
+    ordered_keys = sorted(cell_weights)
+    return {
+        "design_matrix": np.asarray(ordered_keys, dtype=np.float64),
+        "pop_weights": np.asarray([cell_weights[k] for k in ordered_keys], dtype=np.float64),
+        "cell_count": len(ordered_keys),
+    }
+
+
 def _distribution(
     rows: list[dict],
     option_ids: list[str],
@@ -101,6 +159,7 @@ def _distribution(
     seed: int = 42,
     model_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
     paraphrase_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
+    poststrat_frame: dict | None = None,
 ) -> dict:
     total_w = math.fsum(r["weight"] for r in rows)
     by_persona: dict[str, list[dict]] = {}
@@ -121,7 +180,26 @@ def _distribution(
     rw_weights = [float(persona_w[sid]) for sid, _ in pos_personas]
     rw_strata = [((v[0].get("attributes") or {}).get(strata_key) or "all") for _, v in pos_personas]
     uniform_rep_len = len({len(v) for _, v in pos_personas}) == 1 if pos_personas else False
+    paraphrase_ids = sorted({int(r.get("paraphrase_index") or 0) for r in rows})
+    has_multi_paraphrase = len(paraphrase_ids) >= 2 and all(
+        len({int(r.get("paraphrase_index") or 0) for r in v}) == len(paraphrase_ids)
+        for _, v in pos_personas
+    )
+    has_option_probs = any(isinstance(r.get("option_probs"), dict) and r["option_probs"] for r in rows)
     run_rw = bool(include_rao_wu and len(pos_personas) >= 2 and total_w > 0.0)
+    run_mrp = bool(
+        poststrat_frame is not None
+        and len(pos_personas) >= 6
+        and total_w > 0.0
+    )
+    mrp_X_sample = None
+    if run_mrp:
+        import numpy as np
+
+        mrp_X_sample = np.asarray(
+            [_encode_mrp_cell_key((v[0].get("attributes") or {})) for _, v in pos_personas],
+            dtype=np.float64,
+        )
 
     out = []
     for oid in option_ids:
@@ -141,6 +219,34 @@ def _distribution(
             "ci95": wilson(share, n_ci) if share is not None else None,
             "ci_effective_n": n_ci,
         }
+        if has_option_probs and total_w > 0:
+            prob_w = math.fsum(
+                r["weight"] * float((r.get("option_probs") or {}).get(oid, 1.0 if r["choice"] == oid else 0.0))
+                for r in rows
+            )
+            entry["expected_prob_share"] = round(prob_w / total_w, 6)
+        if run_mrp and mrp_X_sample is not None and poststrat_frame is not None and share is not None:
+            if has_option_probs:
+                y_mrp = [
+                    math.fsum(
+                        r["weight"] * float((r.get("option_probs") or {}).get(oid, 1.0 if r["choice"] == oid else 0.0))
+                        for r in v
+                    )
+                    / persona_w[sid]
+                    for sid, v in pos_personas
+                ]
+            else:
+                y_mrp = [math.fsum(r["weight"] for r in v if r["choice"] == oid) / persona_w[sid] for sid, v in pos_personas]
+            mrp_res = mrp_poststratify(
+                mrp_X_sample,
+                y_mrp,
+                rw_weights,
+                poststrat_frame["design_matrix"],
+                poststrat_frame["pop_weights"],
+                ridge_alpha=5.0,
+            )
+            entry["mrp_poststratified_share"] = mrp_res["poststratified_estimate"]
+            entry["mrp_shift"] = mrp_res["poststratification_shift"]
         if run_rw and share is not None:
             m_draws = (model_draws_by_option or {}).get(oid)
             p_draws = (paraphrase_draws_by_option or {}).get(oid)
@@ -160,7 +266,26 @@ def _distribution(
             else:
                 rw_vals = [math.fsum(r["weight"] for r in v if r["choice"] == oid) / persona_w[sid] for sid, v in pos_personas]
                 rw_w, rw_st = rw_weights, rw_strata
-                if repeated and uniform_rep_len:
+                if has_multi_paraphrase:
+                    p_draws = [
+                        [
+                            sum(1.0 if (r["choice"] == oid) else 0.0 for r in v if int(r.get("paraphrase_index") or 0) == pidx)
+                            / max(1, sum(1 for r in v if int(r.get("paraphrase_index") or 0) == pidx))
+                            for pidx in paraphrase_ids
+                        ]
+                        for _, v in pos_personas
+                    ]
+                    rep_ids = sorted({int(r.get("sample_index") or 1) for r in rows})
+                    if len(rep_ids) >= 2 and all(len({int(r.get("sample_index") or 1) for r in v}) == len(rep_ids) for _, v in pos_personas):
+                        m_draws = [
+                            [
+                                sum(1.0 if (r["choice"] == oid) else 0.0 for r in v if int(r.get("sample_index") or 1) == ridx)
+                                / max(1, sum(1 for r in v if int(r.get("sample_index") or 1) == ridx))
+                                for ridx in rep_ids
+                            ]
+                            for _, v in pos_personas
+                        ]
+                elif repeated and uniform_rep_len:
                     m_draws = [[1.0 if r["choice"] == oid else 0.0 for r in v] for _, v in pos_personas]
             rw = rao_wu_bootstrap_ci(
                 rw_vals,
@@ -194,7 +319,8 @@ def aggregate(final_rows: list[dict], members: dict[str, dict], option_ids: list
               bootstrap_replicates: int = 200, bootstrap_seed: int = 42,
               model_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
               paraphrase_draws_by_option: dict[str, Sequence[Sequence[float]]] | None = None,
-              epistemic_confidence: dict | None = None) -> dict:
+              epistemic_confidence: dict | None = None,
+              poststrat_frame: dict | None = None) -> dict:
     valid = [r for r in final_rows if r["status"] == "ok"]
     status_counts: dict[str, int] = {}
     for r in final_rows:
@@ -211,6 +337,7 @@ def aggregate(final_rows: list[dict], members: dict[str, dict], option_ids: list
         seed=bootstrap_seed,
         model_draws_by_option=model_draws_by_option,
         paraphrase_draws_by_option=paraphrase_draws_by_option,
+        poststrat_frame=poststrat_frame,
     )
     groups = {}
     for field in group_by or []:

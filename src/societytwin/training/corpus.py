@@ -514,7 +514,16 @@ def _render_transit_prompt(
     if template_family == "structured_card_v1":
         car_s = "unavailable" if "car_ownership" in missing_fields else ("yes" if has_car else "no")
         inc_s = "unavailable" if "household_income_try" in missing_fields else f"{float(income_try or 0.0):.0f}"
-        conc_s = "unavailable" if "concession_eligibility" in missing_fields else str(concession or "standard")
+        if "concession_eligibility" in missing_fields:
+            conc_s = "unavailable"
+        else:
+            raw_conc = str(concession or "standard")
+            if age % 2 == 1 and raw_conc == "65plus_free_law_4736":
+                conc_s = "65plus_free_law_4736 (statutory free senior municipal transit, 65+)"
+            elif age % 2 == 1 and raw_conc == "standard":
+                conc_s = "standard (full-fare passenger)"
+            else:
+                conc_s = raw_conc
         lab_s = "unavailable" if "labour_status" in missing_fields else labour
         return (
             f"Persona Card (Synthetic): Province={province_name} ({province_code}), District={district}, Age={age}, "

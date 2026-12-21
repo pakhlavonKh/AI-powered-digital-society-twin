@@ -129,6 +129,8 @@ class UniversityCalibrateRequest(BaseModel):
     cohort_size: int = Field(default=240, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     population_id: str | None = Field(default=None, max_length=160)
+    candidate_v2_run_id: str | None = Field(default=None, max_length=128)
+    candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
     use_ankara_od_flows: bool = True
     max_evals: int = Field(default=36, ge=5, le=300)
 
@@ -144,10 +146,24 @@ class UniversityBacktestRequest(BaseModel):
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     alpha: float = Field(default=0.10, gt=0.0, lt=1.0)
     population_id: str | None = Field(default=None, max_length=160)
+    candidate_v2_run_id: str | None = Field(default=None, max_length=128)
+    candidate_v2_method: Literal["method_a", "method_b"] = "method_a"
     use_ankara_od_flows: bool = True
     calibrate_if_missing: bool = True
     max_evals: int = Field(default=32, ge=5, le=300)
     preference_config: PreferenceModelConfig | None = None
+
+
+class CandidateV2BenchmarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_v2_run_id: str = Field(min_length=1, max_length=128)
+    snapshot_id: str | None = Field(default=None, max_length=128)
+    admission_year: int | None = Field(default=None, ge=1990, le=2100)
+    seeds: list[int] = Field(default_factory=lambda: [42, 43, 44], min_length=1, max_length=20)
+    ruleset_preset: Literal["hypothetical_v1", "osym_2026_draft"] | None = None
+    university_keys: list[str] | None = Field(default=None, max_length=500)
+    scale_quotas_to_cohort: bool | None = None
 
 
 class DemographicForecastBacktestRequest(BaseModel):
@@ -171,6 +187,7 @@ class BehavioralGatesRequest(BaseModel):
     option_ids: list[str] | None = None
     predicted_probs: list[list[float]] | None = None
     target_indices: list[int] | None = None
+    empirical_option_probs: list[list[float]] | None = None
     calibrated_declared: bool = True
     conformal_y_true: list[float] | None = None
     conformal_lower: list[float] | None = None
@@ -392,7 +409,17 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             blockers.append({"code": "out_of_scope_query", "message": reason})
     if not targeted:
         blockers.append({"code": "no_matching_programs", "message": "No catalog programs match the target university/department filter."})
-    if req.population_id:
+    cv2_cohort = None
+    if req.candidate_v2_run_id:
+        try:
+            cv2_cohort = _resolve_candidate_v2_cohort(
+                service,
+                req.candidate_v2_run_id,
+                method=req.candidate_v2_method,
+            )
+        except Exception as exc:  # noqa: BLE001
+            blockers.append({"code": "invalid_candidate_v2_run", "message": getattr(exc, "message", str(exc))})
+    elif req.population_id:
         try:
             service._load(req.population_id)
         except Exception as exc:  # noqa: BLE001
@@ -421,16 +448,17 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             f"Live LLM mode ({req.model or 'openai/gpt-4o-mini'}): evaluates a stratified sample of {req.llm_sample_size} synthetic applicants "
             "individually and synthesizes a number-grounded narrative over exact CRN placement statistics."
         )
+    eff_preview_size = len(cv2_cohort.candidates) if cv2_cohort is not None else req.cohort_size
     _, preview_scale, preview_scale_stats = _scale_quotas_with_stats(
         programs,
-        req.cohort_size,
+        eff_preview_size,
         overrides=query_spec.levers.program_capacity_overrides,
         priority_program_ids={p.program_id for p in targeted},
     )
     if preview_scale_stats["unrepresented_open_programs"] > 0:
         min_full_cohort = int(preview_scale_stats["raw_open_programs"] / 0.86) + 1
         warnings.append(
-            f"Sample cohort_size={req.cohort_size} allocates {preview_scale_stats['target_total']} proportional seats across "
+            f"Sample cohort_size={eff_preview_size} allocates {preview_scale_stats['target_total']} proportional seats across "
             f"{preview_scale_stats['raw_open_programs']} open programs; {preview_scale_stats['unrepresented_open_programs']} smaller "
             f"rival programs are temporarily closed to preserve applicant-to-seat competition (use cohort_size >= {min_full_cohort} to represent all programs)."
         )
@@ -448,6 +476,8 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
         "query_spec": query_spec.model_dump(mode="json"),
         "preference_config": pref_cfg.model_dump(mode="json"),
         "population_id": req.population_id,
+        "candidate_v2_run_id": req.candidate_v2_run_id,
+        "candidate_v2_method": req.candidate_v2_method if req.candidate_v2_run_id else None,
         "catalog_meta": catalog_meta,
         "execution_mode": req.execution_mode,
         "model": eff_model,
@@ -480,6 +510,9 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             ],
         },
         "population_id": req.population_id,
+        "candidate_source": "candidate_v2" if req.candidate_v2_run_id else ("tuik_population" if req.population_id else "standalone_test_fixture"),
+        "candidate_v2_run_id": req.candidate_v2_run_id,
+        "candidate_v2_method": req.candidate_v2_method if req.candidate_v2_run_id else None,
         "osym_verified": ruleset.osym_verified,
         "coefficients_calibrated": pref_cfg.coefficients_calibrated,
         "blockers": blockers,
@@ -692,6 +725,13 @@ def execute_university_query_workbench(service: NationalService, req: University
             {"out_of_scope_reasons": query_spec.out_of_scope_reasons},
         )
 
+    cv2_cohort = (
+        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method)
+        if req.candidate_v2_run_id
+        else None
+    )
+    eff_cohort_size = len(cv2_cohort.candidates) if cv2_cohort is not None else query_spec.cohort_size
+
     priority_program_ids = {
         p.program_id
         for p in raw_programs
@@ -709,7 +749,7 @@ def execute_university_query_workbench(service: NationalService, req: University
     }
     programs, quota_scale_factor, scaling_stats = _scale_quotas_with_stats(
         raw_programs,
-        query_spec.cohort_size,
+        eff_cohort_size,
         overrides=query_spec.levers.program_capacity_overrides,
         priority_program_ids=priority_program_ids or None,
     )
@@ -738,19 +778,29 @@ def execute_university_query_workbench(service: NationalService, req: University
     )
     pref_cfg = req.preference_config or preset_preference_config(req.elasticity_preset)
     ruleset = PlacementRuleset()
-    cohort = _resolve_candidate_cohort(
-        service,
-        req.population_id,
-        programs,
-        query_spec.cohort_size,
-        query_spec.seed,
-        empirical_priors=use_empirical_priors,
-        populate_initial_preferences=False,
-        exam_year=cohort_exam_year,
-        use_ankara_od_flows=req.use_ankara_od_flows,
+    cohort = (
+        cv2_cohort
+        if cv2_cohort is not None
+        else _resolve_candidate_cohort(
+            service,
+            req.population_id,
+            programs,
+            query_spec.cohort_size,
+            query_spec.seed,
+            empirical_priors=use_empirical_priors,
+            populate_initial_preferences=False,
+            exam_year=cohort_exam_year,
+            use_ankara_od_flows=req.use_ankara_od_flows,
+        )
     )
 
+    from scenarios.placement.preference_model import resolve_program_major_appeal_bonuses
+
     preference_cache: dict[str, Any] = {}
+    if use_empirical_priors:
+        emp_bonuses = resolve_program_major_appeal_bonuses(programs, max_year=cohort_exam_year)
+        if emp_bonuses:
+            preference_cache["major_appeal_bonuses"] = emp_bonuses
     base_scope_int = UniversityPolicyIntervention(
         target_university_ids=list(query_spec.levers.target_university_ids),
         target_program_ids=list(query_spec.levers.target_program_ids),
@@ -1037,6 +1087,9 @@ def execute_university_query_workbench(service: NationalService, req: University
         "unrepresented_open_programs": scaling_stats["unrepresented_open_programs"],
         "seat_allocation_method": scaling_stats["seat_allocation_method"],
         "cohort_source": cohort.demographic_source,
+        "candidate_source": "candidate_v2" if cv2_cohort is not None else "cohort_synth",
+        "candidate_v2_run_id": req.candidate_v2_run_id,
+        "candidate_v2_method": req.candidate_v2_method if cv2_cohort is not None else None,
         "cohort_score_source": score_prov.get("source"),
         "cohort_cdf_exam_year": score_prov.get("cdf_exam_year"),
         "cohort_size": len(cohort.candidates),
@@ -1347,7 +1400,21 @@ def _cohort_payload(cohort) -> dict[str, Any]:
 def run_placement_workbench(service: NationalService, req: PlacementRunRequest) -> dict[str, Any]:
     """Execute Milestone 1 central placement (with optional baseline comparison) and persist it."""
     scenario, intervention = _resolve_scenario_and_intervention(req.scenario_id, req.intervention)
-    programs, catalog_meta, scaling_stats = _placement_catalog(service, req)
+    cv2_cohort = (
+        _resolve_candidate_v2_cohort(
+            service,
+            req.candidate_v2_run_id,
+            method=req.candidate_v2_method,
+        )
+        if req.candidate_v2_run_id
+        else None
+    )
+    eff_req = (
+        req.model_copy(update={"cohort_size": max(20, len(cv2_cohort.candidates))})
+        if cv2_cohort is not None
+        else req
+    )
+    programs, catalog_meta, scaling_stats = _placement_catalog(service, eff_req)
     quota_scale_factor = float(catalog_meta.get("quota_scale_factor", 1.0))
     use_empirical_priors = bool(req.snapshot_id or len(programs) > 30)
     cohort_exam_year = (
@@ -1366,12 +1433,8 @@ def run_placement_workbench(service: NationalService, req: PlacementRunRequest) 
         ruleset = PlacementRuleset.from_osym_yaml(yaml_path)
     if ruleset is None:
         ruleset = PlacementRuleset()
-    if req.candidate_v2_run_id:
-        cohort = _resolve_candidate_v2_cohort(
-            service,
-            req.candidate_v2_run_id,
-            method=req.candidate_v2_method,
-        )
+    if cv2_cohort is not None:
+        cohort = cv2_cohort
     else:
         cohort = _resolve_candidate_cohort(
             service,
@@ -1476,6 +1539,13 @@ def get_placement_run_workbench(service: NationalService, run_id: str) -> dict[s
 def compare_placement_runs_workbench(service: NationalService, req: PlacementCompareRequest) -> dict[str, Any]:
     base_row = get_placement_run_workbench(service, req.baseline_run_id)
     pol_row = get_placement_run_workbench(service, req.policy_run_id)
+    base_cv2 = (base_row["result"].get("candidate_v2_run_id"), base_row["result"].get("candidate_v2_method"))
+    pol_cv2 = (pol_row["result"].get("candidate_v2_run_id"), pol_row["result"].get("candidate_v2_method"))
+    if base_cv2 != pol_cv2:
+        raise conflict(
+            "cohort_mismatch",
+            f"Candidate V2 cohort mismatch between baseline {base_cv2} and policy {pol_cv2}.",
+        )
     base_res = PlacementResult.model_validate(base_row["result"]["placement_result"])
     pol_res = PlacementResult.model_validate(pol_row["result"]["placement_result"])
     try:
@@ -1629,6 +1699,11 @@ def calibrate_university_workbench(service: NationalService, req: UniversityCali
     from scenarios.placement.calibration import calibrate_preference_smm
 
     loaded = service._load(req.population_id) if req.population_id else None
+    cv2_candidates = (
+        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method).candidates
+        if req.candidate_v2_run_id
+        else None
+    )
     ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
     res = calibrate_preference_smm(
         service.resolve_university_db_path(req.snapshot_id),
@@ -1640,9 +1715,13 @@ def calibrate_university_workbench(service: NationalService, req: UniversityCali
         use_ankara_od_flows=req.use_ankara_od_flows,
         max_evals=req.max_evals,
         evidence_dir=ev_dir if ev_dir.is_dir() else None,
+        candidate_records=cv2_candidates,
     )
     return {
         "snapshot_id": req.snapshot_id,
+        "candidate_source": "candidate_v2" if req.candidate_v2_run_id else "cohort_synth",
+        "candidate_v2_run_id": req.candidate_v2_run_id,
+        "candidate_v2_method": req.candidate_v2_method if req.candidate_v2_run_id else None,
         "calibrated_config": res["calibrated_config"].model_dump(mode="json"),
         "parameter_estimates": res["parameter_estimates"],
         "parameter_se": res["parameter_se"],
@@ -1660,8 +1739,13 @@ def backtest_university_workbench(service: NationalService, req: UniversityBackt
             f"calibration_year ({req.calibration_year}) must precede test_year ({req.test_year}).",
         )
     loaded = service._load(req.population_id) if req.population_id else None
+    cv2_candidates = (
+        _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method=req.candidate_v2_method).candidates
+        if req.candidate_v2_run_id
+        else None
+    )
     ev_dir = service.settings.repo_root / "data" / "raw" / "university" / "osym" / "evidence"
-    return backtest_university_placement(
+    out = backtest_university_placement(
         service.resolve_university_db_path(req.snapshot_id),
         req.snapshot_id,
         train_years=req.train_years,
@@ -1676,7 +1760,11 @@ def backtest_university_workbench(service: NationalService, req: UniversityBackt
         calibrate_if_missing=req.calibrate_if_missing,
         max_evals=req.max_evals,
         evidence_dir=ev_dir if ev_dir.is_dir() else None,
+        candidate_records=cv2_candidates,
     )
+    out["candidate_v2_run_id"] = req.candidate_v2_run_id
+    out["candidate_v2_method"] = req.candidate_v2_method if req.candidate_v2_run_id else None
+    return out
 
 
 def backtest_demographics_workbench(service: NationalService, req: DemographicForecastBacktestRequest) -> dict[str, Any]:
@@ -1728,6 +1816,7 @@ def evaluate_behavioral_gates_workbench(service: NationalService, req: Behaviora
         option_ids=req.option_ids,
         predicted_probs=req.predicted_probs,
         target_indices=req.target_indices,
+        empirical_option_probs=req.empirical_option_probs,
         calibrated_declared=req.calibrated_declared,
         conformal_y_true=req.conformal_y_true,
         conformal_lower=req.conformal_lower,
@@ -1887,3 +1976,89 @@ def get_project_confidence_scorecard_workbench(
     from societytwin.validation.scorecard import compute_project_confidence_scorecard
 
     return compute_project_confidence_scorecard(service, population_id=population_id)
+
+
+def benchmark_candidate_v2_placement_workbench(
+    service: NationalService,
+    req: CandidateV2BenchmarkRequest,
+) -> dict[str, Any]:
+    """Run repeated-seed placement evaluation comparing Candidate V2 Method A vs Method B."""
+    import statistics
+
+    cohort_a = _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method="method_a")
+    cohort_b = _resolve_candidate_v2_cohort(service, req.candidate_v2_run_id, method="method_b")
+    place_req = PlacementRunRequest(
+        snapshot_id=req.snapshot_id,
+        admission_year=req.admission_year,
+        candidate_v2_run_id=req.candidate_v2_run_id,
+        candidate_v2_method="method_a",
+        cohort_size=max(20, len(cohort_a.candidates)),
+        ruleset_preset=req.ruleset_preset,
+        university_keys=req.university_keys,
+        scale_quotas_to_cohort=req.scale_quotas_to_cohort,
+    )
+    programs, catalog_meta, _ = _placement_catalog(service, place_req)
+
+    ruleset = PlacementRuleset()
+    if req.ruleset_preset == "osym_2026_draft":
+        yaml_path = Path(service.settings.repo_root) / "data" / "empirical_data" / "osym_ruleset" / "osym_kilavuz_ruleset_verified.yaml"
+        if not yaml_path.is_file():
+            raise unavailable("osym_ruleset_unavailable", f"Missing {yaml_path}.")
+        ruleset = PlacementRuleset.from_osym_yaml(yaml_path)
+
+    method_metrics: dict[str, list[dict[str, float]]] = {"method_a": [], "method_b": []}
+    for s in req.seeds:
+        for method_key, coh in (("method_a", cohort_a), ("method_b", cohort_b)):
+            res = run_placement(candidates=coh.candidates, programs=programs, ruleset=ruleset, seed=s)
+            agg = res.aggregate_metrics
+            method_metrics[method_key].append({
+                "placement_rate": float(agg.get("placement_rate") or 0.0),
+                "first_choice_rate": float(agg.get("first_choice_rate") or 0.0),
+                "top_3_choice_rate": float(agg.get("top_3_choice_rate") or 0.0),
+                "seat_utilization_rate": float(agg.get("seat_utilization_rate") or 0.0),
+            })
+
+    def _agg_method(rows: list[dict[str, float]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for k in ("placement_rate", "first_choice_rate", "top_3_choice_rate", "seat_utilization_rate"):
+            vals = [r[k] for r in rows]
+            out[k] = {
+                "mean": round(statistics.mean(vals), 4),
+                "std": round(statistics.pstdev(vals), 4) if len(vals) > 1 else 0.0,
+            }
+        return out
+
+    summary_a = _agg_method(method_metrics["method_a"])
+    summary_b = _agg_method(method_metrics["method_b"])
+    deltas = {
+        k: round(summary_b[k]["mean"] - summary_a[k]["mean"], 4)
+        for k in ("placement_rate", "first_choice_rate", "top_3_choice_rate", "seat_utilization_rate")
+    }
+    return {
+        "schema_version": "candidate-v2-placement-benchmark-v1",
+        "model_fingerprint": {
+            "candidate_v2_run_id": req.candidate_v2_run_id,
+            "snapshot_id": req.snapshot_id,
+            "ruleset_id": ruleset.ruleset_id,
+            "osym_verified": ruleset.osym_verified,
+            "seeds": list(req.seeds),
+            "cohort_size": len(cohort_a.candidates),
+            "program_count": len(programs),
+            "catalog_source": catalog_meta.get("catalog_source"),
+        },
+        "method_a": summary_a,
+        "method_b": summary_b,
+        "method_b_minus_a_deltas": deltas,
+        "not_evaluable_metrics": [
+            {
+                "metric_id": "individual_preference_list_accuracy",
+                "status": "not_evaluable",
+                "reason": "Individual YKS applicant preference lists are not publicly available under Law 6114.",
+            },
+            {
+                "metric_id": "institutional_obs_retention_panel",
+                "status": "not_evaluable",
+                "reason": "No institutional OBS student-semester transcript export is staged locally.",
+            },
+        ],
+    }

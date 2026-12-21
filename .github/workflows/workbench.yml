@@ -20,8 +20,24 @@ jobs:
         run: |
           python -m pip install -r requirements-api.lock
           python -m pip install -e . --no-deps
-      - name: Tests (artificial fixtures only; sockets to non-loopback hosts are blocked in-process)
+      - name: Runtime safety lint (undefined names, closures, syntax)
+        run: python -m ruff check --select F821,B023,RUF034,E9 src
+      - name: Tests (artificial fixtures + committed Ankara ÖSYM ex-ante backtest)
         run: python -m pytest -m "not local_fixture and not matraix and not tuik_package"
+
+  backend-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned API environment
+        run: |
+          python -m pip install -r requirements-api.lock
+          python -m pip install -e . --no-deps
+      - name: Windows compatibility & ÖSYM temporal leakage regression suite
+        run: python -m pytest tests/university/test_candidate_v2_placement_and_leakage.py tests/api/test_api_contract.py -q
 
   frontend:
     runs-on: ubuntu-latest

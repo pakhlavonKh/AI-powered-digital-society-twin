@@ -1,7 +1,7 @@
 # SocietyTwin Empirical Integration, Calibration & Validation Report
 
 - **Branch:** `feature/calibration-statistical-validation-merge`
-- **Date:** 2026-12-09
+- **Date:** 2026-12-09 *(updated 2026-12-21: §2.5 placement calibration, uncertainty & platform wave; §3 verification; §4.1 status)*
 - **Scope:** Integration of handed-over empirical datasets (`data/empirical_data/`), ÖSYM 2026 ruleset & nationwide registry ingestion, age-calibrated demographic reporting, SMM university persistence, prompt confidence routing, and RTX 5060 QLoRA empirical + out-of-template calibration.
 - **Companion Specification:** [`docs/required-empirical-data-specification.md`](./required-empirical-data-specification.md)
 
@@ -71,9 +71,64 @@ Before these changes, `overall_readiness_score` stood at **`0.685`** (`empirical
 | **Future `EBRD 2022–2023` Balanced Acc ↑ / Macro-F1 ↑** | `0.2500` / `0.1203` | **`0.2522` / `0.1955`** | `+0.075` Macro-F1 |
 | Future `EBRD 2022–2023` NLL ↓ / Brier ↓ / ECE ↓ *(vs `base_4bit`: `1.723 / 0.959 / 0.458`)* | `1.5548` / `0.8886` / `0.3864` | **`1.4186` / `0.7762` / `0.1769`** | `-0.209` ECE |
 
+### 2.5 Placement Calibration, Conformal Uncertainty & Platform Wave (2026-12-21)
+
+#### 2.5.1 University placement calibration ([`calibration.py`](../src/scenarios/placement/calibration.py), [`preference_model.py`](../src/scenarios/placement/preference_model.py), [`university_service.py`](../src/societytwin/national/university_service.py))
+- **Quota scaling for external cohorts:** `build_year_evaluation_context()` and `run_placement_workbench()` now scale program quotas to `len(candidate_records)` when Candidate V2 cohorts are supplied. `candidate_v2_run_id` / `candidate_v2_method` were accepted by the query-workbench schemas but silently ignored; they are now wired through plan and execute.
+- **SMM search:** when training snapshots carry no tuition rows, the unidentifiable `beta_cost_*` coordinates are skipped and the identifiable ones (`outside_option_threshold`, `beta_fit`, `beta_rank`, `beta_home`) are searched first, with greedy `1.5x` line expansion and `1e-4` L2 shrinkage toward the prior.
+- **Ex-ante TÜİK major-appeal priors:** program major career-appeal bonuses read TÜİK graduate-employment tables strictly at columns `<= as_of_year` (2022–2024 for a 2024→2025 backtest).
+- **Empirical Bayes fill smoothing (`tau = 2.5`, prior = previous realized year):** applied only to forecasts and conformal calibration. Applying it inside the SMM objective flattened the fit (cutoff-rank Spearman `0.581 -> 0.106`), so SMM search uses unshrunk moments (`apply_eb_shrinkage=False`).
+- **Ex-ante reference baselines:** every backtest now reports `prior_year_persistence` (last-value-carried-forward) and `uncalibrated_medium_preset` on the identical test context, plus `beats_baselines` flags.
+- **Hurdle split-conformal fill intervals (`fit_hurdle_fill_conformal`, `predict_hurdle_fill_intervals`):** fill rates are a point mass at `1.0` plus a continuous part, and ÖSYM places tied last-score candidates above quota (realized fill up to `1.03–1.04`). The previous normalized split-conformal band (a) collapsed because the 2024 calibration year was `98.4%` saturated and (b) was clipped at `1.0`, so over-quota programs could never be covered. The new calibrator combines a conformal label set over {full, not full} (`alpha * 0.7`), a normalized residual quantile on not-full rows (`alpha * 0.3`), and a conditional over-quota excess quantile for the full branch. It is pooled over all ex-ante years (2022, 2023 re-scored with the frozen config, plus 2024). By a union bound, miss probability is `<= alpha` under exchangeability. Because 2022–2023 were also SMM training years, that guarantee is approximate. The legacy calibrator is still reported as `fill_rate`; the new one is `fill_rate_hurdle`.
+
+**Measured real-data walk-forward backtest** (Ankara snapshot, train 2022–2023, calibrate 2024, test 2025, `seed=42`, `max_evals=25`, nominal coverage `0.90`):
+
+| Metric | Before this wave | After, cohort 240 | After, cohort 800 |
+|---|---:|---:|---:|
+| SMM loss reduction ↑ | `2.77%` (at `max_evals=14`) | `21.09%` | **`28.56%`** |
+| Fill-rate MAE ↓ | `0.157` | **`0.067`** | `0.074` |
+| Cutoff-rank Spearman $r$ ↑ | `0.581` | **`0.616`** | `0.602` |
+| Cutoff-rank log10 MAE ↓ | — | `0.789` | **`0.618`** |
+| Cutoff-rank conformal PICP *(target 0.90)* | — | `0.905` | `0.900` |
+| Fill-rate conformal PICP *(target 0.90)* | `0.62` / `0.73` *(cohort 240 / 800)* | **`0.896`** | **`0.916`** |
+| Fill-rate mean interval width | `0.022` / `0.258` | `0.061` | `0.078` |
+
+> [!NOTE]
+> At cohort 240 only `4 / 590` pooled calibration rows are not full, so the not-full branch quantile is undefined and falls back to the full `[0, 1)` band for programs whose saturation is uncertain. Larger cohorts (800 gives `36` not-full rows) or more ex-ante years tighten it.
+
+#### 2.5.2 LLM survey precision & probability calibration
+- **Logprob propagation ([`router.py`](../src/societytwin/agents/router.py), [`runner.py`](../src/societytwin/national/runner.py)):** `NativeRouterBackend` previously dropped `BehaviorFrame.option_probs` and the logprob-calibrated confidence. Both are now in `CallResult`, persisted in response rows and in the replay cache.
+- **Variance decomposition ([`results.py`](../src/societytwin/national/results.py)):** Rao–Blackwellized `expected_prob_share` plus a 3-way Rao–Wu bootstrap split of variance into `sampling`, `model` and `paraphrase` shares.
+- **Automatic Ridge-MRP post-stratification:** `build_target_poststrat_frame()` projects responses onto full-cohort target cells; `overall["options"]` now carries `mrp_poststratified_share` and `mrp_shift`.
+- **Regularized temperature scaling ([`calibration.py`](../src/societytwin/uncertainty/calibration.py), [`qlora_trainer.py`](../src/societytwin/training/qlora_trainer.py)):** optional Brier/ECE weights and L2 penalty (defaults preserve old behaviour). The QLoRA gate now fits `T` in `[0.85, 4.0]`, addressing the `T = 0.6538` over-sharpening noted in §4.1. The `transit_35` baseline-JSD check uses the full out-of-template pool.
+- **Bröcker Brier decomposition ([`gates.py`](../src/societytwin/validation/gates.py)):** the calibration gate can split Brier into the irreducible `bayes_brier_floor` ($1 - \sum_k p_k^{*2}$) and epistemic `excess_brier`.
+- **Law 4736 phrasing ([`corpus.py`](../src/societytwin/training/corpus.py)):** `structured_card_v1` concession lines on alternating cards carry a natural-language statutory gloss; skeleton overlap with the out-of-template families stays `0`.
+
+#### 2.5.3 Platform capabilities (MatrAIx parity)
+- **New backends ([`experiments.py`](../src/societytwin/national/experiments.py), [`service.py`](../src/societytwin/national/service.py)):** `calibrated_logit`, in-process `local_qlora` (discovers adapters under `gpu_benchmarks/` and scores options by Prefix-Trie logits), and `native_async_fake` / `native_async_live`. Local `vllm/*` and `ollama/*` models are exempt from cloud price-table blockers.
+- **Multi-model lab ([`multi_model_lab.py`](../src/societytwin/experiments/multi_model_lab.py)):** registers `qlora_empirical_v4` (1.5B, `T = 1.1229`) and `qlora_3b_empirical` (3B, `T = 1.8417`).
+- **Questionnaires ([`schema.py`](../src/scenarios/schema.py), [`adapter.py`](../src/scenarios/adapter.py), [`v2.py`](../src/societytwin/api/v2.py)):** `likert_5` question type (default bilingual options) and `GET /api/v2/scenarios/{scenario_id}/experiment-batch` for multi-question batches.
+- **Scorecard fix ([`scorecard.py`](../src/societytwin/validation/scorecard.py)):** `has_live_llm` read a key that never existed and was always `false`; it now reads `service.capabilities()["backends"]`.
+
+#### 2.5.4 Code health & CI
+- Fixed runtime bugs flagged by `ruff`: undefined `Any` (`F821`) in `economic_v2.py`, a duplicated test block, `RUF034` in `engine.py`, and loop-variable late binding (`B023`) in `matraix_batch.py`, `method_b_runtime_cli.py`, `runner.py`, `type_size_evidence.py`, `report.py`.
+- Replaced post-`sys.path` external `matraix` / `harbor` imports with `importlib.import_module` (clears the Pyrefly `missing-import` diagnostics).
+- Fixed a silent skip in `test_candidate_v2_placement_and_leakage.py` (`.get("snapshots")` → `.get("items")`); its 5 tests now run on all 3 local snapshots.
+- Updated the Eurostat SHA-256 checksums in `data/manifest.yaml` (closes §4.1 item 2).
+- [`workbench.yml`](../.github/workflows/workbench.yml): `ruff check --select F821,B023,RUF034,E9 src` gate and a `backend-windows` job. Vitest uses `pool: "vmThreads"` (`12.1s -> 7.8s`). OpenAPI snapshot and TS client regenerated.
+
 ---
 
 ## 3. Verification Status (Executed Post-Final-Edit)
+
+**2026-12-21 wave (sandboxed):**
+- `pytest tests/university tests/national/test_phase2_calibration_uncertainty.py tests/api/test_api_contract.py tests/test_scenarios`: `247 passed` (after the hurdle-conformal change, including the new [`test_hurdle_fill_conformal.py`](../tests/university/test_hurdle_fill_conformal.py)).
+- `pytest` API contract, Candidate V2 leakage, phase 2/3/4/6, multi-model lab, scenarios: `174 passed`.
+- Earlier in the wave: `599 passed, 11 skipped, 0 failed` across `tests/api`, `tests/university`, `tests/candidates`, `tests/national`, `tests/test_scenarios`.
+- `ruff check --select F821,B023,RUF034,E9 src`: clean. Frontend `tsc --noEmit` clean; Vitest `21` files / `160` tests passed (`7.81s`).
+- The full `1,120`-test suite below was not re-run end-to-end in this wave.
+
+**2026-12-09 baseline:**
 - **Backend `pytest` (sandboxed):** `1,120 passed, 22 skipped, 1 deselected` (`190.21s`) — excludes only the shell-script SHA-256 test blocked by Windows sandbox handling; 22 skips are Windows symlink/`fcntl`, unprovisioned external MatrAIx runtime, or unprovisioned authorized v2 inputs.
 - **Phase 5 Reproducibility (`BypassSandbox: true`):** `3 passed in 7.51s` (`tests/unit/test_phase5_provisioning_and_reproducibility.py`).
 - **Frontend (`frontend/`):** `npm run typecheck` (`tsc --noEmit`) clean; `npm test -- --run` -> `21` files / `160` tests passed (`9.19s`).
@@ -83,6 +138,10 @@ Before these changes, `overall_readiness_score` stood at **`0.685`** (`empirical
 ## 4. What Needs to Be Done Next
 
 ### 4.1 Remaining Engineering & Model Refinements (No New External Permissions Needed)
+
+> [!NOTE]
+> **Status 2026-12-21:** item 2 is done. Item 3 is implemented as the in-process `local_qlora` backend (vLLM serving config still optional). For item 1 the bounded temperature fit (`T >= 0.85`) and the full-pool `transit_35` baseline check are implemented, but the adapter has not been retrained or re-gated, so the gate results below are unchanged until re-run. New open item: re-run the full backend suite end-to-end, and add more ex-ante years (or larger cohorts) so the not-full branch of the hurdle fill intervals has enough calibration rows at cohort 240.
+
 1. **Resolve remaining 2 OOT behavioral gates on `qwen25_15b_empirical_v4`:**
    - **`calibration_bounds` (`ECE 0.1113 > 0.08`, `Brier 0.2738 > 0.25`):** Temperature fit (`T = 0.6538`) on `n=120` slightly over-sharpened probabilities (`v3` achieved `ECE = 0.0590` with `T = 1.325`). Fit bounded/regularized temperature scaling (`T >= 0.85` or isotonic calibration) and step up to a **3B–7B backbone (`Qwen2.5-3B-Instruct` or `7B`)** on faster network/GPU hardware to push unseen `narrative_vignette_v2` Law 4736 probes (`1/9`) and `irrelevant_attribute_invariance` confidence shifts (`0.1444` max shift) cleanly into bounds.
    - **`baseline_comparison` (`max JSD = 0.7273 > 0.20` on `v4` held-out slice):** Ensure the held-out split inside `evaluate_out_of_template_qlora_adapter` evaluates baseline JSD against a larger (`n >= 16`) `35%`-shock cohort matching the Rule/Logit engine's regime coverage (`seed=99` split left low count / skew in the held-out half).

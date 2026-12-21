@@ -34,6 +34,110 @@ def crn_taste_epsilon(candidate_id: str, program_id: str, seed: int) -> float:
 
 
 _SCHOL_SUFFIX_RE = re.compile(r"\s*\([^)]*\)\s*$")
+_ALL_PAREN_RE = re.compile(r"\s*\([^)]*\)")
+_HE_APPEAL_CACHE: dict[tuple[str, int | None], dict[tuple[str, str], float]] = {}
+
+
+def load_tuik_he_major_appeal_lookup(
+    he_dir: Any = None,
+    *,
+    max_year: int | None = None,
+) -> dict[tuple[str, str], float]:
+    """Load strictly ex-ante (<= max_year) TÜİK 58027 graduate employment & job-search career appeal shifts."""
+    from pathlib import Path
+
+    default_dir = (
+        Path(__file__).resolve().parents[3]
+        / "data"
+        / "empirical_data"
+        / "csv_handover"
+        / "tuik_he_employment_2025"
+    )
+    resolved_dir = Path(he_dir) if he_dir is not None else default_dir
+    if not resolved_dir.is_dir():
+        return {}
+    cache_key = (str(resolved_dir.resolve()), max_year)
+    if cache_key in _HE_APPEAL_CACHE:
+        return _HE_APPEAL_CACHE[cache_key]
+
+    try:
+        from societytwin.empirical.tuik_xls import parse_tuik_he_program_table
+    except ImportError:
+        return {}
+
+    def _latest_le(by_year: dict[int, Any]) -> float | None:
+        valid_years = [
+            yr
+            for yr, val in by_year.items()
+            if isinstance(val, (int, float)) and (max_year is None or yr <= max_year)
+        ]
+        if not valid_years:
+            return None
+        return float(by_year[max(valid_years)])
+
+    emp_specs = (
+        ("bachelor", "tuik_2025_he_emp_02_lisans_bolum_istihdam.csv"),
+        ("associate", "tuik_2025_he_emp_04_onlisans_bolum_istihdam.csv"),
+    )
+    dur_specs = (
+        ("bachelor", "tuik_2025_he_emp_06_lisans_bolum_is_bulma_suresi.csv"),
+        ("associate", "tuik_2025_he_emp_08_onlisans_bolum_is_bulma_suresi.csv"),
+    )
+    raw_emp: dict[tuple[str, str], float] = {}
+    raw_dur: dict[tuple[str, str], float] = {}
+    for level, fname in emp_specs:
+        fpath = resolved_dir / fname
+        if not fpath.is_file():
+            continue
+        for rec in parse_tuik_he_program_table(fpath):
+            if rec["is_total"]:
+                continue
+            v = _latest_le(rec["values_by_year"])
+            if v is not None:
+                raw_emp[(level, rec["programme_tr_key"])] = v
+    for level, fname in dur_specs:
+        fpath = resolved_dir / fname
+        if not fpath.is_file():
+            continue
+        for rec in parse_tuik_he_program_table(fpath):
+            if rec["is_total"]:
+                continue
+            v = _latest_le(rec["values_by_year"])
+            if v is not None:
+                raw_dur[(level, rec["programme_tr_key"])] = v
+
+    out: dict[tuple[str, str], float] = {}
+    for key in set(raw_emp) | set(raw_dur):
+        emp_shift = ((raw_emp[key] - 74.0) / 45.0) if key in raw_emp else 0.0
+        dur_shift = (-(raw_dur[key] - 13.5) / 36.0) if key in raw_dur else 0.0
+        out[key] = round(max(-0.45, min(0.45, emp_shift + 0.5 * dur_shift)), 6)
+
+    _HE_APPEAL_CACHE[cache_key] = out
+    return out
+
+
+def resolve_program_major_appeal_bonuses(
+    programs: list[ProgramOffering],
+    *,
+    he_dir: Any = None,
+    max_year: int | None = None,
+) -> dict[str, float]:
+    """Map ProgramOffering.program_id -> ex-ante TÜİK graduate employment career-appeal shift."""
+    lookup = load_tuik_he_major_appeal_lookup(he_dir, max_year=max_year)
+    if not lookup:
+        return {}
+    try:
+        from societytwin.empirical.tuik_xls import normalize_bilingual_tr_label
+    except ImportError:
+        return {}
+    bonuses: dict[str, float] = {}
+    for p in programs:
+        clean_dept = _ALL_PAREN_RE.sub("", p.department_name or "").strip()
+        norm_key = normalize_bilingual_tr_label(clean_dept)
+        val = lookup.get((p.degree_level, norm_key))
+        if val is not None:
+            bonuses[p.program_id] = val
+    return bonuses
 
 
 def crn_department_affinity(candidate_id: str, department_name: str, seed: int) -> float:
@@ -57,6 +161,7 @@ def score_candidate_program_utility(
     cost_unit: float = 100_000.0,
     baseline_rank: int | None = None,
     multi_major_catalog: bool = False,
+    major_appeal_bonus: float = 0.0,
 ) -> tuple[float | None, str | None]:
     """Compute U(i, p) or return (None, drop_reason) if candidate would not apply."""
     if program.status != "open" or program.capacity <= 0:
@@ -113,6 +218,7 @@ def score_candidate_program_utility(
         + config.beta_home * same_province
         + config.beta_fit * score_fit
         + dept_aff
+        + float(major_appeal_bonus)
         + eps
     )
     if utility < config.outside_option_threshold:
@@ -244,6 +350,7 @@ def apply_behavioral_preferences(
         return [c.model_copy(update={"preferences": []}, deep=True) for c in candidates], pre_drop_counts, pre_dropped_cids
 
     if np is None:
+        emp_bonuses = (preference_cache or {}).get("major_appeal_bonuses") or {}
         updated_fallback: list[CandidateRecord] = []
         for cand in candidates:
             scored: list[tuple[float, str]] = []
@@ -259,6 +366,7 @@ def apply_behavioral_preferences(
                     cost_unit=eff_cost_unit,
                     baseline_rank=b_rank,
                     multi_major_catalog=is_multi_major,
+                    major_appeal_bonus=float(emp_bonuses.get(prog.program_id, 0.0)),
                 )
                 if drop_reason == "DROPPED_AFFORDABILITY":
                     pre_drop_counts[prog.program_id] += 1
@@ -388,6 +496,10 @@ def apply_behavioral_preferences(
     )
     if dept_mat is not None:
         utility = utility + dept_mat
+    emp_bonuses = (preference_cache or {}).get("major_appeal_bonuses")
+    if emp_bonuses:
+        bonus_vec = np.array([float(emp_bonuses.get(p.program_id, 0.0)) for p in programs], dtype=np.float64)[None, :]
+        utility = utility + bonus_vec
     utility = np.round(utility, 6)
 
     keep_mask = eligible_mask & (utility >= float(config.outside_option_threshold))

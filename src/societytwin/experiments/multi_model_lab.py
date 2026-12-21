@@ -353,7 +353,25 @@ def build_lab_agents(settings: Settings | None = None) -> dict[str, BehavioralAg
     state_dir = Path(settings.state_dir) if settings else Path("data/results/societytwin_local")
     v1_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_qlora" / "adapter"
     cross_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_cross_template" / "adapter"
+    emp_v4_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_empirical_v4" / "adapter"
+    emp_3b_adapter = state_dir / "gpu_benchmarks" / "qwen25_3b_empirical" / "adapter"
 
+    agents["qlora_empirical_v4"] = QLoRAAgent(
+        adapter_dir=emp_v4_adapter,
+        base_model="Qwen/Qwen2.5-1.5B-Instruct",
+        agent_id="qlora_empirical_v4",
+        model_version="qwen25-1.5b-empirical-v4-calibrated",
+        temperature=1.1229,
+        template_family="structured_card_v1",
+    )
+    agents["qlora_3b_empirical"] = QLoRAAgent(
+        adapter_dir=emp_3b_adapter,
+        base_model="Qwen/Qwen2.5-3B-Instruct",
+        agent_id="qlora_3b_empirical",
+        model_version="qwen25-3b-empirical-calibrated",
+        temperature=1.8417,
+        template_family="structured_card_v1",
+    )
     agents["qlora_tr_v1"] = QLoRAAgent(
         adapter_dir=v1_adapter,
         agent_id="qlora_tr_v1",

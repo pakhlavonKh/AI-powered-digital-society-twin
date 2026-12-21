@@ -60,7 +60,7 @@ def load_type_size_evidence(registry,base,evidence,root):
     if len(cells)!=63:
         raise HouseholdError('incomplete national type-size joint')
     for size in BANDS:
-        val=lambda t: cells[t,size] or 0
+        val=lambda t, _size=size: cells[t,_size] or 0
         if val('nuclear_family')!=sum(val(t) for t in nested[:3]) or val('lone_parent')!=val('lone_father')+val('lone_mother'):
             raise HouseholdError('overlapping/nested national household partition inconsistent')
     matrix=[]

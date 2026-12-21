@@ -929,6 +929,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/scenarios/{scenario_id}/experiment-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Scenario Experiment Batch
+         * @description Compile all executable questions of a multi-question scenario into a seed-aligned experiment battery.
+         */
+        get: operations["get_scenario_experiment_batch_api_v2_scenarios__scenario_id__experiment_batch_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/scenarios/from-prompt": {
         parameters: {
             query?: never;
@@ -1401,6 +1421,26 @@ export interface paths {
          * @description Run strict ex-ante walk-forward university placement backtest with Split Conformal intervals.
          */
         post: operations["university_backtest_api_v2_university_backtest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/university/candidate-v2-benchmark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * University Candidate V2 Benchmark
+         * @description Run repeated-seed Candidate V2 Method A vs Method B placement benchmark with explicit not_evaluable metrics.
+         */
+        post: operations["university_candidate_v2_benchmark_api_v2_university_candidate_v2_benchmark_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2017,6 +2057,8 @@ export interface components {
             predicted_probs?: number[][] | null;
             /** Target Indices */
             target_indices?: number[] | null;
+            /** Empirical Option Probs */
+            empirical_option_probs?: number[][] | null;
             /**
              * Calibrated Declared
              * @default true
@@ -2202,6 +2244,23 @@ export interface components {
             job: components["schemas"]["Job"];
             /** Cancelled */
             cancelled: boolean;
+        };
+        /** CandidateV2BenchmarkRequest */
+        CandidateV2BenchmarkRequest: {
+            /** Candidate V2 Run Id */
+            candidate_v2_run_id: string;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Admission Year */
+            admission_year?: number | null;
+            /** Seeds */
+            seeds?: number[];
+            /** Ruleset Preset */
+            ruleset_preset?: ("hypothetical_v1" | "osym_2026_draft") | null;
+            /** University Keys */
+            university_keys?: string[] | null;
+            /** Scale Quotas To Cohort */
+            scale_quotas_to_cohort?: boolean | null;
         };
         /** CandidateV2RunRequest */
         CandidateV2RunRequest: {
@@ -3268,12 +3327,12 @@ export interface components {
         ModelSpec: {
             /**
              * Backend
-             * @description stub: offline deterministic placeholder. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs.
+             * @description stub: offline deterministic placeholder. calibrated_logit: Turkish Law 4736 & socioeconomic multinomial logit engine. local_qlora: in-process local Turkish QLoRA Prefix-Trie adapter. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs.
              */
             backend: string;
             /**
              * Transport
-             * @description fake = deterministic zero-cost mock; live = provider calls (gated).
+             * @description fake = deterministic zero-cost mock; live = provider/GPU calls (gated for external APIs).
              * @default fake
              */
             transport: string;
@@ -3664,6 +3723,14 @@ export interface components {
             use_ankara_od_flows: boolean;
             /** Population Id */
             population_id?: string | null;
+            /** Candidate V2 Run Id */
+            candidate_v2_run_id?: string | null;
+            /**
+             * Candidate V2 Method
+             * @default method_a
+             * @enum {string}
+             */
+            candidate_v2_method: "method_a" | "method_b";
             /**
              * Cohort Size
              * @default 200
@@ -4165,10 +4232,10 @@ export interface components {
              * @default single_choice
              * @enum {string}
              */
-            type: "single_choice" | "multiple_choice" | "free_text";
+            type: "single_choice" | "multiple_choice" | "free_text" | "likert_5";
             /**
              * Options
-             * @description Permitted answer options (required for choice questions; empty for free_text)
+             * @description Permitted answer options (required for choice questions; auto-populated if omitted for likert_5)
              */
             options?: components["schemas"]["QuestionOption"][];
             /**
@@ -4888,6 +4955,14 @@ export interface components {
             alpha: number;
             /** Population Id */
             population_id?: string | null;
+            /** Candidate V2 Run Id */
+            candidate_v2_run_id?: string | null;
+            /**
+             * Candidate V2 Method
+             * @default method_a
+             * @enum {string}
+             */
+            candidate_v2_method: "method_a" | "method_b";
             /**
              * Use Ankara Od Flows
              * @default true
@@ -4923,6 +4998,14 @@ export interface components {
             seed: number;
             /** Population Id */
             population_id?: string | null;
+            /** Candidate V2 Run Id */
+            candidate_v2_run_id?: string | null;
+            /**
+             * Candidate V2 Method
+             * @default method_a
+             * @enum {string}
+             */
+            candidate_v2_method: "method_a" | "method_b";
             /**
              * Use Ankara Od Flows
              * @default true
@@ -5075,6 +5158,14 @@ export interface components {
             use_ankara_od_flows: boolean;
             /** Population Id */
             population_id?: string | null;
+            /** Candidate V2 Run Id */
+            candidate_v2_run_id?: string | null;
+            /**
+             * Candidate V2 Method
+             * @default method_a
+             * @enum {string}
+             */
+            candidate_v2_method: "method_a" | "method_b";
             /**
              * Cohort Size
              * @default 200
@@ -5130,6 +5221,14 @@ export interface components {
             use_ankara_od_flows: boolean;
             /** Population Id */
             population_id?: string | null;
+            /** Candidate V2 Run Id */
+            candidate_v2_run_id?: string | null;
+            /**
+             * Candidate V2 Method
+             * @default method_a
+             * @enum {string}
+             */
+            candidate_v2_method: "method_a" | "method_b";
             /**
              * Cohort Size
              * @default 200
@@ -8351,6 +8450,40 @@ export interface operations {
             };
         };
     };
+    get_scenario_experiment_batch_api_v2_scenarios__scenario_id__experiment_batch_get: {
+        parameters: {
+            query?: {
+                cohort_id?: string | null;
+                seed?: number;
+            };
+            header?: never;
+            path: {
+                scenario_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     create_scenario_from_prompt_api_v2_scenarios_from_prompt_post: {
         parameters: {
             query?: never;
@@ -9165,6 +9298,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UniversityBacktestRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    university_candidate_v2_benchmark_api_v2_university_candidate_v2_benchmark_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateV2BenchmarkRequest"];
             };
         };
         responses: {

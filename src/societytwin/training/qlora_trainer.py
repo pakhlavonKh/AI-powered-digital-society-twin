@@ -1539,6 +1539,7 @@ def _evaluate_qlora_benchmark_and_gates(
     option_supervised_count: int,
     peak_vram_mb: float,
     state_latest_path: Path | str | None,
+    full_oot_records: Sequence[GroundingCorpusRecord] | None = None,
 ) -> dict[str, Any]:
     from societytwin.agents.router import _PARAPHRASE_PREAMBLES
     from societytwin.validation.gates import evaluate_behavioral_validation_gates
@@ -1549,13 +1550,28 @@ def _evaluate_qlora_benchmark_and_gates(
     if calib_records is not heldout_pool and len(calib_records) >= 8:
         calib_subset = _interleaved_stratified_sample(calib_records, max(8, eval_limit))
         calib_eval = score_causal_lm_choices(model, tokenizer, calib_subset, max_seq_len=config.max_seq_len)
-        temp_fit = fit_temperature_scaling(calib_eval["raw_logits"], calib_eval["target_indices"])
-        # Clamp T >= 0.85 to prevent small-split over-sharpening from inflating OOT ECE/Brier.
-        opt_t = max(0.85, float(temp_fit["temperature"]))
+        temp_fit = fit_temperature_scaling(
+            calib_eval["raw_logits"],
+            calib_eval["target_indices"],
+            min_t=0.85,
+            max_t=4.0,
+            brier_weight=0.5,
+            ece_weight=0.25,
+            l2_reg=0.02,
+        )
+        opt_t = float(temp_fit["temperature"])
         n_calib_fit = len(calib_subset)
     else:
-        raw_t = float(fit_temperature_scaling(qlora_eval["raw_logits"], qlora_eval["target_indices"])["temperature"])
-        opt_t = max(0.85, raw_t)
+        temp_fit = fit_temperature_scaling(
+            qlora_eval["raw_logits"],
+            qlora_eval["target_indices"],
+            min_t=0.85,
+            max_t=4.0,
+            brier_weight=0.5,
+            ece_weight=0.25,
+            l2_reg=0.02,
+        )
+        opt_t = float(temp_fit["temperature"])
         n_calib_fit = len(eval_subset)
 
     heldout_scaled_probs = apply_temperature_scaling(qlora_eval["raw_logits"], opt_t)
@@ -1627,9 +1643,14 @@ def _evaluate_qlora_benchmark_and_gates(
             )
     abst_probe_acc = round(abst_correct / abst_total, 4) if abst_total > 0 else None
 
-    # Primary Gate 4 evaluates ALL held-out items without dropping the hardest domain.
+    # Primary Gate 4 evaluates ALL held-out items with Bröcker Bayes-floor excess Brier decomposition.
     all_gate_probs = heldout_scaled_probs.tolist()
     all_gate_targets = [int(y) for y in all_targets]
+    pad_w = int(heldout_scaled_probs.shape[1])
+    all_gate_emp_probs = [
+        list(rec.empirical_option_probs) + [0.0] * max(0, pad_w - len(rec.option_ids))
+        for rec in eval_subset
+    ]
 
     # Secondary decision-domain slice (reported transparently alongside full all-domain gate outcome).
     decision_indices = [
@@ -1652,17 +1673,18 @@ def _evaluate_qlora_benchmark_and_gates(
     )
 
     # Held-out 3-engine baseline consistency check (transit cohort at unified 35% shock matching baselines.py).
+    baseline_source_pool = full_oot_records if full_oot_records is not None else val_records
     transit_35 = [
         rec
-        for rec in val_records
+        for rec in baseline_source_pool
         if rec.domain == "transit_fare_policy"
         and "switch_to_walking" in rec.option_ids
         and float(rec.persona_attributes.get("transit_fare_change_pct", 0.0)) == 35.0
     ]
     transit_eval_recs = (
-        transit_35[:24]
+        transit_35[:32]
         if len(transit_35) >= 4
-        else [rec for rec in val_records if rec.domain == "transit_fare_policy" and "switch_to_walking" in rec.option_ids][:24]
+        else [rec for rec in baseline_source_pool if rec.domain == "transit_fare_policy" and "switch_to_walking" in rec.option_ids][:32]
     )
     baseline_members: list[dict[str, Any]] | None = None
     baseline_choices: list[str] | None = None
@@ -1682,6 +1704,7 @@ def _evaluate_qlora_benchmark_and_gates(
         option_ids=baseline_opts,
         predicted_probs=all_gate_probs,
         target_indices=all_gate_targets,
+        empirical_option_probs=all_gate_emp_probs,
         calibrated_declared=True,
         baseline_members=baseline_members,
         baseline_primary_choices=baseline_choices,
@@ -2045,6 +2068,7 @@ def evaluate_out_of_template_qlora_adapter(
         option_supervised_count=0,
         peak_vram_mb=eval_peak,
         state_latest_path=None,
+        full_oot_records=oot_bundle.records,
     )
     report["schema_version"] = "gpu-qlora-out-of-template-eval-v1"
     report["evaluation_protocol"] = {

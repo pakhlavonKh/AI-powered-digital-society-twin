@@ -333,12 +333,12 @@ def hybrid_evaluation(cols: dict, manifest: dict, truth: dict, nuts1: dict, weig
             for label, answers in srcs.items():
                 rows = [{"synthetic_id": r["synthetic_id"], "choice": a, "weight": r["weight"], **r} for r, a in zip(recs, answers)]
                 personas = est.persona_outcomes(rows, option_ids)
-                gated = est.gated_estimates(personas, cells, option_ids, prior=lambda p, s: m2_all[(p, s)],
+                gated = est.gated_estimates(personas, cells, option_ids, prior=lambda p, s, _m2=m2_all: _m2[(p, s)],
                                             dev_truth={c: truth[c] for c in tr_cells}, n_boot=500, seed=sd)
                 adoption[label].append(gated["source"])
                 estimates = {"direct": est.direct_estimates(personas, 3),
                              "hybrid": est.hybrid_estimates(personas, cells, option_ids),
-                             "hybrid_plus_M2": est.hybrid_estimates(personas, cells, option_ids, prior=lambda p, s: m2_all[(p, s)]),
+                             "hybrid_plus_M2": est.hybrid_estimates(personas, cells, option_ids, prior=lambda p, s, _m2=m2_all: _m2[(p, s)]),
                              "gated": gated["estimates"]}
                 for e_name, e in estimates.items():
                     got = [c for c in te_cells if c in e]
@@ -349,7 +349,7 @@ def hybrid_evaluation(cols: dict, manifest: dict, truth: dict, nuts1: dict, weig
                     per_split[f"{label}|{e_name}"]["coverage"].append(len(got) / len(te_cells))
                 if sd == 0 and label == "hypothetical_oracle":
                     bt = est.bootstrap_hybrid(personas, cells, option_ids, n_boot=n_boot, seed=1,
-                                              prior=lambda p, s: m2_all[(p, s)])
+                                              prior=lambda p, s, _m2=m2_all: _m2[(p, s)])
                     for c in te_cells:
                         iv = bt["intervals"].get(c)
                         if iv is not None:

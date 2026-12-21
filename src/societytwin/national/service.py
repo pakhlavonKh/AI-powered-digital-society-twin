@@ -39,9 +39,10 @@ from societytwin.national.model import dependency_graph
 from societytwin.national.persona_selection import experiment_persona_builder
 from societytwin.national.personas import DEFAULT_VISIBLE, PERSON_FIELDS, TEMPLATE_VERSION, build_persona
 from societytwin.national.registry import NationalRegistry
-from societytwin.national.results import GROUPABLE, aggregate
-from societytwin.national.runner import (RUNNER_VERSION, CallRequest, MatraixBackend, ReplayBackend, StubBackend,
-                                         credentials_for, execute, load_prices, provider_env_names)
+from societytwin.national.results import GROUPABLE, aggregate, build_target_poststrat_frame
+from societytwin.national.runner import (RUNNER_VERSION, CalibratedLogitBackend, CallRequest, LocalQLoRABackend,
+                                         MatraixBackend, ReplayBackend, StubBackend, credentials_for, execute,
+                                         load_prices, provider_env_names, resolve_local_qlora_spec)
 from societytwin.national.sources import BUILDER_VERSION, build_controls
 from societytwin.national.store import PopulationFilter, PopulationStore, distribution, dumps, page, province_breakdown, pyramid
 from societytwin.national.validation import ValidationTolerances, summarize, validate, validate_heldout_tables
@@ -782,11 +783,25 @@ class NationalService:
                                           f"{ADULT_AGE}) to the cohort filters; children are never used for adult tasks.")
         backend = d.model.backend
         live = backend in ("matraix", "native_async") and d.model.transport == "live"
+        is_local_free_model = bool(
+            backend == "native_async"
+            and d.model.model
+            and d.model.model.split("/", 1)[0].lower() in ("vllm", "ollama")
+        )
         prices = load_prices(self.settings.model_price_table)
         tokens_in = math.ceil(chars / 4) if n else 0
         if backend == "stub":
             cost, cost_basis = 0.0, "No provider calls (stub backend)."
             warnings.append(STUB_NOTICE)
+        elif backend == "calibrated_logit":
+            cost, cost_basis = 0.0, "No external provider calls (in-process calibrated Turkish multinomial logit backend)."
+        elif backend == "local_qlora":
+            cost, cost_basis = 0.0, "Zero external API cost (in-process local Turkish QLoRA Prefix-Trie adapter)."
+            _, _, _, ql_err = resolve_local_qlora_spec(self.settings.state_dir, d.model.model)
+            if ql_err:
+                block("local_qlora_unavailable", ql_err)
+            if d.task.response_type == "free_text" or len(d.task.options) < 2:
+                block("local_qlora_task_unsupported", "local_qlora Prefix-Trie scoring requires a single_choice task with >= 2 options.")
         elif not live:
             if backend == "native_async":
                 cost, cost_basis = 0.0, "No provider calls (native async fake transport)."
@@ -804,6 +819,9 @@ class NationalService:
                 if d.execution.max_cost_usd is not None and cost > d.execution.max_cost_usd:
                     block("cost_cap_exceeded",
                           f"Estimated upper-bound cost (${cost:.4f}) exceeds max_cost_usd (${d.execution.max_cost_usd:.4f}).")
+            elif is_local_free_model:
+                cost = 0.0
+                cost_basis = "Zero external API cost (local vLLM / Ollama OpenAI-compatible inference server)."
             else:
                 cost, cost_basis = None, "Unknown: no verified price for this model is configured (SOCIETYTWIN_MODEL_PRICES)."
                 if d.execution.max_cost_usd is not None:
@@ -902,7 +920,7 @@ class NationalService:
                                                "kind": "execute", "idempotency_key": idempotency_key})
         except ValueError as exc:
             raise conflict("plan_already_ran", str(exc)) from exc
-        if created and d.model.backend in ("stub", "native_async"):
+        if created and d.model.backend in ("stub", "calibrated_logit", "local_qlora", "native_async"):
             self.execute_run(run["run_id"], worker_id="inline")  # executes offline/async natively in request
         return {"run": self._run_view(self.db.run(run["run_id"])), "created": created}
 
@@ -998,6 +1016,10 @@ class NationalService:
             backend = ReplayBackend(d, self.db.cache_get)
         elif d.model.backend == "stub":
             backend = StubBackend(d)
+        elif d.model.backend == "calibrated_logit":
+            backend = CalibratedLogitBackend(d, members=members)
+        elif d.model.backend == "local_qlora":
+            backend = LocalQLoRABackend(d, state_dir=self.settings.state_dir)
         elif d.model.backend == "native_async":
             live = d.model.transport == "live"
             if live and not self.settings.live_execution_enabled:
@@ -1039,6 +1061,12 @@ class NationalService:
                 )
             except (KeyError, OSError, ValueError):
                 epistemic_conf = None
+        cohort_row = self.db.cohort(plan["cohort_id"])
+        poststrat_frame = (
+            build_target_poststrat_frame(loaded.filtered(PopulationFilter(**cohort_row["filters"])))
+            if cohort_row is not None
+            else None
+        )
         agg = aggregate(
             finals,
             members,
@@ -1046,6 +1074,7 @@ class NationalService:
             eff_reps,
             scenario_id=d.scenario_ref.scenario_id if d.scenario_ref else None,
             epistemic_confidence=epistemic_conf,
+            poststrat_frame=poststrat_frame,
         )
         three_engine_cmp = None
         if d.task.response_type == "single_choice" and option_ids:
@@ -1139,7 +1168,7 @@ class NationalService:
                                              "calls", "cost", "warnings", "population_id", "sample_id", "visible_fields_policy",
                                              "persona_template_version", "prompt_template_version")},
                 "manifest": manifest, "is_stub": (run.get("summary") or {}).get("backend") == "stub",
-                "is_placeholder": d.model.transport == "fake",
+                "is_placeholder": d.model.transport == "fake" and d.model.backend not in ("calibrated_logit", "local_qlora"),
                 "label": "Synthetic personas and AI-generated responses. Not real people. Not a prediction of real behaviour."}
 
     def run_responses(self, run_id: str, final_only: bool, offset: int, limit: int) -> dict:
@@ -1178,6 +1207,12 @@ class NationalService:
             members[m["synthetic_id"]] = {**{f: rec.get(f) for f in GROUPABLE}, "analysis_weight": m["analysis_weight"]}
         finals = self.db.responses(run_id, final_only=True)
         eff_reps = max(1, d.execution.repetitions * getattr(d.model, "paraphrase_variants", 1))
+        cohort_row = self.db.cohort(plan["cohort_id"])
+        poststrat_frame = (
+            build_target_poststrat_frame(loaded.filtered(PopulationFilter(**cohort_row["filters"])))
+            if cohort_row is not None
+            else None
+        )
         try:
             out = aggregate(
                 finals,
@@ -1187,12 +1222,13 @@ class NationalService:
                 group_by,
                 min_group,
                 scenario_id=d.scenario_ref.scenario_id if d.scenario_ref else None,
+                poststrat_frame=poststrat_frame,
             )
         except ValueError as exc:
             raise invalid("invalid_group_by", str(exc)) from exc
         out["options"] = [o.model_dump() for o in d.task.options]
         out["is_stub"] = (run.get("summary") or {}).get("backend") == "stub"
-        out["is_placeholder"] = d.model.transport == "fake"
+        out["is_placeholder"] = d.model.transport == "fake" and d.model.backend not in ("calibrated_logit", "local_qlora")
         out["three_engine_comparison"] = (run.get("summary") or {}).get("three_engine_comparison")
         return out
 
@@ -1232,11 +1268,25 @@ class NationalService:
         if not status["available"]:
             live_reasons.extend(status["reasons"])
         keys = {p: any(os.environ.get(n) for n in provider_env_names(f"{p}/x")) for p in ("anthropic", "openai", "gemini")}
+        native_live_reasons = ([] if self.settings.live_execution_enabled else ["Disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not set)."])
+        gpu_dir = Path(self.settings.state_dir) / "gpu_benchmarks"
+        local_qlora_adapters = [
+            name
+            for name in ("qwen25_15b_empirical_v4", "qwen25_3b_empirical", "qwen25_15b_cross_template", "qwen25_15b_qlora")
+            if (gpu_dir / name / "adapter" / "adapter_config.json").is_file()
+        ]
         uni_llm_ok, uni_llm_reason = check_university_llm_availability(
             live_execution_enabled=self.settings.live_execution_enabled,
             model="gemini/gemini-2.5-flash" if (keys.get("gemini") and not keys.get("openai")) else "openai/gpt-4o-mini",
         )
         return {"backends": {"stub": {"available": True, "reasons": [], "note": STUB_NOTICE},
+                             "calibrated_logit": {"available": True, "reasons": [],
+                                                  "note": "In-process calibrated Turkish Law 4736 & socioeconomic multinomial logit engine (zero API cost)."},
+                             "native_async_fake": {"available": True, "reasons": []},
+                             "native_async_live": {"available": self.settings.live_execution_enabled and (any(keys.values()) or bool(os.environ.get("VLLM_BASE_URL") or os.environ.get("OLLAMA_BASE_URL"))),
+                                                   "reasons": native_live_reasons + ([] if (any(keys.values()) or os.environ.get("VLLM_BASE_URL") or os.environ.get("OLLAMA_BASE_URL")) else ["Configure OPENAI_API_KEY / GEMINI_API_KEY or VLLM_BASE_URL / OLLAMA_BASE_URL."])},
+                             "local_qlora": {"available": bool(local_qlora_adapters), "adapters": local_qlora_adapters,
+                                             "reasons": [] if local_qlora_adapters else ["No trained local QLoRA adapter checkpoint found under state_dir/gpu_benchmarks."]},
                              "matraix_fake": {"available": status["available"], "reasons": status["reasons"]},
                              "matraix_live": {"available": not live_reasons and any(keys.values()), "reasons": live_reasons
                                               + ([] if any(keys.values()) else ["No provider key in the server environment."])}},
@@ -1317,6 +1367,11 @@ class NationalService:
         from societytwin.national.university_service import backtest_university_workbench
 
         return backtest_university_workbench(self, req)
+
+    def benchmark_candidate_v2_placement(self, req) -> dict:
+        from societytwin.national.university_service import benchmark_candidate_v2_placement_workbench
+
+        return benchmark_candidate_v2_placement_workbench(self, req)
 
     def backtest_demographic_forecast(self, req) -> dict:
         from societytwin.national.university_service import backtest_demographics_workbench

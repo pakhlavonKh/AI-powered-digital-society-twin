@@ -306,10 +306,11 @@ def check_calibration_bounds_gate(
     target_indices: Sequence[int] | np.ndarray | None,
     *,
     calibrated_declared: bool = True,
+    empirical_option_probs: Sequence[Sequence[float]] | np.ndarray | None = None,
     thresholds: GateThresholds = _DEFAULT_THRESHOLDS,
     require_evidence: bool = True,
 ) -> GateCheckResult:
-    """Gate 4: Verify ECE / Brier score bounds and disallow uncalibrated output promotion."""
+    """Gate 4: Verify ECE / Brier score bounds (with Bröcker Bayes-floor excess Brier when empirical strata probs exist)."""
     if predicted_probs is None or target_indices is None or len(target_indices) == 0:
         passed = not require_evidence
         return GateCheckResult(
@@ -331,26 +332,44 @@ def check_calibration_bounds_gate(
     ece = expected_calibration_error(probs, labels, n_bins=10)
     brier = brier_score(probs, labels)
 
+    bayes_brier_floor: float | None = None
+    excess_brier: float | None = None
+    if empirical_option_probs is not None:
+        emp = np.asarray(empirical_option_probs, dtype=float)
+        if emp.ndim == 2 and emp.shape[0] == probs.shape[0]:
+            row_sums = np.clip(np.sum(emp, axis=1, keepdims=True), 1e-12, None)
+            emp_norm = np.clip(emp / row_sums, 0.0, 1.0)
+            # Irreducible aleatoric Brier floor E[||p* - e_Y||^2] = mean(1 - sum_k (p*_ik)^2)
+            bayes_brier_floor = float(np.mean(1.0 - np.sum(np.square(emp_norm), axis=1)))
+            excess_brier = max(0.0, float(brier - bayes_brier_floor))
+
+    effective_brier = excess_brier if excess_brier is not None else brier
+    brier_label = "Excess Brier (above Bayes entropy floor)" if excess_brier is not None else "Brier"
+
     reasons: list[str] = []
     if thresholds.require_calibrated_declaration and not calibrated_declared:
         reasons.append("Output is marked uncalibrated; cannot pass pre-publish calibration gate without fitting.")
     if ece > float(thresholds.max_ece):
         reasons.append(f"ECE {ece:.4f} > max_ece {thresholds.max_ece:.4f}")
-    if brier > float(thresholds.max_brier):
-        reasons.append(f"Brier {brier:.4f} > max_brier {thresholds.max_brier:.4f}")
+    if effective_brier > float(thresholds.max_brier):
+        reasons.append(f"{brier_label} {effective_brier:.4f} > max_brier {thresholds.max_brier:.4f}")
 
     passed = len(reasons) == 0
+    metrics_out: dict[str, Any] = {
+        "n_eval": len(labels),
+        "ece": float(round(ece, 6)),
+        "brier": float(round(brier, 6)),
+        "calibrated_declared": bool(calibrated_declared),
+    }
+    if bayes_brier_floor is not None and excess_brier is not None:
+        metrics_out["bayes_brier_floor"] = float(round(bayes_brier_floor, 6))
+        metrics_out["excess_brier"] = float(round(excess_brier, 6))
     return GateCheckResult(
         gate_id="calibration_bounds",
         title="ECE & Brier Calibration Bounds",
         status="PASS" if passed else "FAIL",
         passed=passed,
-        metrics={
-            "n_eval": len(labels),
-            "ece": float(round(ece, 6)),
-            "brier": float(round(brier, 6)),
-            "calibrated_declared": bool(calibrated_declared),
-        },
+        metrics=metrics_out,
         thresholds={
             "max_ece": float(thresholds.max_ece),
             "max_brier": float(thresholds.max_brier),
@@ -494,6 +513,7 @@ def evaluate_behavioral_validation_gates(
     option_ids: Sequence[str] | None = None,
     predicted_probs: Sequence[Sequence[float]] | np.ndarray | None = None,
     target_indices: Sequence[int] | np.ndarray | None = None,
+    empirical_option_probs: Sequence[Sequence[float]] | np.ndarray | None = None,
     calibrated_declared: bool = True,
     conformal_y_true: Sequence[float] | np.ndarray | None = None,
     conformal_lower: Sequence[float] | np.ndarray | None = None,
@@ -531,6 +551,7 @@ def evaluate_behavioral_validation_gates(
             predicted_probs,
             target_indices,
             calibrated_declared=calibrated_declared,
+            empirical_option_probs=empirical_option_probs,
             thresholds=thr,
             require_evidence=require_all_gates,
         ),

@@ -47,7 +47,7 @@ def scenario_dirs_for_state(state_dir: Path | None = None) -> tuple[list[Path] |
     return [state_scenarios, *DEFAULT_SCENARIOS_DIRS, _BUILTIN_SCENARIOS_DIR], state_scenarios
 
 # Question types the national experiment runtime (TaskSpec) can execute.
-EXECUTABLE_QUESTION_TYPES = frozenset({"single_choice", "free_text"})
+EXECUTABLE_QUESTION_TYPES = frozenset({"single_choice", "free_text", "likert_5"})
 # PopulationFilterConfig fields enforced by the runtime through ExperimentDefinition.scenario_ref.
 _ENFORCED_FILTERS = {
     "minimum_age",
@@ -246,9 +246,10 @@ def scenario_to_experiment_definition(
         params.append({"name": "concessions", "label": "Concessions and exemptions", "value": p.subsidized_exemptions_note})
 
     # Build task options constrained to ExperimentDefinition TaskSpec limits
+    runtime_response_type = "free_text" if target_q.type == "free_text" else "single_choice"
     options: list[dict[str, str]] = []
     seen_opt_ids: set[str] = set()
-    max_base_opts = 11 if (target_q.type == "single_choice" and target_q.allow_other) else 12
+    max_base_opts = 11 if (runtime_response_type == "single_choice" and target_q.allow_other) else 12
     for idx, opt in enumerate(target_q.options[:max_base_opts], start=1):
         norm_id = re.sub(r"[^a-z0-9_]", "_", opt.id.lower()).strip("_")
         if not norm_id or not norm_id[0].isalpha():
@@ -260,7 +261,7 @@ def scenario_to_experiment_definition(
         seen_opt_ids.add(norm_id)
         options.append({"id": norm_id, "label": opt.label[:300]})
     allow_other_text = False
-    if target_q.type == "single_choice" and target_q.allow_other:
+    if runtime_response_type == "single_choice" and target_q.allow_other:
         if "other" not in seen_opt_ids:
             options.append({"id": "other", "label": "Other"})
         allow_other_text = True
@@ -287,7 +288,7 @@ def scenario_to_experiment_definition(
         },
         "task": {
             "instruction": target_q.text,
-            "response_type": target_q.type,
+            "response_type": runtime_response_type,
             "options": options,
             "allow_other_text": allow_other_text,
             "ask_rationale": target_q.ask_rationale,
@@ -328,6 +329,45 @@ def scenario_to_experiment_definition(
             "required_attributes": list(tp.required_attributes),
             "unenforced_filters": unenforced,
         },
+    }
+
+
+def scenario_to_experiment_batch(
+    scenario: ScenarioConfig,
+    cohort_id: str | None = None,
+    seed: int = 7,
+) -> dict[str, Any]:
+    """Compile all executable questions of a multi-question scenario into a seed-aligned survey battery."""
+    items: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for q in scenario.questions:
+        if q.type not in EXECUTABLE_QUESTION_TYPES:
+            skipped.append({
+                "question_id": q.id,
+                "question_type": q.type,
+                "reason": f"Question type '{q.type}' is not executable in TaskSpec ({sorted(EXECUTABLE_QUESTION_TYPES)}).",
+            })
+            continue
+        defn = scenario_to_experiment_definition(scenario, cohort_id=cohort_id, question_id=q.id, seed=seed)
+        if len(scenario.questions) > 1:
+            base_t = defn["title"]
+            tag = f" [{q.id}]"
+            defn["title"] = f"{base_t[: 160 - len(tag)]}{tag}"
+        items.append({
+            "question_id": q.id,
+            "question_type": q.type,
+            "definition": defn,
+        })
+    return {
+        "scenario_id": scenario.scenario_id,
+        "scenario_version": scenario.version,
+        "cohort_id": cohort_id or "",
+        "shared_cohort_seed": seed,
+        "total_questions": len(scenario.questions),
+        "executable_count": len(items),
+        "skipped_count": len(skipped),
+        "items": items,
+        "skipped_questions": skipped,
     }
 
 

@@ -406,6 +406,22 @@ def test_behavioral_validation_gates_pass_and_fail_modes() -> None:
     assert partial.passed_gates == 1
     assert partial.not_applicable_gates == 5
 
+    # 7. Bröcker Bayes-floor excess Brier passes high-entropy human survey distributions when well-calibrated
+    emp_survey = [[0.55, 0.30, 0.15]] * 20
+    survey_targets = [0] * 11 + [1] * 6 + [2] * 3
+    r_survey = evaluate_behavioral_validation_gates(
+        predicted_probs=emp_survey,
+        target_indices=survey_targets,
+        empirical_option_probs=emp_survey,
+        calibrated_declared=True,
+        require_all_gates=False,
+    )
+    g4_survey = next(g for g in r_survey.gates if g.gate_id == "calibration_bounds")
+    assert g4_survey.status == "PASS"
+    assert g4_survey.metrics["brier"] > 0.50
+    assert g4_survey.metrics["bayes_brier_floor"] > 0.50
+    assert g4_survey.metrics["excess_brier"] == pytest.approx(0.0, abs=1e-5)
+
 
 def test_behavioral_gates_api_contract(national_client) -> None:
     payload = _passing_gate_inputs()

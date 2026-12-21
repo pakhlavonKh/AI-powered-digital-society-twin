@@ -297,17 +297,26 @@ class QuestionOption(BaseModel):
     label: str = Field(min_length=1, max_length=500, description="Human-readable text presented to the respondent/agent")
 
 
+_DEFAULT_LIKERT_5_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("strongly_disagree", "Strongly disagree (Kesinlikle katılmıyorum)"),
+    ("disagree", "Disagree (Katılmıyorum)"),
+    ("neutral", "Neither agree nor disagree (Kararsızım)"),
+    ("agree", "Agree (Katılıyorum)"),
+    ("strongly_agree", "Strongly agree (Kesinlikle katılıyorum)"),
+)
+
+
 class QuestionConfig(BaseModel):
     """Specification of an individual question presented to an AI persona."""
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(pattern=ID_PATTERN, description="Unique alphanumeric identifier for the question")
     text: str = Field(min_length=3, max_length=2000, description="The prompt/question text")
-    type: Literal["single_choice", "multiple_choice", "free_text"] = Field(default="single_choice")
+    type: Literal["single_choice", "multiple_choice", "free_text", "likert_5"] = Field(default="single_choice")
     options: list[QuestionOption] = Field(
         default_factory=list,
         max_length=20,
-        description="Permitted answer options (required for choice questions; empty for free_text)",
+        description="Permitted answer options (required for choice questions; auto-populated if omitted for likert_5)",
     )
     min_length: int | None = Field(default=None, ge=1, le=5000, description="Minimum characters required for free_text")
     max_length: int | None = Field(default=2000, ge=1, le=10000, description="Maximum characters allowed for free_text")
@@ -316,7 +325,9 @@ class QuestionConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_unique_options(self) -> QuestionConfig:
-        if self.type in ("single_choice", "multiple_choice"):
+        if self.type == "likert_5" and not self.options:
+            self.options = [QuestionOption(id=oid, label=lbl) for oid, lbl in _DEFAULT_LIKERT_5_OPTIONS]
+        if self.type in ("single_choice", "multiple_choice", "likert_5"):
             if len(self.options) < 2:
                 raise ValueError(
                     f"Question '{self.id}' of type '{self.type}' must have at least 2 options, found {len(self.options)}"

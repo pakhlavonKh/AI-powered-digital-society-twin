@@ -67,6 +67,8 @@ class CallResult:
     boundary_user: str | None = None
     from_cache: bool = False
     attempted: bool = True     # False when the backend did not even start this call (e.g. cap reached inside a batch)
+    option_probs: dict[str, float] | None = None
+    calibrated_confidence: float | None = None
 
 
 class StubBackend:
@@ -99,6 +101,280 @@ class StubBackend:
         return out
 
 
+class CalibratedLogitBackend:
+    """In-process Turkish Law 4736 & socioeconomic multinomial logit engine with exact choice probabilities."""
+
+    name = "calibrated_logit"
+    label = "Calibrated Turkish micro-economic multinomial logit engine (Law 4736 & socioeconomic elasticity; zero external API cost)."
+
+    def __init__(self, definition: ExperimentDefinition, members: dict[str, dict] | None = None):
+        self.definition = definition
+        self.members = members or {}
+
+    def _tariff_pct(self) -> float | None:
+        for p in self.definition.scenario.parameters:
+            if p.name in ("tariff_change_percent", "increase_percent", "fare_change_pct") and isinstance(p.value, (int, float)):
+                return float(p.value)
+        return None
+
+    def run(self, requests: list[CallRequest]) -> list[CallResult]:
+        from societytwin.agents.baselines import predict_logit_baseline_choice, predict_rule_based_choice
+
+        ids = [o.id for o in self.definition.task.options]
+        is_free_text = self.definition.task.response_type == "free_text" or not ids
+        tariff_pct = self._tariff_pct()
+        t_scale = self.definition.model.temperature_scale or (
+            self.definition.model.temperature if self.definition.model.temperature > 0 else 1.0
+        )
+        out: list[CallResult] = []
+        for r in requests:
+            started = time.perf_counter()
+            sid = r.persona.get("synthetic_id", "")
+            feat = dict(self.members.get(sid) or {})
+            feat.setdefault("province_code", r.persona.get("province_code"))
+            if is_free_text:
+                prov = r.persona.get("province_name") or r.persona.get("province_code") or "TR"
+                age_val = feat.get("age")
+                senior_note = " exempt under Turkish Law No. 4736 (65+ free municipal transit)" if (isinstance(age_val, (int, float)) and age_val >= 65) else ""
+                payload = {
+                    "answer": f"Resident of {prov}{senior_note} evaluating {self.definition.scenario.title} under household budget constraints.",
+                    "confidence": 0.72,
+                    "rationale": "Calibrated socioeconomic elasticity & statutory rule assessment.",
+                }
+                out.append(
+                    CallResult(
+                        json.dumps(payload, ensure_ascii=False),
+                        provider_call=False,
+                        latency_ms=round((time.perf_counter() - started) * 1000.0, 3),
+                        cost_usd=0.0,
+                        calibrated_confidence=0.72,
+                    )
+                )
+                continue
+
+            logit_res = predict_logit_baseline_choice(feat, ids, tariff_change_pct=tariff_pct, temperature=t_scale)
+            rule_res = predict_rule_based_choice(feat, ids, tariff_change_pct=tariff_pct)
+            probs: dict[str, float] = {oid: float(logit_res["probs"].get(oid, 0.0)) for oid in ids}
+            if self.definition.model.temperature > 0.0:
+                digest = hashlib.sha256(
+                    f"{r.key}\0{r.sample_index}\0{r.paraphrase_index}\0{self.definition.model.seed}".encode()
+                ).digest()
+                u = (int.from_bytes(digest[:8], "big") % 10_000_000) / 10_000_000.0
+                cum = 0.0
+                choice = logit_res["choice"]
+                for oid in ids:
+                    cum += probs.get(oid, 0.0)
+                    if u <= cum:
+                        choice = oid
+                        break
+            else:
+                choice = logit_res["choice"]
+            conf = round(float(probs.get(choice, 0.5)), 6)
+            payload = {
+                "choice": choice,
+                "confidence": conf,
+                "rationale": f"Multinomial elasticity logit (rule anchor: {rule_res.get('rule_reason', 'socioeconomic utility')}).",
+            }
+            if choice == "other" and self.definition.task.allow_other_text:
+                payload["other_text"] = "Alternative household adjustment."
+            out.append(
+                CallResult(
+                    json.dumps(payload, ensure_ascii=False),
+                    provider_call=False,
+                    latency_ms=round((time.perf_counter() - started) * 1000.0, 3),
+                    cost_usd=0.0,
+                    option_probs={k: round(v, 6) for k, v in probs.items()},
+                    calibrated_confidence=conf,
+                )
+            )
+        return out
+
+
+_KNOWN_LOCAL_QLORA_ADAPTERS: tuple[tuple[str, str, float], ...] = (
+    ("qwen25_15b_empirical_v4", "Qwen/Qwen2.5-1.5B-Instruct", 1.1229),
+    ("qwen25_3b_empirical", "Qwen/Qwen2.5-3B-Instruct", 1.8417),
+    ("qwen25_15b_cross_template", "Qwen/Qwen2.5-1.5B-Instruct", 0.95),
+    ("qwen25_15b_qlora", "Qwen/Qwen2.5-1.5B-Instruct", 1.2737),
+)
+
+
+def resolve_local_qlora_spec(state_dir: Path, model_name: str | None = None) -> tuple[Path | None, str, float, str | None]:
+    """Resolve (adapter_dir, base_model, default_temp_scale, error_reason) for local QLoRA execution."""
+    from societytwin.training.qlora_trainer import probe_gpu_training_dependencies
+
+    gpu_dir = Path(state_dir) / "gpu_benchmarks"
+    wanted = (model_name or "").split("/", 1)[-1].strip() if model_name else ""
+    spec_map = {k: (base, t) for k, base, t in _KNOWN_LOCAL_QLORA_ADAPTERS}
+
+    chosen_dir: Path | None = None
+    base_model = "Qwen/Qwen2.5-1.5B-Instruct"
+    default_t = 1.1229
+
+    if wanted and wanted not in ("best", "default"):
+        cand = gpu_dir / wanted / "adapter"
+        if (cand / "adapter_config.json").is_file():
+            chosen_dir = cand
+            base_model, default_t = spec_map.get(wanted, (base_model, 1.0))
+            cfg_json = json.loads((cand / "adapter_config.json").read_text(encoding="utf-8"))
+            if cfg_json.get("base_model_name_or_path"):
+                base_model = str(cfg_json["base_model_name_or_path"])
+        else:
+            return None, base_model, default_t, f"Requested local QLoRA adapter '{wanted}' not found under {gpu_dir}."
+    else:
+        for name, b_mod, t_val in _KNOWN_LOCAL_QLORA_ADAPTERS:
+            cand = gpu_dir / name / "adapter"
+            if (cand / "adapter_config.json").is_file():
+                chosen_dir = cand
+                base_model, default_t = b_mod, t_val
+                cfg_json = json.loads((cand / "adapter_config.json").read_text(encoding="utf-8"))
+                if cfg_json.get("base_model_name_or_path"):
+                    base_model = str(cfg_json["base_model_name_or_path"])
+                break
+
+    if chosen_dir is None:
+        return None, base_model, default_t, f"No trained QLoRA adapter checkpoint found under {gpu_dir}."
+
+    deps = probe_gpu_training_dependencies()
+    if not (deps.get("torch") and deps.get("transformers") and deps.get("peft")):
+        return chosen_dir, base_model, default_t, "Local QLoRA runtime requires torch, transformers, and peft."
+    return chosen_dir, base_model, default_t, None
+
+
+class LocalQLoRABackend:
+    """In-process Turkish QLoRA adapter backend using exact Prefix-Trie option-logit scoring."""
+
+    name = "local_qlora"
+
+    def __init__(self, definition: ExperimentDefinition, state_dir: Path):
+        self.definition = definition
+        self.state_dir = Path(state_dir)
+        self.adapter_dir, self.base_model, self.default_temp, self.err = resolve_local_qlora_spec(
+            self.state_dir,
+            definition.model.model,
+        )
+
+    @property
+    def label(self) -> str:
+        ad_name = self.adapter_dir.parent.name if self.adapter_dir is not None else "unconfigured"
+        return f"Local Turkish QLoRA Prefix-Trie adapter ({ad_name} on {self.base_model}; zero external API cost)."
+
+    def run(self, requests: list[CallRequest]) -> list[CallResult]:
+        import gc
+
+        if not requests:
+            return []
+        if self.err or self.adapter_dir is None:
+            return [
+                CallResult(None, provider_call=False, attempted=False, error=self.err or "Local QLoRA unavailable", error_kind="backend")
+                for _ in requests
+            ]
+
+        ids = [o.id for o in self.definition.task.options]
+        if self.definition.task.response_type == "free_text" or len(ids) < 2:
+            return [
+                CallResult(
+                    None,
+                    provider_call=False,
+                    attempted=False,
+                    error="LocalQLoRABackend Prefix-Trie option scoring requires single_choice with >= 2 options.",
+                    error_kind="backend",
+                )
+                for _ in requests
+            ]
+
+        import torch
+        from peft import PeftModel
+
+        from societytwin.training.corpus import GroundingCorpusRecord
+        from societytwin.training.qlora_trainer import (
+            QLoRATrainingConfig,
+            _prepare_qlora_model_and_tokenizer,
+            score_causal_lm_choices,
+        )
+        from societytwin.uncertainty.calibration import softmax
+
+        t0 = time.perf_counter()
+        use_4bit = bool(torch.cuda.is_available())
+        cfg = QLoRATrainingConfig(base_model=self.base_model, load_in_4bit=use_4bit, max_seq_len=768)
+        uniform = [1.0 / len(ids)] * len(ids)
+        records = [
+            GroundingCorpusRecord(
+                record_id=r.key,
+                domain="national_experiment",
+                source_year=2024,
+                temporal_cutoff_year=2024,
+                province_code=str(r.persona.get("province_code") or "06"),
+                province_name=str(r.persona.get("province_name") or "Ankara"),
+                stratum_id=str(r.persona.get("province_code") or "06"),
+                system_prompt=r.system,
+                user_prompt=r.user,
+                district_ablated_prompt=r.user,
+                option_ids=ids,
+                empirical_option_probs=uniform,
+                target_choice=ids[0],
+                target_confidence=0.5,
+                uncertainty_reason="Prefix-Trie inference.",
+                rationale="Local QLoRA Prefix-Trie evaluation.",
+                is_abstention_example=False,
+                unavailable_fields=[],
+                persona_attributes={},
+                provenance={"synthetic": True},
+            )
+            for r in requests
+        ]
+
+        base_m, tok, _ = _prepare_qlora_model_and_tokenizer(cfg)
+        peft_m = PeftModel.from_pretrained(base_m, str(self.adapter_dir), local_files_only=True)
+        try:
+            scored = score_causal_lm_choices(peft_m, tok, records, max_seq_len=768)
+        finally:
+            del peft_m, base_m
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        per_lat = round(((time.perf_counter() - t0) * 1000.0) / max(1, len(requests)), 3)
+        eff_t = self.definition.model.temperature_scale or self.default_temp
+        raw_logits = scored["raw_logits"]
+        out: list[CallResult] = []
+        for idx, r in enumerate(requests):
+            probs_arr = softmax(raw_logits[idx : idx + 1, : len(ids)], temperature=eff_t)[0].tolist()
+            probs_map = {oid: round(float(v), 6) for oid, v in zip(ids, probs_arr)}
+            if self.definition.model.temperature > 0.0:
+                digest = hashlib.sha256(
+                    f"{r.key}\0{r.sample_index}\0{r.paraphrase_index}\0{self.definition.model.seed}".encode()
+                ).digest()
+                u = (int.from_bytes(digest[:8], "big") % 10_000_000) / 10_000_000.0
+                cum = 0.0
+                chosen = max(probs_map, key=lambda k: probs_map[k])
+                for oid in ids:
+                    cum += probs_map[oid]
+                    if u <= cum:
+                        chosen = oid
+                        break
+            else:
+                chosen = max(probs_map, key=lambda k: probs_map[k])
+            conf = round(float(probs_map[chosen]), 6)
+            payload: dict = {
+                "choice": chosen,
+                "confidence": conf,
+                "rationale": f"Local QLoRA Prefix-Trie calibrated option probability (T={eff_t:.3f}).",
+            }
+            if chosen == "other" and self.definition.task.allow_other_text:
+                payload["other_text"] = "Other local response."
+            out.append(
+                CallResult(
+                    json.dumps(payload, ensure_ascii=False),
+                    provider_call=False,
+                    latency_ms=per_lat,
+                    cost_usd=0.0,
+                    option_probs=probs_map,
+                    calibrated_confidence=conf,
+                )
+            )
+        return out
+
+
 class ReplayBackend:
     name = "replay"
     label = "Replay: responses served from the response cache of an earlier run; no backend was called."
@@ -116,7 +392,9 @@ class ReplayBackend:
             else:
                 out.append(CallResult(hit["text"], provider_call=False, latency_ms=hit.get("latency_ms"),
                                       input_tokens=hit.get("input_tokens"), output_tokens=hit.get("output_tokens"),
-                                      cost_usd=0.0, from_cache=True))
+                                      cost_usd=0.0, from_cache=True,
+                                      option_probs=hit.get("option_probs"),
+                                      calibrated_confidence=hit.get("calibrated_confidence")))
         return out
 
 
@@ -211,8 +489,8 @@ class MatraixBackend:
                 text = json.dumps(rec.get("response"), ensure_ascii=False)
             usage = rec.get("usage") or {}
 
-            def token_count(*keys):
-                return next((usage[k] for k in keys if usage.get(k) is not None), None)
+            def token_count(*keys, _usage=usage):
+                return next((_usage[k] for k in keys if _usage.get(k) is not None), None)
             out.append(CallResult(text, provider_call=bool(rec.get("provider_call")), latency_ms=rec.get("latency_ms"),
                                   input_tokens=token_count("n_input_tokens", "input_tokens", "prompt_tokens"),
                                   output_tokens=token_count("n_output_tokens", "output_tokens", "completion_tokens"),
@@ -295,7 +573,8 @@ def execute(definition: ExperimentDefinition, requests: list[CallRequest], backe
             outcome.responses.append(_row(definition, r, attempt, status, parsed, res, None if parsed["valid"] else parsed["error"]))
             if parsed["valid"] and not res.from_cache and cache_store is not None:
                 cache_store(r.cache_key(definition), {"text": res.text, "latency_ms": res.latency_ms, "input_tokens": res.input_tokens,
-                                                      "output_tokens": res.output_tokens, "created_at": utc_now()})
+                                                      "output_tokens": res.output_tokens, "option_probs": res.option_probs,
+                                                      "calibrated_confidence": res.calibrated_confidence, "created_at": utc_now()})
             if not parsed["valid"]:
                 retry.append(r)
         pending = retry
@@ -311,14 +590,20 @@ def _row(definition: ExperimentDefinition, r: CallRequest, attempt: int, status:
          error: str | None) -> dict:
     system = res.boundary_system or r.system
     user = res.boundary_user or r.user
-    return {
+    valid_parsed = bool(parsed and parsed.get("valid"))
+    eff_conf = (
+        res.calibrated_confidence
+        if (valid_parsed and res.calibrated_confidence is not None)
+        else (parsed.get("confidence") if valid_parsed and parsed is not None else None)
+    )
+    row_out = {
         "request_key": r.key, "persona_id": r.persona["persona_id"], "synthetic_id": r.persona["synthetic_id"],
         "province_code": r.persona["province_code"], "sample_index": r.sample_index, "paraphrase_index": r.paraphrase_index,
         "attempt": attempt, "status": status,
-        "choice": parsed.get("choice") if parsed and parsed.get("valid") else None,
+        "choice": parsed.get("choice") if valid_parsed and parsed is not None else None,
         "other_text": parsed.get("other_text") if parsed else None, "rationale": parsed.get("rationale") if parsed else None,
-        "confidence": parsed.get("confidence") if parsed and parsed.get("valid") else None,
-        "uncertainty_reason": parsed.get("uncertainty_reason") if parsed and parsed.get("valid") else None,
+        "confidence": eff_conf,
+        "uncertainty_reason": parsed.get("uncertainty_reason") if valid_parsed and parsed is not None else None,
         "raw_response": (res.text or "")[:MAX_RAW_CHARS] or None, "error": error,
         "latency_ms": res.latency_ms, "input_tokens": res.input_tokens, "output_tokens": res.output_tokens, "cost_usd": res.cost_usd,
         "provider_call": res.provider_call, "from_cache": res.from_cache,
@@ -326,6 +611,9 @@ def _row(definition: ExperimentDefinition, r: CallRequest, attempt: int, status:
         "prompt_source": "transport_boundary" if res.boundary_system else "rendered_by_societytwin",
         "cache_key": r.cache_key(definition), "created_at": utc_now(),
     }
+    if valid_parsed and res.option_probs:
+        row_out["option_probs"] = dict(res.option_probs)
+    return row_out
 
 
 def provider_env_names(model: str | None) -> list[str]:

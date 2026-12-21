@@ -1279,6 +1279,9 @@ export type ConformalDiagnosticSummary = {
 
 export type UniversityBacktestResponse = {
   snapshot_id: string;
+  candidate_source?: string;
+  candidate_v2_run_id?: string | null;
+  candidate_v2_method?: "method_a" | "method_b" | null;
   temporal_protocol: {
     train_years: number[];
     fill_conformal_calibration_year: number;
@@ -1306,9 +1309,29 @@ export type UniversityBacktestResponse = {
       spearman_r: number | null;
       conformal: ConformalDiagnosticSummary | null;
     };
+    naive_baselines?: {
+      prior_year_persistence: {
+        source_year: number;
+        matched_programs: number;
+        fill_rate_mae: number | null;
+        log10_rank_mae: number | null;
+      };
+      uncalibrated_medium_preset: {
+        fill_rate_mae: number | null;
+        log10_rank_mae: number | null;
+        loss: number;
+      };
+    };
+    beats_baselines?: {
+      beats_or_ties_uncalibrated_fill_mae: boolean | null;
+      beats_or_ties_uncalibrated_loss: boolean;
+      beats_persistence_fill_mae: boolean | null;
+    };
   };
   program_forecasts: {
     program_id: string;
+    university_id?: string | null;
+    university_name?: string | null;
     score_type: string;
     effective_capacity: number;
     predicted_fill_rate: number;
@@ -1318,7 +1341,58 @@ export type UniversityBacktestResponse = {
     actual_success_rank: number | null;
     rank_interval: { lower_rank: number; upper_rank: number; covered: boolean | null } | null;
   }[];
+  university_summary?: {
+    university_name: string;
+    university_id: string | null;
+    program_count: number;
+    mean_predicted_fill_rate: number;
+    mean_actual_fill_rate: number;
+    fill_rate_mae: number;
+    conformal_picp: number | null;
+  }[];
+  not_evaluable_metrics?: {
+    metric_id: string;
+    status: string;
+    reason: string;
+  }[];
 };
+
+export type CandidateV2PlacementBenchmarkResponse = {
+  schema_version: string;
+  model_fingerprint: {
+    candidate_v2_run_id: string;
+    snapshot_id: string | null;
+    ruleset_id: string;
+    osym_verified: boolean;
+    seeds: number[];
+    cohort_size: number;
+    program_count: number;
+    catalog_source: string | null;
+  };
+  method_a: Record<string, { mean: number; std: number }>;
+  method_b: Record<string, { mean: number; std: number }>;
+  method_b_minus_a_deltas: Record<string, number>;
+  not_evaluable_metrics: {
+    metric_id: string;
+    status: string;
+    reason: string;
+  }[];
+};
+
+export async function benchmarkCandidateV2Placement(body: {
+  candidate_v2_run_id: string;
+  snapshot_id?: string | null;
+  admission_year?: number | null;
+  seeds?: number[];
+  ruleset_preset?: "hypothetical_v1" | "osym_2026_draft" | null;
+  university_keys?: string[] | null;
+  scale_quotas_to_cohort?: boolean | null;
+}): Promise<CandidateV2PlacementBenchmarkResponse> {
+  return v2<CandidateV2PlacementBenchmarkResponse>("/university/candidate-v2-benchmark", {
+    method: "POST",
+    body,
+  });
+}
 
 export type BehavioralGateCheckResult = {
   gate_id: string;

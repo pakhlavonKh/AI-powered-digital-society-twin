@@ -10,9 +10,13 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from pydantic import Field, model_validator
 from societytwin.common import canonical_json
+from societytwin.empirical.eurostudent_uci import (
+    get_documented_inflation_factor,
+    summarize_eurostudent_student_priors,
+)
 from societytwin.national.rng import Stream, STREAM_VERSION, MAX_SEED, cumulative
 from societytwin.national.geography import _ROWS
 from .contracts_v2 import CohortV2, Contract, Circumstances, EvidenceRef, Money, ProgramFeature
@@ -27,9 +31,10 @@ class EconomicConfig(Contract):
     reference_period: str = Field(default='2026-2027',min_length=1)
     household_mode: Literal['experimental','unknown']='experimental'
     household_weights: dict[str,float] = Field(default_factory=lambda:{'low':.3,'middle':.5,'high':.2})
-    budget_mode: Literal['experimental_uniform','unknown']='experimental_uniform'
+    budget_mode: Literal['experimental_uniform','empirical_eurostudent_cpi_2026','unknown']='experimental_uniform'
     budget_min: float = Field(default=40000,ge=0)
     budget_max: float = Field(default=300000,ge=0)
+    eurostudent_dir: str | None = None
     model_description: str = 'Experimental categories and independent annual budget, not observed income'
     @model_validator(mode='after')
     def validate_parameters(self):
@@ -84,6 +89,51 @@ def _money(value,cfg):
     return Money(amount=round(value,2),currency=cfg.currency,period='annual',reference_period=cfg.reference_period)
 
 
+def load_eurostudent_economic_priors_2026(eurostudent_dir: Path | str | None = None) -> dict[str, Any]:
+    """Derive CPI-2026-adjusted annual student budget bounds from EUROSTUDENT VII Türkiye priors."""
+    cpi_meta = get_documented_inflation_factor('2018-2021') or {
+        'factor': 7.85,
+        'base_year': '2019-2020_midpoint',
+        'target_year': 2026,
+        'source': 'TÜİK Consumer Price Index (CPI 2003=100) cumulative index ratio',
+        'status': 'DOCUMENTED_APPROXIMATE',
+    }
+    factor = float(cpi_meta['factor'])
+    default_dir = Path(__file__).resolve().parents[3] / 'data' / 'empirical_data' / 'csv_handover' / 'eurostudent_vii_tr'
+    target_dir = Path(eurostudent_dir) if eurostudent_dir else default_dir
+    if target_dir.is_dir():
+        priors = summarize_eurostudent_student_priors(target_dir, inflation_factor_to_2026=factor)
+        monthly_cost_2026 = priors.get('monthly_total_costs_mean_cpi_2026_try')
+        monthly_income_2026 = priors.get('monthly_total_income_mean_cpi_2026_try')
+        source_kind = 'eurostudent_vii_csv_handover'
+    else:
+        priors = {}
+        monthly_cost_2026 = None
+        monthly_income_2026 = None
+        source_kind = 'documented_fallback_prior'
+
+    if monthly_cost_2026 is None:
+        monthly_cost_2026 = round(3148.893 * factor, 2)
+    if monthly_income_2026 is None:
+        monthly_income_2026 = round(2391.559 * factor, 2)
+
+    annual_cost_2026 = round(float(monthly_cost_2026) * 12.0, 2)
+    annual_income_2026 = round(float(monthly_income_2026) * 12.0, 2)
+    # Bounded annual educational/living budget range anchored to CPI-adjusted EUROSTUDENT VII mean
+    budget_min_2026 = round(0.40 * annual_income_2026, 2)
+    budget_max_2026 = round(1.80 * annual_cost_2026, 2)
+    return {
+        'source_kind': source_kind,
+        'cpi_metadata': cpi_meta,
+        'monthly_total_costs_mean_cpi_2026_try': float(monthly_cost_2026),
+        'monthly_total_income_mean_cpi_2026_try': float(monthly_income_2026),
+        'annual_cost_mean_cpi_2026_try': annual_cost_2026,
+        'annual_income_mean_cpi_2026_try': annual_income_2026,
+        'annual_budget_min_2026_try': budget_min_2026,
+        'annual_budget_max_2026_try': budget_max_2026,
+    }
+
+
 def enrich_economics(source:CohortV2,cfg:EconomicConfig,seed:int):
     if type(seed) is not int or not 0<=seed<=MAX_SEED: raise ValueError('invalid seed')
     if source.manifest.target_universe!=cfg.target_universe: raise ValueError('candidate universe mismatch')
@@ -101,25 +151,32 @@ def enrich_economics(source:CohortV2,cfg:EconomicConfig,seed:int):
     budget_stream=Stream('candidate-v2:education-budget:v1',seed)
     categories=sorted(cfg.household_weights)
     cum=cumulative([cfg.household_weights[k] for k in categories])
+    eurostudent_priors = load_eurostudent_economic_priors_2026(cfg.eurostudent_dir) if cfg.budget_mode == 'empirical_eurostudent_cpi_2026' else None
+    b_min = eurostudent_priors['annual_budget_min_2026_try'] if eurostudent_priors else cfg.budget_min
+    b_max = eurostudent_priors['annual_budget_max_2026_try'] if eurostudent_priors else cfg.budget_max
     result=[]
     for old in source.candidates:
         category=categories[category_stream.weighted_index(cum)] if cfg.household_mode=='experimental' else None
-        budget=_money(cfg.budget_min+budget_stream.random()*(cfg.budget_max-cfg.budget_min),cfg) if cfg.budget_mode=='experimental_uniform' else None
+        budget=_money(b_min+budget_stream.random()*(b_max-b_min),cfg) if cfg.budget_mode in ('experimental_uniform','empirical_eurostudent_cpi_2026') else None
         circumstances=Circumstances(household_resource_category=category,annual_education_budget=budget,financial_model_version=cfg.version)
         result.append(old.model_copy(update={'cohort_id':cid,'circumstances':circumstances,'evidence_refs':tuple(old.evidence_refs)+('economic_household','economic_budget','economic_support','economic_dependency')}))
     evidence=dict(source.manifest.evidence)
     if set(evidence)&{'economic_household','economic_budget','economic_support','economic_dependency'}: raise ValueError('evidence key collision')
+    budget_classification = 'experimental' if cfg.budget_mode == 'experimental_uniform' else ('empirical_prior_adjusted' if cfg.budget_mode == 'empirical_eurostudent_cpi_2026' else 'unknown')
     evidence.update({
       'economic_household':EvidenceRef(attribute='household_resource_category',classification='experimental' if cfg.household_mode=='experimental' else 'unknown',target_universe=cfg.target_universe,reference_period=cfg.reference_period,method=cfg.household_mode,model_version=VERSION,assumptions=('not an official socioeconomic classification',)),
-      'economic_budget':EvidenceRef(attribute='annual_education_budget',classification='experimental' if cfg.budget_mode=='experimental_uniform' else 'unknown',target_universe=cfg.target_universe,reference_period=cfg.reference_period,method=cfg.budget_mode,model_version=VERSION,assumptions=('budget does not depend on university catalog','budget and resource category are independent',)),
+      'economic_budget':EvidenceRef(attribute='annual_education_budget',classification=budget_classification,target_universe=cfg.target_universe,reference_period=cfg.reference_period,method=cfg.budget_mode,model_version=VERSION,assumptions=('budget does not depend on university catalog','budget and resource category are independent',)+ (('anchored to EUROSTUDENT VII 2018-2021 CPI-adjusted 2026 TRY priors',) if eurostudent_priors else ())),
       'economic_support':EvidenceRef(attribute='external_support_and_accommodation',classification='unknown',target_universe=cfg.target_universe,reference_period=cfg.reference_period,method='not generated'),
       'economic_dependency':EvidenceRef(attribute='household_budget_relationship',kind='relationship',classification='experimental',target_universe=cfg.target_universe,method='independent sampling',assumptions=('no applicant income-budget joint evidence',)),
     })
+    lineage_payload = {'source_academic_cohort_id':source.manifest.cohort_id,'source_academic_sha256':sourcehash,'source_academic_manifest':source.manifest.model_dump(mode='json'),'economic_seed':seed,'economic_config_sha256':confighash,'price_reference_period':cfg.reference_period}
+    if eurostudent_priors is not None:
+        lineage_payload['eurostudent_cpi_2026_priors'] = eurostudent_priors
     manifest=source.manifest.model_copy(update={'cohort_id':cid,'generator_version':VERSION,'seed':seed,'random_stream_version':STREAM_VERSION,
        'configuration_refs':tuple(source.manifest.configuration_refs)+('economic-sha256:'+confighash,),
        'evidence':evidence,'experimental_assumptions':tuple(source.manifest.experimental_assumptions)+('resource category weights and budget range are experimental','household resource category and education budget are independent','baseline budget is independent of program catalog'),
        'missing_evidence':tuple(source.manifest.missing_evidence)+('applicant household income and education budgets','individual support and accommodation'),
-       'lineage':{'source_academic_cohort_id':source.manifest.cohort_id,'source_academic_sha256':sourcehash,'source_academic_manifest':source.manifest.model_dump(mode='json'),'economic_seed':seed,'economic_config_sha256':confighash,'price_reference_period':cfg.reference_period}})
+       'lineage':lineage_payload})
     cohort=CohortV2(manifest=manifest,candidates=tuple(result))
     return cohort, economic_diagnostics(cohort,cfg)
 
@@ -137,7 +194,10 @@ def economic_diagnostics(cohort,cfg):
     for k in sorted(categories):
         vals=[c.circumstances.annual_education_budget.amount for c in cands if (c.circumstances.household_resource_category or 'unknown')==k and c.circumstances.annual_education_budget is not None]
         groups[k]={'count':categories[k],'target_probability':cfg.household_weights.get(k) if cfg.household_mode=='experimental' else None,'budget_mean':statistics.mean(vals) if vals else None}
-    return {'validation_scope':'consistency with experimental configuration; not empirical applicant validation','n':len(cands),'resource_categories':groups,'budget':{'count':len(budgets),'missing':len(cands)-len(budgets),'mean':statistics.mean(budgets) if budgets else None,'median':statistics.median(budgets) if budgets else None,'min':budgets[0] if budgets else None,'max':budgets[-1] if budgets else None,'p10':quantile(.1),'p90':quantile(.9),'currency':cfg.currency,'reference_period':cfg.reference_period,'distribution':cfg.budget_mode,'configured_min':cfg.budget_min if cfg.budget_mode=='experimental_uniform' else None,'configured_max':cfg.budget_max if cfg.budget_mode=='experimental_uniform' else None},'unknown_support':sum(c.circumstances.external_support is None for c in cands),'unknown_accommodation':sum(c.circumstances.accommodation is None for c in cands),'unknown_household_income':sum(c.circumstances.household_income is None for c in cands),'practical_constraints_count':sum(bool(c.circumstances.practical_constraints or c.circumstances.relocation_constraints or c.circumstances.allowed_provinces is not None) for c in cands)}
+    eurostudent_priors = cohort.manifest.lineage.get('eurostudent_cpi_2026_priors') if isinstance(cohort.manifest.lineage, dict) else None
+    configured_min = eurostudent_priors['annual_budget_min_2026_try'] if eurostudent_priors else (cfg.budget_min if cfg.budget_mode=='experimental_uniform' else None)
+    configured_max = eurostudent_priors['annual_budget_max_2026_try'] if eurostudent_priors else (cfg.budget_max if cfg.budget_mode=='experimental_uniform' else None)
+    return {'validation_scope':'consistency with experimental configuration; not empirical applicant validation','n':len(cands),'resource_categories':groups,'budget':{'count':len(budgets),'missing':len(cands)-len(budgets),'mean':statistics.mean(budgets) if budgets else None,'median':statistics.median(budgets) if budgets else None,'min':budgets[0] if budgets else None,'max':budgets[-1] if budgets else None,'p10':quantile(.1),'p90':quantile(.9),'currency':cfg.currency,'reference_period':cfg.reference_period,'distribution':cfg.budget_mode,'configured_min':configured_min,'configured_max':configured_max,'eurostudent_cpi_2026_priors':eurostudent_priors},'unknown_support':sum(c.circumstances.external_support is None for c in cands),'unknown_accommodation':sum(c.circumstances.accommodation is None for c in cands),'unknown_household_income':sum(c.circumstances.household_income is None for c in cands),'practical_constraints_count':sum(bool(c.circumstances.practical_constraints or c.circumstances.relocation_constraints or c.circumstances.allowed_provinces is not None) for c in cands)}
 
 
 class ProgramCosts(Contract):

@@ -24,11 +24,12 @@ if sys.platform == "win32":
         os.environ.setdefault("USERPROFILE", os.environ["HOME"])
 
 import asyncio
+import importlib
 import json
-import sys
 import time
 import traceback
 from pathlib import Path
+from pkgutil import extend_path
 from unittest.mock import patch
 
 
@@ -45,7 +46,7 @@ class CapturingClient:
         self.captured = captured
 
     def complete_json_with_usage(self, system, user):
-        from playground.llm_usage import JsonCompletion
+        JsonCompletion = importlib.import_module("playground.llm_usage").JsonCompletion
 
         started = time.perf_counter()
         self.captured.update(system=system, user=user)
@@ -102,15 +103,20 @@ def main(job_path: str) -> int:
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
     repo = Path(job["matraix_root"])
     sys.path.insert(0, str(repo / "src"))
-    from matraix.smoke import DeterministicSurveyJsonClient, ensure_launch_imports
-    ensure_launch_imports(repo)
-    import matraix
-    from pkgutil import extend_path
+    smoke_mod = importlib.import_module("matraix.smoke")
+    DeterministicSurveyJsonClient = smoke_mod.DeterministicSurveyJsonClient
+    smoke_mod.ensure_launch_imports(repo)
+    matraix = importlib.import_module("matraix")
     matraix.__path__ = extend_path(matraix.__path__, matraix.__name__)
-    from harbor.models.agent.context import AgentContext
-    from matraix.agents.persona.json_survey import PersonaJsonSurvey
-    from playground.inprocess import survey_eval
-    from playground.survey_task_content import load_survey_task_content_for_task_path
+    AgentContext = importlib.import_module("harbor.models.agent.context").AgentContext
+    PersonaJsonSurvey = importlib.import_module("matraix.agents.persona.json_survey").PersonaJsonSurvey
+    try:
+        survey_eval = importlib.import_module("playground.inprocess.survey_eval")
+    except ModuleNotFoundError:
+        survey_eval = importlib.import_module("playground.inprocess").survey_eval
+    load_survey_task_content_for_task_path = importlib.import_module(
+        "playground.survey_task_content"
+    ).load_survey_task_content_for_task_path
 
     live = job["transport"] == "live"
     calls = 0
@@ -129,7 +135,7 @@ def main(job_path: str) -> int:
             report["trials"].append({"trial_id": trial["trial_id"], "ok": False, "budget": True})
             continue
         if live:
-            from playground.model_client import build_json_client
+            build_json_client = importlib.import_module("playground.model_client").build_json_client
             delegate = build_json_client(job["model"], temperature=job["temperature"])
             if job["model"].startswith("anthropic/"):
                 delegate.max_tokens = job["max_output_tokens"]
@@ -144,14 +150,14 @@ def main(job_path: str) -> int:
         agent = PersonaJsonSurvey(logs_dir=logs, persona_path=trial["persona_path"], survey_task_path=task_dir,
                                   model_name=job["model"] if live else "smoke/fake")
 
-        async def run_one():
-            env = ArtifactEnvironment(out)
-            await agent.setup(env)
-            await agent.run(instruction=content.combined_markdown(), environment=env, context=AgentContext())
+        async def run_one(_out=out, _agent=agent, _content=content):
+            env = ArtifactEnvironment(_out)
+            await _agent.setup(env)
+            await _agent.run(instruction=_content.combined_markdown(), environment=env, context=AgentContext())
 
         record = {"ok": False, "provider_call": False}
         try:
-            with patch.object(survey_eval, "build_json_client", lambda *args, **kwargs: client):
+            with patch.object(survey_eval, "build_json_client", lambda *args, _client=client, **kwargs: _client):
                 asyncio.run(run_one())
             if live:
                 calls += 1
