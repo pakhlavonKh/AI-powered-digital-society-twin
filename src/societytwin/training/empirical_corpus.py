@@ -97,7 +97,7 @@ def _format_empirical_card(
     s = p.socioeconomics
     attrs = [
         ("Region", d.region or "Türkiye"),
-        ("Province", d.province_name or "not_disclosed_nuts_aggregate"),
+        ("Province", d.province_name or "NUTS_regional_aggregate"),
         ("Age", str(d.age) if d.age is not None else "unspecified"),
         ("Sex", d.sex or "unspecified"),
         ("Education", d.education_level or "unspecified"),
@@ -112,8 +112,8 @@ def _format_empirical_card(
     elif family == "narrative_vignette_v2":
         full = (
             f"Consider a survey respondent residing in {d.province_name or d.region or 'Türkiye'} "
-            f"(age={d.age or 'unknown'}, sex={d.sex or 'unknown'}, education={d.education_level or 'unknown'}, "
-            f"employment={s.employment or 'unknown'}, income_band={s.income_band or 'unknown'}, settlement={s.urbanicity or 'unknown'}). "
+            f"(age={d.age or 'unspecified'}, sex={d.sex or 'unspecified'}, education={d.education_level or 'unspecified'}, "
+            f"employment={s.employment or 'unspecified'}, income_band={s.income_band or 'unspecified'}, settlement={s.urbanicity or 'unspecified'}). "
             f"{macro_line}{question_text} Choose one of: {', '.join(options)}."
         )
     else:
@@ -299,6 +299,50 @@ def _map_ebrd_life_sat_record(
     )
 
 
+def _attach_empirical_stratum_probs(
+    records: list[GroundingCorpusRecord],
+    *,
+    min_stratum_support: int = 5,
+    laplace_alpha: float = 0.5,
+) -> list[GroundingCorpusRecord]:
+    """Populate ``empirical_option_probs`` on non-abstention microdata from observed stratum marginals."""
+    from dataclasses import replace
+
+    counts_by_stratum: dict[tuple[str, tuple[str, ...]], dict[str, float]] = {}
+    totals_by_stratum: dict[tuple[str, tuple[str, ...]], int] = {}
+    seen_personas: set[tuple[str, str]] = set()
+    for rec in records:
+        if rec.is_abstention_example:
+            continue
+        p_id = str(rec.persona_attributes.get("persona_id") or rec.record_id)
+        item_tag = str(rec.provenance.get("item_tag") or "")
+        dedup_key = (p_id, item_tag)
+        if dedup_key in seen_personas:
+            continue
+        seen_personas.add(dedup_key)
+        s_key = (rec.stratum_id, tuple(rec.option_ids))
+        w = float(rec.persona_attributes.get("survey_weight") or 1.0)
+        if w <= 0.0:
+            w = 1.0
+        bucket = counts_by_stratum.setdefault(s_key, {opt: 0.0 for opt in rec.option_ids})
+        bucket[rec.target_choice] = bucket.get(rec.target_choice, 0.0) + w
+        totals_by_stratum[s_key] = totals_by_stratum.get(s_key, 0) + 1
+
+    updated: list[GroundingCorpusRecord] = []
+    for rec in records:
+        s_key = (rec.stratum_id, tuple(rec.option_ids))
+        if not rec.is_abstention_example and totals_by_stratum.get(s_key, 0) >= min_stratum_support:
+            bucket = counts_by_stratum[s_key]
+            raw_vals = [bucket.get(opt, 0.0) + laplace_alpha for opt in rec.option_ids]
+            denom = sum(raw_vals)
+            probs = [round(v / denom, 6) for v in raw_vals]
+            probs[-1] = round(max(0.0, 1.0 - sum(probs[:-1])), 6)
+            updated.append(replace(rec, empirical_option_probs=probs))
+        else:
+            updated.append(rec)
+    return updated
+
+
 def _stratified_round_robin_select(
     records: list[GroundingCorpusRecord],
     limit: int,
@@ -405,6 +449,7 @@ def build_empirical_human_corpus_split(
             if not stratify_by_choice and len(train_candidates) >= max_train_records:
                 break
         validate_temporal_cutoff(train_candidates, cutoff_year=train_cutoff_year)
+        train_candidates = _attach_empirical_stratum_probs(train_candidates)
     train_records = (
         _stratified_round_robin_select(train_candidates, max_train_records)
         if stratify_by_choice
@@ -424,6 +469,7 @@ def build_empirical_human_corpus_split(
             if not stratify_by_choice and len(oot_candidates) >= max_oot_records:
                 break
         validate_temporal_cutoff(oot_candidates, cutoff_year=2025)
+        oot_candidates = _attach_empirical_stratum_probs(oot_candidates)
     oot_records = (
         _stratified_round_robin_select(oot_candidates, max_oot_records)
         if stratify_by_choice

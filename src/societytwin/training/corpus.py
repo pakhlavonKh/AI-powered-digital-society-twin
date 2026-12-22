@@ -817,13 +817,16 @@ def _build_transit_fare_records(
         "essential_low_shock",
     )
 
+    n_fam = len(families)
     for idx in range(max_records):
-        template_family = families[idx % len(families)]
-        pcode, pname = province_pool[idx % len(province_pool)]
+        template_family = families[idx % n_fam]
+        fam_step = idx // n_fam
+        regime = regimes[fam_step % len(regimes)]
+        regime_cycle = fam_step // len(regimes)
+        pcode, pname = province_pool[(fam_step + regime_cycle) % len(province_pool)]
         districts = _DISTRICTS_BY_PROVINCE.get(pcode, ("Merkez",))
         district = districts[int(rng.integers(0, len(districts)))]
-        regime = regimes[idx % len(regimes)]
-        use_abstain_contrast_options = (regime != "student_walker" and idx % 2 == 0)
+        use_abstain_contrast_options = (regime != "student_walker" and (regime_cycle % 2 == 0))
         option_ids = list(contrast_option_ids if use_abstain_contrast_options else base_option_ids)
 
         if regime == "senior_law4736":
@@ -1012,11 +1015,14 @@ def _build_university_preference_records(
     tracks = ("SAY", "EA", "SÖZ")
     archetypes = ("public_first", "scholarship_balanced", "home_region_cost_sensitive", "ambitious_retake_risk")
 
+    n_fam = len(families)
     for idx in range(max_records):
-        template_family = families[idx % len(families)]
-        pcode, pname = provinces[idx % len(provinces)]
-        track = tracks[(idx // len(provinces)) % len(tracks)]
-        tag = archetypes[idx % len(archetypes)]
+        template_family = families[idx % n_fam]
+        fam_step = idx // n_fam
+        tag = archetypes[fam_step % len(archetypes)]
+        arch_cycle = fam_step // len(archetypes)
+        pcode, pname = provinces[(fam_step + arch_cycle) % len(provinces)]
+        track = tracks[(fam_step + arch_cycle) % len(tracks)]
 
         if tag == "public_first":
             rank = int(rng.integers(2500, 18000))
@@ -1122,12 +1128,15 @@ def _build_abstention_records(
         else {}
     )
 
+    n_fam = len(families)
     for idx in range(max_records):
-        template_family = families[idx % len(families)]
-        pcode, pname = province_pool[idx % len(province_pool)]
+        template_family = families[idx % n_fam]
+        fam_step = idx // n_fam
+        missing = list(missing_patterns[fam_step % len(missing_patterns)])
+        pat_cycle = fam_step // len(missing_patterns)
+        pcode, pname = province_pool[(fam_step + pat_cycle) % len(province_pool)]
         districts = _DISTRICTS_BY_PROVINCE.get(pcode, ("Merkez",))
         district = districts[int(local_rng.integers(0, len(districts)))]
-        missing = list(missing_patterns[idx % len(missing_patterns)])
         age = int(local_rng.integers(20, 74))
         inc_val = int(local_rng.integers(11000, 65000))
         fare_pct = float(local_rng.choice([15.0, 20.0, 25.0, 35.0]))

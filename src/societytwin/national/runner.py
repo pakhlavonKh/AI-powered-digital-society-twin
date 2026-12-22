@@ -191,6 +191,7 @@ class CalibratedLogitBackend:
 
 
 _KNOWN_LOCAL_QLORA_ADAPTERS: tuple[tuple[str, str, float], ...] = (
+    ("qwen25_15b_empirical_v5", "Qwen/Qwen2.5-1.5B-Instruct", 0.5815),
     ("qwen25_15b_empirical_v4", "Qwen/Qwen2.5-1.5B-Instruct", 1.1229),
     ("qwen25_3b_empirical", "Qwen/Qwen2.5-3B-Instruct", 1.8417),
     ("qwen25_15b_cross_template", "Qwen/Qwen2.5-1.5B-Instruct", 0.95),

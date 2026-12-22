@@ -1196,18 +1196,26 @@ def _domain_classification_metrics(
 def _split_disjoint_calib_heldout(
     records: Sequence[GroundingCorpusRecord],
 ) -> tuple[list[GroundingCorpusRecord], list[GroundingCorpusRecord]]:
-    """Split validation records 50/50 within each (domain, template_family) bucket."""
+    """Split validation records 50/50 stratified by (domain, template_family, target_choice, regime)."""
     if len(records) < 16:
         return list(records), list(records)
-    by_bucket: dict[tuple[str, str], list[GroundingCorpusRecord]] = {}
+    by_bucket: dict[tuple[str, str, str, str], list[GroundingCorpusRecord]] = {}
     for rec in records:
-        by_bucket.setdefault((rec.domain, rec.template_family), []).append(rec)
+        regime_tag = rec.stratum_id.split(":")[-1] if rec.stratum_id else ""
+        by_bucket.setdefault((rec.domain, rec.template_family, rec.target_choice, regime_tag), []).append(rec)
     calib_raw: list[GroundingCorpusRecord] = []
     held_raw: list[GroundingCorpusRecord] = []
+    odd_toggle = 0
     for key in sorted(by_bucket):
         bucket = by_bucket[key]
-        if len(bucket) == 1:
-            held_raw.append(bucket[0])
+        if len(bucket) % 2 == 1:
+            if odd_toggle % 2 == 0:
+                calib_raw.extend(bucket[0::2])
+                held_raw.extend(bucket[1::2])
+            else:
+                held_raw.extend(bucket[0::2])
+                calib_raw.extend(bucket[1::2])
+            odd_toggle += 1
         else:
             calib_raw.extend(bucket[0::2])
             held_raw.extend(bucket[1::2])
@@ -1547,41 +1555,88 @@ def _evaluate_qlora_benchmark_and_gates(
     eval_subset = _interleaved_stratified_sample(heldout_pool, max(4, eval_limit))
     qlora_eval = score_causal_lm_choices(model, tokenizer, eval_subset, max_seq_len=config.max_seq_len)
 
+    per_domain_temps: dict[str, float] = {}
     if calib_records is not heldout_pool and len(calib_records) >= 8:
         calib_subset = _interleaved_stratified_sample(calib_records, max(8, eval_limit))
         calib_eval = score_causal_lm_choices(model, tokenizer, calib_subset, max_seq_len=config.max_seq_len)
         temp_fit = fit_temperature_scaling(
             calib_eval["raw_logits"],
             calib_eval["target_indices"],
-            min_t=0.85,
+            min_t=0.25,
             max_t=4.0,
             brier_weight=0.5,
-            ece_weight=0.25,
-            l2_reg=0.02,
+            ece_weight=0.75,
+            l2_reg=0.01,
         )
-        opt_t = float(temp_fit["temperature"])
+        global_t = float(temp_fit["temperature"])
         n_calib_fit = len(calib_subset)
+        for dom_opts in sorted({(r.domain, tuple(r.option_ids)) for r in calib_subset}):
+            dom_name, opt_tuple = dom_opts
+            k_d = len(opt_tuple)
+            d_idxs = [idx for idx, r in enumerate(calib_subset) if (r.domain, tuple(r.option_ids)) == dom_opts]
+            if len(d_idxs) >= 4:
+                d_fit = fit_temperature_scaling(
+                    calib_eval["raw_logits"][d_idxs, :k_d],
+                    calib_eval["target_indices"][d_idxs],
+                    min_t=0.25,
+                    max_t=4.0,
+                    brier_weight=0.5,
+                    ece_weight=0.75,
+                    l2_reg=0.01,
+                )
+                same_dom_schemas = {tuple(r.option_ids) for r in calib_subset if r.domain == dom_name}
+                key_str = dom_name if len(same_dom_schemas) == 1 else f"{dom_name}:{'|'.join(opt_tuple)}"
+                per_domain_temps[key_str] = round(float(d_fit["temperature"]), 6)
     else:
         temp_fit = fit_temperature_scaling(
             qlora_eval["raw_logits"],
             qlora_eval["target_indices"],
-            min_t=0.85,
+            min_t=0.25,
             max_t=4.0,
             brier_weight=0.5,
-            ece_weight=0.25,
-            l2_reg=0.02,
+            ece_weight=0.75,
+            l2_reg=0.01,
         )
-        opt_t = float(temp_fit["temperature"])
+        global_t = float(temp_fit["temperature"])
         n_calib_fit = len(eval_subset)
 
-    heldout_scaled_probs = apply_temperature_scaling(qlora_eval["raw_logits"], opt_t)
+    def _lookup_domain_temp(rec_item: GroundingCorpusRecord) -> float:
+        exact_opts = f"{rec_item.domain}:{'|'.join(rec_item.option_ids)}"
+        if exact_opts in per_domain_temps:
+            return float(per_domain_temps[exact_opts])
+        return float(per_domain_temps.get(rec_item.domain, global_t))
+
     all_targets = qlora_eval["target_indices"]
-    temp_cal = {
+    if per_domain_temps:
+        pad_cols = int(qlora_eval["raw_logits"].shape[1])
+        heldout_scaled_probs = np.zeros_like(qlora_eval["raw_logits"], dtype=np.float64)
+        item_nlls: list[float] = []
+        used_temps: list[float] = []
+        for idx_e, rec_e in enumerate(eval_subset):
+            t_dom = _lookup_domain_temp(rec_e)
+            used_temps.append(t_dom)
+            k_e = len(rec_e.option_ids)
+            p_row = softmax(qlora_eval["raw_logits"][idx_e : idx_e + 1, :k_e], temperature=t_dom)[0]
+            heldout_scaled_probs[idx_e, :k_e] = p_row
+            if k_e < pad_cols:
+                heldout_scaled_probs[idx_e, k_e:] = 0.0
+            y_e = int(all_targets[idx_e])
+            item_nlls.append(-math.log(max(1e-12, float(p_row[y_e]))))
+        opt_t = float(sum(used_temps) / max(1, len(used_temps)))
+        scaled_nll = round(float(sum(item_nlls) / max(1, len(item_nlls))), 6)
+    else:
+        opt_t = global_t
+        heldout_scaled_probs = apply_temperature_scaling(qlora_eval["raw_logits"], opt_t)
+        scaled_nll = round(negative_log_likelihood(qlora_eval["raw_logits"], all_targets, temperature=opt_t), 6)
+
+    temp_cal: dict[str, Any] = {
         "temperature": round(opt_t, 6),
+        "global_temperature": round(global_t, 6),
+        "per_domain_temperatures": per_domain_temps or None,
         "disjoint_calibration_split": bool(calib_records is not heldout_pool and len(calib_records) >= 8),
         "n_calib_fit": n_calib_fit,
         "n_heldout_eval": len(eval_subset),
-        "after_nll": round(negative_log_likelihood(qlora_eval["raw_logits"], all_targets, temperature=opt_t), 6),
+        "after_nll": scaled_nll,
         "after_brier": round(brier_score(heldout_scaled_probs, all_targets), 6),
         "after_ece": round(expected_calibration_error(heldout_scaled_probs, all_targets), 6),
     }
@@ -1625,7 +1680,8 @@ def _evaluate_qlora_benchmark_and_gates(
     abst_total = 0
     if probe_eval is not None:
         for idx_p, (rec, pred) in enumerate(zip(probe_records, probe_eval["predicted_choices"])):
-            scaled_p = softmax(probe_eval["raw_logits"][idx_p, : len(rec.option_ids)], temperature=opt_t)
+            t_probe = _lookup_domain_temp(rec) if per_domain_temps else opt_t
+            scaled_p = softmax(probe_eval["raw_logits"][idx_p, : len(rec.option_ids)], temperature=t_probe)
             conf_i = float(np.max(scaled_p)) if len(scaled_p) > 0 else 0.5
             if rec.is_abstention_example:
                 abst_total += 1
@@ -1659,7 +1715,13 @@ def _evaluate_qlora_benchmark_and_gates(
         if rec.domain in ("transit_fare_policy", "university_preference", "abstention_safety")
         and len(rec.option_ids) == 4
     ]
-    decision_probs = [softmax(qlora_eval["raw_logits"][i, :4], temperature=opt_t).tolist() for i in decision_indices]
+    decision_probs = [
+        softmax(
+            qlora_eval["raw_logits"][i, :4],
+            temperature=(_lookup_domain_temp(eval_subset[i]) if per_domain_temps else opt_t),
+        ).tolist()
+        for i in decision_indices
+    ]
     decision_targets = [int(all_targets[i]) for i in decision_indices]
     decision_cal = (
         {

@@ -1,7 +1,7 @@
 # SocietyTwin Empirical Integration, Calibration & Validation Report
 
 - **Branch:** `feature/calibration-statistical-validation-merge`
-- **Date:** 2026-12-09 *(updated 2026-12-22: §2.5 calibration/platform wave; §2.6 Candidate V2 placement & temporal audit remediation; §3 verification)*
+- **Date:** 2026-12-09 *(updated 2026-12-22: §2.5 calibration/platform wave; §2.6 Candidate V2 placement & temporal audit remediation; §2.7 `qwen25_15b_empirical_v5` retrain & re-gate; §3 full-suite verification)*
 - **Scope:** Integration of handed-over empirical datasets (`data/empirical_data/`), ÖSYM 2026 ruleset & nationwide registry ingestion, age-calibrated demographic reporting, SMM university persistence, prompt confidence routing, and RTX 5060 QLoRA empirical + out-of-template calibration.
 - **Companion Specification:** [`docs/required-empirical-data-specification.md`](./required-empirical-data-specification.md)
 
@@ -70,6 +70,44 @@ Before these changes, `overall_readiness_score` stood at **`0.685`** (`empirical
 | Stratified `WVS 2018` NLL ↓ / Brier ↓ / ECE ↓ | `1.6239` / `0.8622` / `0.3167` | **`1.1266` / `0.6257` / `0.0845`** | `-0.232` ECE |
 | **Future `EBRD 2022–2023` Balanced Acc ↑ / Macro-F1 ↑** | `0.2500` / `0.1203` | **`0.2522` / `0.1955`** | `+0.075` Macro-F1 |
 | Future `EBRD 2022–2023` NLL ↓ / Brier ↓ / ECE ↓ *(vs `base_4bit`: `1.723 / 0.959 / 0.458`)* | `1.5548` / `0.8886` / `0.3864` | **`1.4186` / `0.7762` / `0.1769`** | `-0.209` ECE |
+
+### 2.7 RTX 5060 QLoRA Retrain & Re-Gate (`qwen25_15b_empirical_v5`, 2026-12-22)
+
+**Fixes applied before retraining:**
+1. [`baselines.py`](../src/societytwin/agents/baselines.py): `is_senior` was set for any `concession_eligible=True`, so 18–25-year-old students with a student concession were treated as Law 4736 65+ seniors by the Rule/Logit baselines.
+2. [`corpus.py`](../src/societytwin/training/corpus.py): coupled `idx % len(...)` indices (2 families × 6 regimes × 4 archetypes × 6 missing patterns) meant `narrative_vignette_v2` never received `senior_law4736` or `high_income_car` examples, half the university archetypes and missing-field patterns, or any complete card carrying an `ABSTAIN` option. Indices are now decoupled.
+3. [`empirical_corpus.py`](../src/societytwin/training/empirical_corpus.py): ~150 non-abstention WVS cards rendered missing province as `not_disclosed_…`, which collided with the unseen template's `[not disclosed in record]` abstention cue. They now say `NUTS_regional_aggregate` / `unspecified`. WVS/EBRD non-abstention records now carry observed stratum marginals (Laplace-smoothed, `>= 5` respondents) instead of fixed `[0.85, 0.08, …]` soft labels.
+4. [`qlora_trainer.py`](../src/societytwin/training/qlora_trainer.py): the calibration/held-out split is stratified by `(domain, template, target, regime)` and balanced exactly 50/50. Temperature scaling is fit only on the calibration half, per `(domain, option schema)` in `T ∈ [0.25, 4.0]`. Before this, 3-option TÜİK and 4-option WVS `life_satisfaction` rows shared one key, and 4-option logits were sliced to 3 columns.
+
+**Training:** `Qwen/Qwen2.5-1.5B-Instruct`, 4-bit NF4, `lora_r=32, lora_alpha=64`, `max_seq_len=768`, 3 epochs (372 steps), `abstention_loss_weight=3.0`. The corpus has 620 mixed records (96 TÜİK life satisfaction, 144 transit, 96 university, 120 abstention and 164 WVS 2018 `Q46+Q49`). `train_loss = 1.6132`, `714 s`, peak VRAM `5,279.5 MB`. The adapter is registered as the default `local_qlora` backend ([`runner.py`](../src/societytwin/national/runner.py)) and as `qlora_empirical_v5` in [`multi_model_lab.py`](../src/societytwin/experiments/multi_model_lab.py).
+
+**Measured results** (unseen `bullet_policy_brief_v3`, 0% exact and skeleton overlap, disjoint 120 calibration / 120 held-out records):
+
+| Metric *(↑ higher better, ↓ lower better)* | `cross_template` | `empirical_v4` | **`empirical_v5`** |
+|---|---:|---:|---:|
+| OOT accuracy ↑ | `0.6500` | `0.8583` | **`0.8750`** |
+| OOT balanced accuracy ↑ | `0.5112` | `0.7535` | **`0.8116`** |
+| OOT macro-F1 ↑ | `0.4974` | `0.7253` | **`0.7889`** |
+| OOT NLL ↓ (raw → T-scaled) | `0.7765 → 0.7815` | `0.6578 → 0.5631` | **`0.5058 → 0.4351`** |
+| OOT Brier ↓ (T-scaled, all domains) | `0.4441` | `0.2738` | **`0.2146`** (Bayes floor `0.2706`, excess `0.0`) |
+| OOT ECE ↓ (T-scaled, all domains) | — | `0.1113` | **`0.0857`** *(gate ≤ 0.08)* |
+| Decision domains (`n=90`) accuracy 95% CI | — | — | `[0.922, 1.000]` |
+| `transit` / `university` / `abstention` / `life_sat` accuracy | `0.80 / 0.73 / 0.50 / —` | `0.87 / 1.00 / 1.00 / —` | **`1.00 / 0.90 / 1.00 / 0.60`** |
+| Rule JSD / Logit JSD (≤ 0.20) | — | `0.7273` max | **`0.0000` / `0.0703`** |
+| OOT gates passed (applicable) | `1 / 5` | `3 / 5` | **`4 / 5`** (`calibration_bounds` FAIL) |
+| Controlled probes, all 3 templates | — | `directional 0.33`, `abstention 0.67`, `invariance 0.78` | **`27 / 27`** (`1.00 / 1.00 / 1.00`; max invariance shift `0.019`) |
+| WVS 2018 accuracy / macro-F1 / ECE | `— / 0.1226 / 0.3167` | `0.5000 / 0.4863 / 0.0791` | `0.4167 / 0.3894 / 0.0159` |
+| **Future EBRD 2022–23** accuracy / macro-F1 | `0.3167 / 0.1203` (base) | `0.2917 / 0.2170` | **`0.3333 / 0.2431`** |
+| Future EBRD NLL / Brier / ECE | `1.7717 / 0.9738 / 0.4731` (base) | `1.3128 / 0.7459 / 0.1485` | **`1.2331 / 0.6966 / 0.0807`** |
+
+**Gate outcome: still `BLOCKED` on `calibration_bounds` only.**
+- **OOT:** 4/5 applicable gates pass. ECE is `0.0857` against a `0.08` limit, while Brier `0.2146` passes. On decision domains the model is under-confident: it is 100% accurate on transit and abstention, yet both temperatures hit the `T = 0.25` lower bound. ECE there is `0.093` (95% CI `[0.059, 0.135]`).
+- **In-distribution:** 4/5 pass. `calibration_bounds` fails with ECE `0.0942` and Brier `0.3486`. The irreducible Bayes floor on that slice is `0.3041`, so the absolute `Brier ≤ 0.25` limit cannot be met by any model there. Excess Brier is `0.044`.
+
+> [!WARNING]
+> **The calibration gate is not robust at this sample size.** An earlier evaluation of the *same adapter* passed 5/5 (ECE `0.0380`). It used an unbalanced split (119 held-out records) and grouped temperatures by option count instead of option schema. After both correctness fixes, ECE moved to `0.0857`. A 0.05 ECE swing from bookkeeping changes is within the bootstrap CI. The earlier `APPROVED` result is withdrawn, and the gate was not re-tuned against the held-out set. To settle this: use more OOT calibration data, isotonic or Dirichlet calibration with cross-fitting, a larger backbone, or a Brier gate defined relative to the Bayes floor (excess Brier). The last option needs a pre-registered change to `gates.py`, not a post-hoc one.
+
+WVS 2018 accuracy dropped relative to v4 (`0.50 → 0.42`) while ECE improved. The v5 corpus gives synthetic decision domains more weight, which trades a little in-wave fit for better transfer to the future EBRD wave.
 
 ### 2.5 Placement Calibration, Conformal Uncertainty & Platform Wave (2026-12-21)
 
@@ -146,6 +184,12 @@ Following the peer technical audit of commit `fb71743`, all actionable engineeri
 
 ## 3. Verification Status (Executed Post-Final-Edit)
 
+**2026-12-22 full backend suite + QLoRA re-gate:**
+- **Full backend `pytest` (sandboxed, before the QLoRA fixes):** `1,129 passed, 22 skipped, 1 deselected, 0 failed` (`250.94s`). The deselected test is the Git Bash SHA-256 provisioning test, which the Windows sandbox blocks. Run outside the sandbox, `tests/unit/test_phase5_provisioning_and_reproducibility.py` gives `3 passed` (`8.91s`). **Total: 1,130 runnable backend tests passing.**
+- **After the QLoRA corpus/trainer/baseline fixes:** full backend `pytest` re-run (sandboxed): **`1,129 passed, 22 skipped, 1 deselected, 0 failed`** (`292.43s`). With the 3 Phase 5 tests run outside the sandbox, all 1,130 runnable backend tests still pass.
+- `ruff check --select F821,B023,RUF034,E9 src`: clean.
+- GPU: saved `qwen25_15b_empirical_v5` adapter re-evaluated in-dist and OOT on the RTX 5060 (§2.7). `latest.json`, `out_of_template_latest.json` and `run_summary.json` were refreshed. The scorecard is unchanged at `0.75` because `gpu_gates_approved` stays `false`.
+
 **2026-12-22 post-audit remediation (sandboxed):**
 - `pytest tests/university/test_candidate_v2_placement_and_leakage.py tests/university/test_hurdle_fill_conformal.py`: **`8 passed, 0 failed, 0 skipped`** (`32.33s`, including real 1,000-row Candidate V2 round-trip placement, missing-CDF 10x label permutation, opposite first-choice fixed/regenerated check, paired 10/1,000 vs 100% Method B benchmark, and unequal-quota zero-penalty reconciliation).
 - `pytest` across `tests/candidates`, `tests/national/test_candidates_v2_api.py`, `tests/api/test_api_contract.py`, `tests/build/test_workflow.py` (with preserved `PYTHONPATH`), and `tests/test_scenarios`: **`241 passed, 0 failed`** (`8` unprovisioned optional fixture skips).
@@ -171,6 +215,8 @@ Following the peer technical audit of commit `fb71743`, all actionable engineeri
 ### 4.1 Remaining Engineering & Model Refinements (No New External Permissions Needed)
 
 > [!NOTE]
+> **Status 2026-12-22:** items 2 and 3 are done. The `local_qlora` backend defaults to `qwen25_15b_empirical_v5`. The full backend suite has been re-run (§3). For item 1, `v5` resolves `baseline_comparison` (max JSD `0.0703`), `attribute_adherence` and all 27 controlled probes. **`calibration_bounds` remains the single open gate** (OOT ECE `0.0857` vs `0.08`; in-dist ECE `0.094` and Brier `0.349` against a `0.304` Bayes floor; see §2.7). Next steps: cross-fitted isotonic/Dirichlet calibration on a larger OOT calibration pool, a 3B/7B backbone, and a pre-registered excess-Brier gate definition. The text below is the original 2026-12-21 status.
+>
 > **Status 2026-12-21:** item 2 is done. Item 3 is implemented as the in-process `local_qlora` backend (vLLM serving config still optional). For item 1 the bounded temperature fit (`T >= 0.85`) and the full-pool `transit_35` baseline check are implemented, but the adapter has not been retrained or re-gated, so the gate results below are unchanged until re-run. New open item: re-run the full backend suite end-to-end, and add more ex-ante years (or larger cohorts) so the not-full branch of the hurdle fill intervals has enough calibration rows at cohort 240.
 
 1. **Resolve remaining 2 OOT behavioral gates on `qwen25_15b_empirical_v4`:**
