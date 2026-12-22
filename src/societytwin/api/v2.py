@@ -312,8 +312,14 @@ def build_router() -> APIRouter:
         )
         from scenarios.compiler import compile_scenario_from_prompt
         search_dirs, save_dir = scenario_dirs_for_state(_state_dir(request))
+        wb = getattr(request.app.state, "workbench", None)
+        live_enabled = bool(wb.national.settings.live_execution_enabled) if wb is not None else False
         try:
-            scenario = compile_scenario_from_prompt(body.prompt, model=body.model)
+            scenario = compile_scenario_from_prompt(
+                body.prompt,
+                model=body.model,
+                force_llm=bool(live_enabled and body.model),
+            )
             if body.save:
                 saved = save_custom_scenario(scenario, target_dir=save_dir, search_dirs=search_dirs)
                 return saved.model_dump(mode="json")

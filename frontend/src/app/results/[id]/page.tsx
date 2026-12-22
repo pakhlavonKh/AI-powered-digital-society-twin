@@ -65,6 +65,7 @@ export default function RunPage() {
   const { run, definition, plan, manifest, cohort } = detail.data;
   const isFreeText = definition.task.response_type === "free_text" || definition.task.options.length === 0;
   const optionLabels = Object.fromEntries(definition.task.options.map((o) => [o.id, o.label]));
+  const firstResponseError = responses.data?.items.find((r) => r.error)?.error ?? null;
   const terminal = done;
   return (
     <>
@@ -74,7 +75,18 @@ export default function RunPage() {
       <SyntheticNotice kind="responses" />
       {detail.data.is_stub ? <Notice tone="warn" title="Stub run — pipeline test only.">These answers were produced by the deterministic stub backend, not by a model. They test the pipeline and must not be read as results.</Notice> : null}
       {!detail.data.is_stub && detail.data.is_placeholder ? <Notice tone="warn" title="Simulated agent responses (Zero-cost).">The AI survey agent pipeline ran with simulated persona responses to validate behavior without incurring cloud LLM provider costs.</Notice> : null}
-      <div className="row"><RunStateBadge state={run.state} />{run.error_message ? <span className="small muted">{run.error_message}</span> : null}</div>
+      <div className="row"><RunStateBadge state={run.state} /></div>
+      {(run.state === "failed" || run.state === "completed_with_errors") && (run.error_message || firstResponseError) ? (
+        <Notice
+          tone="crit"
+          title={run.state === "failed" ? "Run failed." : "Run completed with errors."}
+        >
+          {run.error_message ?? firstResponseError}
+          {run.error_message && firstResponseError && firstResponseError !== run.error_message ? (
+            <> · First response error: {firstResponseError}</>
+          ) : null}
+        </Notice>
+      ) : null}
       <div className="tiles">
         <StatTile label="Active personas" value={fmtInt(run.personas ?? plan.active_personas)} sub={`${fmtInt(plan.eligible_records)} eligible records`} />
         <StatTile label="Completed" value={fmtInt(run.valid_responses)} sub={`of ${fmtInt(run.final_responses)} final responses`} />
@@ -110,6 +122,13 @@ export default function RunPage() {
               Executive Result Summary
             </h2>
             <Badge tone="info">Simulation Findings</Badge>
+            {textSummary.data?.generated_by === "llm" ? (
+              <Badge tone="good">LLM Summary</Badge>
+            ) : textSummary.data?.generated_by === "system" ? (
+              <Badge tone="warn">System Error Summary</Badge>
+            ) : textSummary.data?.generated_by === "deterministic" ? (
+              <Badge tone="neutral">Deterministic Summary</Badge>
+            ) : null}
           </div>
           <button
             type="button"
@@ -133,6 +152,11 @@ export default function RunPage() {
           <p className="small muted">Synthesizing result summary from citizen agent responses…</p>
         ) : textSummary.data ? (
           <>
+            {textSummary.data.llm_error ? (
+              <Notice tone="warn" title="LLM summary failed; showing deterministic fallback.">
+                {textSummary.data.llm_error}
+              </Notice>
+            ) : null}
             <div
               style={{
                 fontSize: "1.02rem",

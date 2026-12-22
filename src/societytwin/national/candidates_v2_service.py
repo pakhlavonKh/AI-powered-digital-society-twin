@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import shutil
 import sqlite3
 import time
@@ -14,7 +15,14 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scenarios.university_llm import check_university_llm_availability, resolve_university_llm_client_spec
+from scenarios.university_llm import (
+    check_university_llm_availability,
+    complete_llm_json,
+    resolve_university_llm_client_spec,
+    strip_json_fences,
+)
+
+logger = logging.getLogger(__name__)
 from societytwin.candidates.academic_v2 import AcademicConfig, enrich as enrich_academic
 from societytwin.candidates.compatibility_v2 import to_placement
 from societytwin.candidates.contracts_v2 import CandidateV2, CohortV2, PreferenceList
@@ -341,10 +349,8 @@ def _run_method_b_live_llm(
     seed: int,
     model: str | None,
 ) -> tuple[list[PreferenceList], list[dict[str, Any]], dict[str, Any]]:
-    """Run Method B shortlist + render + strict parse against configured OpenAI/Gemini LLM."""
-    from openai import OpenAI  # type: ignore
-
-    provider, model_name, api_key, base_url = resolve_university_llm_client_spec(model)
+    """Run Method B shortlist + render + strict parse against configured LLM provider."""
+    provider, model_name, _api_key, _base_url = resolve_university_llm_client_spec(model)
     started = time.perf_counter()
 
     def _eval_one(cand: CandidateV2) -> tuple[PreferenceList, dict[str, Any]]:
@@ -391,23 +397,18 @@ def _run_method_b_live_llm(
         )
         for attempt in range(2):
             try:
-                client = OpenAI(api_key=api_key, base_url=base_url) if base_url else OpenAI(api_key=api_key)
-                resp = client.chat.completions.create(
-                    model=model_name,
-                    messages=[
-                        {"role": "system", "content": strict_system},
-                        {"role": "user", "content": user},
-                    ],
-                    response_format={"type": "json_object"},
+                raw, call_in, call_out = complete_llm_json(
+                    f"{provider}/{model_name}",
+                    strict_system,
+                    user,
                     temperature=0.1,
                     max_tokens=900,
+                    request_logprobs=False,
                 )
-                usage = getattr(resp, "usage", None)
-                in_tok += int(getattr(usage, "prompt_tokens", 0) or 0)
-                out_tok += int(getattr(usage, "completion_tokens", 0) or 0)
-                raw = resp.choices[0].message.content or ""
+                in_tok += call_in
+                out_tok += call_out
                 env = parse_method_b_response(
-                    raw,
+                    strip_json_fences(raw),
                     cand,
                     selected,
                     snapshot_id,
@@ -429,6 +430,14 @@ def _run_method_b_live_llm(
                 }
             except Exception as exc:  # noqa: BLE001
                 last_err = f"{type(exc).__name__}: {str(exc)[:220]}"
+                logger.warning(
+                    "Method B live LLM candidate %s attempt %d failed (%s/%s): %s",
+                    cand.candidate_id,
+                    attempt + 1,
+                    provider,
+                    model_name,
+                    last_err,
+                )
 
         failed_env = PreferenceList(
             cohort_id=cand.cohort_id,

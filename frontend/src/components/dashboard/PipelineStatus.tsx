@@ -22,8 +22,13 @@ export function PipelineStatus({ overview: o, caps, validation, recordedComplete
 }) {
   const hasPop = o.populations.length > 0;
   const newest = o.populations.find((p) => p.population_id === o.default_population_id) ?? o.populations[0];
-  const backends = caps ? (["stub", "matraix_fake", "matraix_live"] as const).filter((k) => caps.backends[k].available) : [];
-  const backendNames = { stub: "stub (offline)", matraix_fake: "MatrAIx fake transport", matraix_live: "MatrAIx live provider" };
+  const backends = caps ? (["stub", "native_async_live", "matraix_fake", "matraix_live"] as const).filter((k) => caps.backends[k]?.available) : [];
+  const backendNames = {
+    stub: "stub (offline)",
+    native_async_live: "native async live LLM",
+    matraix_fake: "MatrAIx fake transport",
+    matraix_live: "MatrAIx live provider",
+  };
   const latest = o.latest_run;
   const stages: Stage[] = [
     {

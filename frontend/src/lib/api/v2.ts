@@ -195,13 +195,13 @@ export type ExperimentDefinition = {
     seed?: number | null;
     max_output_tokens?: number;
     temperature_scale?: number | null;
+    paraphrase_variants?: number;
   };
   execution: {
     repetitions: number;
     max_attempts: number;
     max_calls: number;
     max_cost_usd?: number | null;
-    paraphrase_variants?: number;
   };
   persona?: {
     visible_fields?: string[] | null;
@@ -427,7 +427,9 @@ export type Overview = {
   personas_used_in_completed_runs: number; latest_run: (RunView & { title: string | null }) | null;
 };
 export type Capabilities = {
-  backends: Record<"stub" | "matraix_fake" | "matraix_live", { available: boolean; reasons: string[]; note?: string }>;
+  backends: Record<"stub" | "matraix_fake" | "matraix_live", { available: boolean; reasons: string[]; note?: string }> & {
+    native_async_live?: { available: boolean; reasons: string[]; note?: string };
+  };
   university_llm?: { available: boolean; reasons: string[] };
   provider_key_present: Record<string, boolean>; max_agents_per_run: number; price_table_configured: boolean; generator_version: string;
   age_seeds?: AgeSeedStatus; max_calls_per_run?: number; max_cost_usd_per_run?: number | null;
@@ -518,6 +520,7 @@ export type ResultTextSummary = {
   total_responses: number;
   valid_responses: number;
   generated_by?: string;
+  llm_error?: string | null;
 };
 
 // ---------------------------------------------------------------- university placement & policy

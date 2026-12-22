@@ -12,9 +12,11 @@ import json
 import logging
 import os
 import re
+import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_last_llm_error = threading.local()
 
 
 def _generate_llm_result_summary(
@@ -25,16 +27,21 @@ def _generate_llm_result_summary(
     option_counts: dict[str, int] | None = None,
     shares_dict: dict[str, float] | None = None,
 ) -> dict[str, Any] | None:
-    """Generate executive summary using OpenAI if API key is configured."""
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        return None
-
+    """Generate executive summary using the configured LLM provider."""
+    _last_llm_error.value = None
     try:
-        from openai import OpenAI  # type: ignore
+        from societytwin.agents.router import default_configured_llm_model
+        from .university_llm import complete_llm_json, strip_json_fences
+    except ImportError:
+        from societytwin.agents.router import default_configured_llm_model  # type: ignore
+        from scenarios.university_llm import complete_llm_json, strip_json_fences  # type: ignore
 
-        client = OpenAI(api_key=api_key)
-
+    model = (
+        os.environ.get("SOCIETYTWIN_SUMMARY_MODEL")
+        or (definition.get("model") or {}).get("model")
+        or default_configured_llm_model()
+    )
+    try:
         title = definition.get("title") or definition.get("scenario", {}).get("title") or "Policy Simulation"
         task = definition.get("task", {})
         task_instruction = task.get("instruction", "").strip()
@@ -88,24 +95,22 @@ def _generate_llm_result_summary(
             "Return ONLY valid JSON."
         )
 
-        model = os.environ.get("SOCIETYTWIN_SUMMARY_MODEL") or "gpt-4o-mini"
-        if "/" in model:
-            model = model.split("/")[-1]
-
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": data_context},
-            ],
-            response_format={"type": "json_object"},
+        content, _, _ = complete_llm_json(
+            model,
+            system_instruction,
+            data_context,
             temperature=0.3,
+            max_tokens=1200,
         )
-        content = response.choices[0].message.content
-        if not content:
+        cleaned = strip_json_fences(content)
+        if not cleaned:
+            _last_llm_error.value = f"Empty summary response from {model}"
+            logger.warning("LLM result summary returned empty response (%s)", model)
             return None
-        parsed = json.loads(content)
+        parsed = json.loads(cleaned)
         if not parsed.get("headline") or not parsed.get("key_findings"):
+            _last_llm_error.value = f"Incomplete summary JSON from {model}"
+            logger.warning("LLM result summary missing headline/key_findings (%s)", model)
             return None
 
         return {
@@ -116,8 +121,10 @@ def _generate_llm_result_summary(
             "representative_quotes": list(parsed.get("representative_quotes", [])),
             "generated_by": "llm",
         }
-    except Exception as exc:
-        logger.debug("LLM result summary generation bypassed: %s", exc)
+    except Exception as exc:  # noqa: BLE001
+        err_msg = f"{type(exc).__name__}: {exc}"[:320]
+        _last_llm_error.value = err_msg
+        logger.warning("LLM result summary generation failed (%s): %s", model, err_msg)
         return None
 
 
@@ -176,8 +183,8 @@ def generate_result_text_summary(
             "key_findings": [
                 f"Total attempted personas: {total_responses}",
                 f"Valid responses: 0 (100% failure rate)",
-                "Failure cause: Model provider authentication failure (HTTP 401) or runtime exception.",
-                "Remediation: Verify your API key in experiments/matraix_simulation/.env or switch to offline mock mode.",
+                f"Failure cause: {error_sample or 'Model provider or runtime exception.'}",
+                "Remediation: Check the reported error, verify API credentials/model in .env (OPENAI_API_KEY, GEMINI_API_KEY, or ANTHROPIC_API_KEY), or switch to offline mock mode.",
             ],
             "summary_markdown": (
                 f"# Execution Incomplete: {title}\n\n"
@@ -185,7 +192,7 @@ def generate_result_text_summary(
                 f"> **0 of {total_responses} agent responses completed successfully.**\n\n"
                 f"**Details:** {error_sample or 'All persona requests returned backend errors.'}\n\n"
                 "### Next Steps\n"
-                "1. Verify your API credentials in `.env` (ensure active OpenAI / provider key with credit).\n"
+                "1. Inspect the error message above and verify provider credentials/model in `.env` (`OPENAI_API_KEY`, `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY`).\n"
                 "2. Alternatively, run with mock execution (offline mode) to test without cloud API charges."
             ),
             "representative_quotes": [],
@@ -227,7 +234,9 @@ def generate_result_text_summary(
     is_live = transport == "live" and backend != "stub"
     opt_in = os.environ.get("SOCIETYTWIN_ALLOW_LLM_SUMMARY", "0") in ("1", "true", "True")
 
+    llm_error: str | None = None
     if is_live and (allow_llm or opt_in):
+        _last_llm_error.value = None
         llm_res = _generate_llm_result_summary(
             definition=definition,
             valid_responses=valid_responses,
@@ -243,6 +252,7 @@ def generate_result_text_summary(
                 "valid_responses": total_valid,
             })
             return llm_res
+        llm_error = getattr(_last_llm_error, "value", None)
 
     # 3. Deterministic template fallback
     key_findings: list[str] = []
@@ -372,7 +382,7 @@ def generate_result_text_summary(
 
         summary_markdown = "\n".join(md_lines)
 
-    return {
+    result = {
         "title": title,
         "headline": headline,
         "key_findings": key_findings,
@@ -383,6 +393,9 @@ def generate_result_text_summary(
         "valid_responses": total_valid,
         "generated_by": "deterministic",
     }
+    if llm_error:
+        result["llm_error"] = llm_error
+    return result
 
 
 def summarize_placement_result(result: Any) -> dict[str, Any]:

@@ -621,50 +621,100 @@ def compile_scenario_from_prompt_heuristic(prompt: str) -> ScenarioConfig:
     )
 
 
-def compile_scenario_with_llm(prompt: str, model: str | None = None) -> ScenarioConfig | None:
-    """Compile scenario using an LLM provider if credentials are available and live execution is enabled."""
-    if os.environ.get("SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM", "").lower() not in ("1", "true", "yes"):
-        return None
-
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        return None
+def _compile_scenario_with_llm_result(
+    prompt: str,
+    model: str | None = None,
+    *,
+    force_enable: bool = False,
+) -> tuple[ScenarioConfig | None, str | None]:
+    """Compile scenario using the configured LLM provider, returning (scenario, error)."""
+    env_enabled = os.environ.get("SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM", "").strip().lower() in ("1", "true", "yes", "on")
+    if not force_enable and not env_enabled:
+        return None, None
 
     try:
-        from openai import OpenAI  # type: ignore
+        from societytwin.agents.router import default_configured_llm_model
+        from societytwin.national import geography as geo
+        from .university_llm import complete_llm_json, strip_json_fences
+    except ImportError:
+        from societytwin.agents.router import default_configured_llm_model  # type: ignore
+        from societytwin.national import geography as geo  # type: ignore
+        from scenarios.university_llm import complete_llm_json, strip_json_fences  # type: ignore
 
-        client = OpenAI(api_key=api_key)
+    selected_model = (model or "").strip() or default_configured_llm_model()
+    try:
         system_instruction = (
             "You are an expert public policy analyst and survey methodologist for Türkiye. "
-            "Convert the user's policy query into a strictly valid ScenarioConfig JSON object. "
-            "Rules:\n"
-            "- scenario_id must match ^[a-z][a-z0-9_]{1,63}$\n"
-            "- location province_code must be a 2-digit string (e.g. '06' for Ankara, '34' for Istanbul)\n"
-            "- policy must include category, type, and parameters\n"
-            "- target_population must include minimum_age, adult_only, province_codes\n"
-            "- questions must have at least 1 single_choice question with 2 to 5 options having unique alphanumeric IDs and human labels.\n"
+            "Convert the user's policy query into a strictly valid ScenarioConfig JSON object "
+            "with NO extra keys outside the schema below.\n"
+            "Exact schema:\n"
+            "- scenario_id: string matching ^[a-z][a-z0-9_]{1,63}$\n"
+            "- version: '1.0.0'\n"
+            "- name: short string (3-160 chars)\n"
+            "- description: narrative string (10-5000 chars)\n"
+            "- location: {'province_code': '06', 'province_name': 'Ankara'} (2-digit TÜİK code, exact name)\n"
+            "- metadata: {'hypothetical': true, 'source_note': '...', 'author': 'LLM Prompt Compiler'}\n"
+            "- policy: {'category': '...', 'type': '...', 'parameters': {'currency': 'TL', 'policy_summary': '...', "
+            "optional 'baseline_fare', 'new_fare', 'increase_percentage' (consistent if all 3 present)}}\n"
+            "- target_population: {'minimum_age': 18, 'adult_only': true, 'province_codes': ['06']}\n"
+            "- questions: array (min 1) of {'id': 'q1', 'text': '...', 'type': 'single_choice', "
+            "'options': [{'id': 'opt_a', 'label': '...'}, ... (2-5 unique ^[a-z][a-z0-9_]{1,63}$ ids)], "
+            "'ask_rationale': true} (or type 'free_text' with options []).\n"
             "- Return ONLY valid JSON."
         )
 
-        model_name = model or "gpt-4o-mini"
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=[
-                {"role": "system", "content": system_instruction},
-                {"role": "user", "content": prompt},
-            ],
-            response_format={"type": "json_object"},
+        content, _, _ = complete_llm_json(
+            selected_model,
+            system_instruction,
+            prompt,
             temperature=0.2,
+            max_tokens=900,
         )
-        content = response.choices[0].message.content
-        if not content:
-            return None
+        cleaned = strip_json_fences(content)
+        if not cleaned:
+            err = f"Empty response from {selected_model}"
+            logger.warning("LLM scenario compilation returned empty response (%s)", selected_model)
+            return None, err
 
-        data = json.loads(content)
-        return ScenarioConfig.model_validate(data)
-    except Exception as exc:
-        logger.warning("LLM scenario compilation encountered an issue, falling back to heuristic: %s", exc)
-        return None
+        data = json.loads(cleaned)
+        if not isinstance(data, dict):
+            err = f"Expected JSON object from {selected_model}"
+            logger.warning("LLM scenario compilation returned non-object JSON (%s)", selected_model)
+            return None, err
+
+        data.setdefault("version", "1.0.0")
+        loc = data.get("location")
+        if isinstance(loc, dict) and loc.get("province_code") and not loc.get("province_name"):
+            try:
+                loc["province_name"] = geo.province(loc["province_code"]).name
+            except ValueError:
+                pass
+        meta = data.get("metadata")
+        if isinstance(meta, dict):
+            meta.setdefault("hypothetical", True)
+            meta.setdefault("author", f"LLM Prompt Compiler ({selected_model})")
+        else:
+            data["metadata"] = {"hypothetical": True, "author": f"LLM Prompt Compiler ({selected_model})"}
+        return ScenarioConfig.model_validate(data), None
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+        logger.warning(
+            "LLM scenario compilation failed (%s), falling back to heuristic: %s",
+            selected_model,
+            err,
+        )
+        return None, err
+
+
+def compile_scenario_with_llm(
+    prompt: str,
+    model: str | None = None,
+    *,
+    force_enable: bool = False,
+) -> ScenarioConfig | None:
+    """Compile scenario using an LLM provider if credentials are available and live execution is enabled."""
+    compiled, _ = _compile_scenario_with_llm_result(prompt, model=model, force_enable=force_enable)
+    return compiled
 
 
 _CONFIDENCE_MATRIX: dict[str, dict[str, Any]] = {
@@ -769,10 +819,28 @@ def _attach_confidence_assessment(scenario: ScenarioConfig) -> ScenarioConfig:
     return scenario.model_copy(update={"policy": policy})
 
 
+def _set_compiler_metadata(
+    scenario: ScenarioConfig,
+    source: str,
+    compiler_error: str | None = None,
+) -> ScenarioConfig:
+    custom = dict(scenario.policy.parameters.custom_details)
+    custom["compiler_source"] = source
+    if compiler_error:
+        custom["compiler_error"] = compiler_error[:320]
+    else:
+        custom.pop("compiler_error", None)
+    params = scenario.policy.parameters.model_copy(update={"custom_details": custom})
+    policy = scenario.policy.model_copy(update={"parameters": params})
+    return scenario.model_copy(update={"policy": policy})
+
+
 def compile_scenario_from_prompt(
     prompt: str,
     model: str | None = None,
     force_heuristic: bool = False,
+    *,
+    force_llm: bool = False,
 ) -> ScenarioConfig:
     """Main entrypoint: compiles a natural language prompt into a validated ScenarioConfig.
 
@@ -783,6 +851,7 @@ def compile_scenario_from_prompt(
         prompt: Natural language policy prompt.
         model: Optional LLM model identifier.
         force_heuristic: If True, bypasses LLM calls and uses deterministic parsing.
+        force_llm: If True, attempts live LLM compilation even without SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM.
 
     Returns:
         Validated ScenarioConfig ready for catalog saving or experiment execution.
@@ -791,12 +860,15 @@ def compile_scenario_from_prompt(
     if len(clean_prompt) < 3:
         raise ValueError("Prompt must be at least 3 characters long.")
 
+    llm_err: str | None = None
     if not force_heuristic:
-        compiled = compile_scenario_with_llm(clean_prompt, model=model)
+        compiled, llm_err = _compile_scenario_with_llm_result(clean_prompt, model=model, force_enable=force_llm)
         if compiled is not None:
-            return _attach_confidence_assessment(compiled)
+            return _attach_confidence_assessment(_set_compiler_metadata(compiled, "llm"))
 
-    return _attach_confidence_assessment(compile_scenario_from_prompt_heuristic(clean_prompt))
+    return _attach_confidence_assessment(
+        _set_compiler_metadata(compile_scenario_from_prompt_heuristic(clean_prompt), "heuristic", llm_err)
+    )
 
 
 def compile_university_query(

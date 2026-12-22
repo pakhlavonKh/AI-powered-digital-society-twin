@@ -7,12 +7,15 @@ Flow: controls -> population (generate/load) -> cohort definition -> cohort samp
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
 from pathlib import Path
 
 from societytwin.common import canonical_hash, new_id, redact, sha256_bytes, utc_now
+
+logger = logging.getLogger(__name__)
 from societytwin.agents.baselines import compare_three_engines
 from societytwin.agents.router import NativeRouterBackend, render_paraphrased_prompts
 from societytwin.enrichment.socioeconomic import (
@@ -795,6 +798,11 @@ class NationalService:
                 cost, cost_basis = 0.0, "No provider calls (MatrAIx fake transport)."
                 warnings.append("MatrAIx fake transport: answers are MatrAIx's schema-valid placeholders, identical for every persona.")
         else:
+            model_raw = (d.model.model or "").strip().lower()
+            prefix = model_raw.split("/", 1)[0] if "/" in model_raw else ""
+            is_local_model = prefix in ("vllm", "ollama") or (
+                not prefix and model_raw.startswith(("qwen", "llama", "mistral"))
+            )
             price = prices.get(d.model.model or "")
             if price:
                 cost = (tokens_in * d.execution.repetitions * price["input_per_mtok"]
@@ -804,6 +812,8 @@ class NationalService:
                 if d.execution.max_cost_usd is not None and cost > d.execution.max_cost_usd:
                     block("cost_cap_exceeded",
                           f"Estimated upper-bound cost (${cost:.4f}) exceeds max_cost_usd (${d.execution.max_cost_usd:.4f}).")
+            elif is_local_model:
+                cost, cost_basis = 0.0, "Local model endpoint (vLLM/Ollama); no external provider charge."
             else:
                 cost, cost_basis = None, "Unknown: no verified price for this model is configured (SOCIETYTWIN_MODEL_PRICES)."
                 if d.execution.max_cost_usd is not None:
@@ -815,6 +825,9 @@ class NationalService:
                           "SOCIETYTWIN_MODEL_PRICES, or opt in explicitly with SOCIETYTWIN_ALLOW_UNPRICED_LIVE=1.")
                 else:
                     warnings.append("No cost cap and no price table: the provider cost of this run is unknown in advance.")
+            if backend == "native_async" and prefix and prefix not in ("openai", "gemini", "google", "anthropic", "vllm", "ollama"):
+                block("unsupported_provider",
+                      f"Unsupported provider '{prefix}' for native_async backend. Use openai/, gemini/, google/, anthropic/, vllm/, or ollama/.")
             installation_cap = self.settings.max_cost_usd_per_run
             if installation_cap is not None:
                 if cost is None:
@@ -936,6 +949,7 @@ class NationalService:
             with self._run_lock:
                 self._execute(run)
         except Exception as exc:  # noqa: BLE001 - every failure is recorded on the run
+            logger.exception("Experiment run %s failed", run_id)
             self.db.finish(run_id, "failed", None, "run_error", redact(f"{type(exc).__name__}: {getattr(exc, 'message', exc)}", max_length=600))
 
     def _execute(self, run: dict) -> None:
@@ -1232,11 +1246,18 @@ class NationalService:
         if not status["available"]:
             live_reasons.extend(status["reasons"])
         keys = {p: any(os.environ.get(n) for n in provider_env_names(f"{p}/x")) for p in ("anthropic", "openai", "gemini")}
+        has_local = any(os.environ.get(k, "").strip() for k in ("VLLM_BASE_URL", "OLLAMA_BASE_URL"))
+        native_live_reasons = []
+        if not self.settings.live_execution_enabled:
+            native_live_reasons.append("Disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not set).")
+        if not (any(keys.values()) or has_local):
+            native_live_reasons.append("No provider key or local LLM endpoint (VLLM_BASE_URL / OLLAMA_BASE_URL) in the server environment.")
         uni_llm_ok, uni_llm_reason = check_university_llm_availability(
             live_execution_enabled=self.settings.live_execution_enabled,
-            model="gemini/gemini-2.5-flash" if (keys.get("gemini") and not keys.get("openai")) else "openai/gpt-4o-mini",
+            model=None,
         )
         return {"backends": {"stub": {"available": True, "reasons": [], "note": STUB_NOTICE},
+                             "native_async_live": {"available": not native_live_reasons, "reasons": native_live_reasons},
                              "matraix_fake": {"available": status["available"], "reasons": status["reasons"]},
                              "matraix_live": {"available": not live_reasons and any(keys.values()), "reasons": live_reasons
                                               + ([] if any(keys.values()) else ["No provider key in the server environment."])}},

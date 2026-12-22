@@ -20,6 +20,7 @@ from societytwin.agents.multi_model import (
     QLoRAAgent,
     RuleAgent,
 )
+from societytwin.agents.router import default_configured_llm_model
 from societytwin.common import canonical_hash, new_id, utc_now
 from societytwin.config import Settings
 from societytwin.enrichment.socioeconomic import (
@@ -370,7 +371,7 @@ def build_lab_agents(settings: Settings | None = None) -> dict[str, BehavioralAg
     )
     allow_live = bool(settings.live_execution_enabled) if settings else False
     agents["foundation_llm_v1"] = FoundationLLMAgent(
-        model="openai/gpt-4o-mini",
+        model=default_configured_llm_model(),
         agent_id="foundation_llm_v1",
         allow_live=allow_live,
     )

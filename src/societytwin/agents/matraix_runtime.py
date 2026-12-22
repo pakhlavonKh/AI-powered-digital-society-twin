@@ -188,12 +188,16 @@ class MatraixRuntime:
             "MATRAIX_ROOT": str(root),
         }
         if os.name == "nt":
-            # Windows ignores HOME for expanduser; keep caches/temp files managed.
+            # Windows ignores HOME for expanduser; keep caches/temp files managed and preserve System32/TLS vars.
             env.update(USERPROFILE=str(self.settings.runtime_home),
                        TEMP=str(self.settings.runtime_home), TMP=str(self.settings.runtime_home))
             if "SystemRoot" in os.environ:
-                # Required for Winsock/asyncio even in an offline child.
-                env["SystemRoot"] = os.environ["SystemRoot"]
+                sys_root = os.environ["SystemRoot"]
+                env["SystemRoot"] = sys_root
+                env["PATH"] = f"{sys_root}\\System32;{sys_root}"
+            for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+                if os.environ.get(key):
+                    env[key] = os.environ[key]
         if not allow_network:
             for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
                 env[name] = CLOSED_PROXY

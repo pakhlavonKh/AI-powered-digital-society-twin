@@ -20,7 +20,7 @@ import { fmtInt } from "@/lib/format";
 const LLM_MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
-  "gemini/gemini-2.5-flash",
+  "gemini/gemini-3.5-flash-lite",
 ];
 
 function formatErr(err: unknown): string {
@@ -51,7 +51,7 @@ function fmtTry(v: unknown): string {
 function defaultLiveModel(caps?: Capabilities): string {
   const keys = caps?.provider_key_present ?? {};
   if (keys.openai) return "openai/gpt-4o-mini";
-  if (keys.gemini || keys.google) return "gemini/gemini-2.5-flash";
+  if (keys.gemini || keys.google) return "gemini/gemini-3.5-flash-lite";
   return "openai/gpt-4o-mini";
 }
 

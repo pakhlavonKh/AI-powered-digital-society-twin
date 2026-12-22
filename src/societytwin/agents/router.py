@@ -1,10 +1,11 @@
-"""Native async LLM inference router supporting OpenAI, Gemini, vLLM, Ollama, logprobs, and SQLite caching."""
+"""Native async LLM inference router supporting OpenAI, Gemini, Anthropic, vLLM, Ollama, logprobs, and SQLite caching."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -23,7 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from societytwin.common import canonical_hash, redact, utc_now
 from societytwin.uncertainty.calibration import softmax
 
+logger = logging.getLogger(__name__)
 ROUTER_VERSION = "native-async-router-1.0"
+_RETRYABLE_STATUS_CODES = frozenset({429, 503, 504, 529})
 
 
 class BehaviorFrame(BaseModel):
@@ -64,9 +67,62 @@ def render_paraphrased_prompts(
     ]
 
 
+def default_configured_llm_model() -> str:
+    """Return the default provider/model string matching configured environment credentials."""
+    if os.environ.get("OPENAI_API_KEY", "").strip():
+        return "openai/gpt-4o-mini"
+    if (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip():
+        return "gemini/gemini-3.5-flash-lite"
+    if (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY") or "").strip():
+        return "anthropic/claude-sonnet-4-5"
+    if os.environ.get("VLLM_BASE_URL", "").strip():
+        return "vllm/Qwen2.5-7B-Instruct"
+    if os.environ.get("OLLAMA_BASE_URL", "").strip():
+        return "ollama/qwen2.5:7b"
+    return "openai/gpt-4o-mini"
+
+
+def _is_reasoning_model(model_name: str) -> bool:
+    low = model_name.lower()
+    return low.startswith(("o1", "o3", "o4", "gpt-5"))
+
+
+def _extract_http_error_detail(resp: httpx.Response) -> str:
+    detail = ""
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                detail = str(err.get("message") or err.get("status") or err)
+            elif err:
+                detail = str(err)
+            elif body.get("message"):
+                detail = str(body["message"])
+            elif body.get("detail"):
+                detail = str(body["detail"])
+            else:
+                detail = json.dumps(body, ensure_ascii=False)
+        else:
+            detail = str(body)
+    except Exception:  # noqa: BLE001
+        detail = resp.text or resp.reason_phrase or ""
+    return redact(" ".join(detail.split()), max_length=320)
+
+
+def _retry_delay_seconds(resp: httpx.Response, attempt: int) -> float:
+    raw = resp.headers.get("Retry-After")
+    if raw:
+        try:
+            return max(0.1, min(6.0, float(raw.strip())))
+        except ValueError:
+            pass
+    return min(6.0, 0.5 * (2**attempt))
+
+
 def resolve_provider_endpoint(model: str | None = None) -> tuple[str, str, str, str]:
-    """Resolve (provider, model_name, api_key, base_url) for OpenAI, Gemini, vLLM, or Ollama."""
-    raw = (model or "openai/gpt-4o-mini").strip()
+    """Resolve (provider, model_name, api_key, base_url) for OpenAI, Gemini, Anthropic, vLLM, or Ollama."""
+    raw = (model or default_configured_llm_model()).strip()
     if "/" in raw:
         provider, _, model_name = raw.partition("/")
         provider = provider.lower().strip()
@@ -75,11 +131,16 @@ def resolve_provider_endpoint(model: str | None = None) -> tuple[str, str, str, 
         low = raw.lower()
         if low.startswith("gemini"):
             provider = "gemini"
+        elif low.startswith("claude"):
+            provider = "anthropic"
         elif low.startswith(("qwen", "llama", "mistral")):
             provider = "vllm"
         else:
             provider = "openai"
         model_name = raw
+
+    if provider == "google":
+        provider = "gemini"
 
     if not model_name:
         raise ValueError("Model name cannot be empty.")
@@ -94,9 +155,16 @@ def resolve_provider_endpoint(model: str | None = None) -> tuple[str, str, str, 
         return provider, model_name, api_key, base_url
     if provider == "gemini":
         api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+        base_url = (os.environ.get("GEMINI_API_BASE") or "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/")
         if not api_key:
             raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY is not configured.")
-        return provider, model_name, api_key, "https://generativelanguage.googleapis.com/v1beta/openai"
+        return provider, model_name, api_key, base_url
+    if provider == "anthropic":
+        api_key = (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY") or "").strip()
+        base_url = (os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com/v1").rstrip("/")
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY is not configured.")
+        return provider, model_name, api_key, base_url
     if provider == "openai":
         api_key = os.environ.get("OPENAI_API_KEY", "").strip()
         base_url = (os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
@@ -262,14 +330,24 @@ def _parse_behavior_frame(
     elif opt_probs and payload.get("choice") in opt_probs:
         conf = opt_probs[str(payload["choice"])]
 
+    def _coerce_opt_str(value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False)
+        return str(value)
+
     try:
+        ans_raw = payload.get("answer") or payload.get("text") or payload.get("response")
         frame = BehaviorFrame(
             choice=payload.get("choice"),
-            answer=payload.get("answer") or payload.get("text"),
-            other_text=payload.get("other_text"),
-            rationale=payload.get("rationale"),
+            answer=_coerce_opt_str(ans_raw),
+            other_text=_coerce_opt_str(payload.get("other_text")),
+            rationale=_coerce_opt_str(payload.get("rationale")),
             confidence=conf,
-            uncertainty_reason=payload.get("uncertainty_reason"),
+            uncertainty_reason=_coerce_opt_str(payload.get("uncertainty_reason")),
             option_logprobs=opt_lp,
             option_probs=opt_probs,
             paraphrase_index=paraphrase_index,
@@ -291,7 +369,7 @@ class NativeAsyncRouter:
         temperature: float = 0.0,
         seed: int | None = 42,
         max_output_tokens: int = 512,
-        max_concurrency: int = 16,
+        max_concurrency: int = 6,
         max_cost_usd: float | None = None,
         timeout_seconds: float = 45.0,
         temperature_scale: float = 1.0,
@@ -383,35 +461,163 @@ class NativeAsyncRouter:
                 "_provider_call": False,
             }
 
-        payload: dict[str, Any] = {
-            "model": self.model.split("/", 1)[-1] if "/" in self.model else self.model,
-            "messages": [
-                {"role": "system", "content": req.system},
-                {"role": "user", "content": req.user},
-            ],
-            "temperature": self.temperature,
-            "max_tokens": self.max_output_tokens,
-            "response_format": {"type": "json_object"},
-            "logprobs": True,
-            "top_logprobs": 5,
-        }
-        if self.seed is not None:
-            payload["seed"] = self.seed + req.draw_index
-
         if self.async_transport is not None:
+            payload: dict[str, Any] = {
+                "model": self.model.split("/", 1)[-1] if "/" in self.model else self.model,
+                "messages": [
+                    {"role": "system", "content": req.system},
+                    {"role": "user", "content": req.user},
+                ],
+                "temperature": self.temperature,
+                "max_tokens": self.max_output_tokens,
+                "response_format": {"type": "json_object"},
+                "logprobs": True,
+                "top_logprobs": 5,
+            }
+            if self.seed is not None:
+                payload["seed"] = self.seed + req.draw_index
             out = await self.async_transport(payload)
             out.setdefault("_provider_call", True)
             return out
 
-        _, model_name, api_key, base_url = resolve_provider_endpoint(self.model)
-        payload["model"] = model_name
+        provider, model_name, api_key, base_url = resolve_provider_endpoint(self.model)
         assert client is not None
-        resp = await client.post(
-            f"{base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json=payload,
-        )
-        resp.raise_for_status()
+
+        if provider == "anthropic":
+            url = f"{base_url}/messages"
+            headers = {
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            }
+            anthropic_payload: dict[str, Any] = {
+                "model": model_name,
+                "max_tokens": self.max_output_tokens,
+                "system": f"{req.system}\n\nReturn ONLY a valid JSON object.",
+                "messages": [{"role": "user", "content": req.user}],
+                "temperature": self.temperature,
+            }
+            transient_attempts = 0
+            while True:
+                resp = await client.post(url, headers=headers, json=anthropic_payload)
+                if resp.status_code in _RETRYABLE_STATUS_CODES and transient_attempts < 2:
+                    delay = _retry_delay_seconds(resp, transient_attempts)
+                    transient_attempts += 1
+                    logger.warning(
+                        "LLM API transient HTTP %s from %s/%s; retrying in %.1fs (attempt %d/2)",
+                        resp.status_code,
+                        provider,
+                        model_name,
+                        delay,
+                        transient_attempts,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                if resp.status_code >= 400:
+                    detail = _extract_http_error_detail(resp)
+                    logger.warning(
+                        "LLM API error (HTTP %s) from %s/%s: %s",
+                        resp.status_code,
+                        provider,
+                        model_name,
+                        detail,
+                    )
+                    raise RuntimeError(f"LLM API error (HTTP {resp.status_code}) from {provider}/{model_name}: {detail}")
+                break
+            body = resp.json()
+            blocks = body.get("content") or []
+            text = "\n".join(
+                str(b.get("text", ""))
+                for b in blocks
+                if isinstance(b, dict) and b.get("type") == "text"
+            ).strip()
+            usage = body.get("usage") or {}
+            return {
+                "choices": [{"message": {"content": text}, "logprobs": None}],
+                "usage": {
+                    "prompt_tokens": usage.get("input_tokens"),
+                    "completion_tokens": usage.get("output_tokens"),
+                },
+                "_provider_call": True,
+            }
+
+        is_reasoning = _is_reasoning_model(model_name)
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": req.system},
+                {"role": "user", "content": req.user},
+            ],
+            "response_format": {"type": "json_object"},
+        }
+        if is_reasoning:
+            payload["max_completion_tokens"] = self.max_output_tokens
+        else:
+            payload["temperature"] = self.temperature
+            payload["max_tokens"] = self.max_output_tokens
+        if provider in ("openai", "vllm") and not is_reasoning:
+            payload["logprobs"] = True
+            payload["top_logprobs"] = 5
+        if self.seed is not None and provider in ("openai", "vllm", "ollama"):
+            payload["seed"] = self.seed + req.draw_index
+
+        url = f"{base_url}/chat/completions"
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        transient_attempts = 0
+        param_retried = False
+        while True:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code in _RETRYABLE_STATUS_CODES and transient_attempts < 2:
+                delay = _retry_delay_seconds(resp, transient_attempts)
+                transient_attempts += 1
+                logger.warning(
+                    "LLM API transient HTTP %s from %s/%s; retrying in %.1fs (attempt %d/2)",
+                    resp.status_code,
+                    provider,
+                    model_name,
+                    delay,
+                    transient_attempts,
+                )
+                await asyncio.sleep(delay)
+                continue
+            if resp.status_code == 400 and not param_retried:
+                detail = _extract_http_error_detail(resp)
+                detail_low = detail.lower()
+                stripped: list[str] = []
+                if "logprobs" in detail_low or "top_logprobs" in detail_low:
+                    for key in ("logprobs", "top_logprobs"):
+                        if key in payload:
+                            payload.pop(key)
+                            stripped.append(key)
+                if "seed" in detail_low and "seed" in payload:
+                    payload.pop("seed")
+                    stripped.append("seed")
+                if "temperature" in detail_low and "temperature" in payload:
+                    payload.pop("temperature")
+                    stripped.append("temperature")
+                if "response_format" in detail_low and "response_format" in payload:
+                    payload.pop("response_format")
+                    stripped.append("response_format")
+                if "max_completion_tokens" in detail_low and "max_tokens" in payload:
+                    payload["max_completion_tokens"] = payload.pop("max_tokens")
+                    stripped.append("max_tokens->max_completion_tokens")
+                if stripped:
+                    param_retried = True
+                    logger.warning(
+                        "LLM API HTTP 400 from %s/%s (%s); retrying once adjusting %s",
+                        provider,
+                        model_name,
+                        detail,
+                        ", ".join(stripped),
+                    )
+                    continue
+                logger.warning("LLM API error (HTTP 400) from %s/%s: %s", provider, model_name, detail)
+                raise RuntimeError(f"LLM API error (HTTP 400) from {provider}/{model_name}: {detail}")
+            if resp.status_code >= 400:
+                detail = _extract_http_error_detail(resp)
+                logger.warning("LLM API error (HTTP %s) from %s/%s: %s", resp.status_code, provider, model_name, detail)
+                raise RuntimeError(f"LLM API error (HTTP {resp.status_code}) from {provider}/{model_name}: {detail}")
+            break
         data = resp.json()
         data.setdefault("_provider_call", True)
         return data
@@ -435,7 +641,7 @@ class NativeAsyncRouter:
                         paraphrase_index=req.paraphrase_index,
                         draw_index=req.draw_index,
                     )
-                    if frame is not None and err is None:
+                    if frame is not None and err is None and (not req.option_ids or frame.choice in req.option_ids):
                         return RouterResponse(
                             key=req.key,
                             ok=True,
@@ -466,6 +672,8 @@ class NativeAsyncRouter:
                 try:
                     raw = await self._call_provider(client, req)
                 except Exception as exc:  # noqa: BLE001
+                    err_msg = redact(f"{type(exc).__name__}: {exc}", max_length=400)
+                    logger.warning("NativeAsyncRouter request %s failed (%s): %s", req.key, self.model, err_msg)
                     return RouterResponse(
                         key=req.key,
                         ok=False,
@@ -473,7 +681,7 @@ class NativeAsyncRouter:
                         frame=None,
                         provider_call=self.transport == "live",
                         latency_ms=round((time.perf_counter() - started) * 1000.0, 3),
-                        error=redact(f"{type(exc).__name__}: {exc}", max_length=400),
+                        error=err_msg,
                         error_kind="backend",
                     )
 
@@ -501,6 +709,7 @@ class NativeAsyncRouter:
                 draw_index=req.draw_index,
             )
             if frame is None:
+                logger.warning("NativeAsyncRouter request %s parse failed (%s): %s", req.key, self.model, parse_err)
                 return RouterResponse(
                     key=req.key,
                     ok=False,
@@ -515,7 +724,7 @@ class NativeAsyncRouter:
                     error_kind="invalid_output",
                 )
 
-            if self.cache is not None:
+            if self.cache is not None and (not req.option_ids or frame.choice in req.option_ids):
                 self.cache.put(
                     ck,
                     {

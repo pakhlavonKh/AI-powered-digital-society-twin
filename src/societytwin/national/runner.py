@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass, field
@@ -28,6 +29,8 @@ import yaml
 
 from societytwin.common import canonical_hash, redact, sha256_bytes, utc_now
 from societytwin.national.experiments import ExperimentDefinition, parse_response
+
+logger = logging.getLogger(__name__)
 
 RUNNER_VERSION = "national-runner-1.0"
 MAX_RAW_CHARS = 4000
@@ -273,6 +276,7 @@ def execute(definition: ExperimentDefinition, requests: list[CallRequest], backe
         try:
             results = backend.run(batch)
         except Exception as exc:  # noqa: BLE001 - a backend crash fails these calls, it does not abort the run record
+            logger.warning("Runner backend %s failed on attempt %d: %s", backend.name, attempt, exc)
             outcome.errors.append(redact(f"{type(exc).__name__}: {exc}", max_length=500))
             results = [CallResult(None, False, error=str(exc)[:300], error_kind="backend", attempted=False) for _ in batch]
         retry = []
@@ -335,4 +339,16 @@ def provider_env_names(model: str | None) -> list[str]:
 
 
 def credentials_for(model: str | None) -> dict:
-    return {n: os.environ[n] for n in provider_env_names(model) if os.environ.get(n)}
+    creds = {n: os.environ[n] for n in provider_env_names(model) if os.environ.get(n)}
+    if not creds:
+        return creds
+    prefix = (model or "/").split("/", 1)[0].lower()
+    base_env = {
+        "openai": "OPENAI_BASE_URL",
+        "gemini": "GEMINI_API_BASE",
+        "google": "GEMINI_API_BASE",
+        "anthropic": "ANTHROPIC_BASE_URL",
+    }.get(prefix)
+    if base_env and os.environ.get(base_env, "").strip():
+        creds[base_env] = os.environ[base_env].strip()
+    return creds

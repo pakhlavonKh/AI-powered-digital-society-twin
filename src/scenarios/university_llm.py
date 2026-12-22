@@ -3,18 +3,28 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+import httpx
+
+from societytwin.agents.router import (
+    _extract_http_error_detail,
+    _is_reasoning_model,
+    default_configured_llm_model,
+)
 from societytwin.national.rng import Stream
 
 from .placement.eligibility import compute_candidate_program_financials
 from .placement.models import CandidateRecord, ProgramOffering
 from .schema import UniversityPolicyIntervention
 from .university_query import UniversityQuerySpec
+
+logger = logging.getLogger(__name__)
 
 PLACEMENT_ACTIONS = (
     "apply_target_first_choice",
@@ -33,9 +43,30 @@ TARGET_POSITIVE_PLACEMENT = {"apply_target_first_choice", "list_target_as_option
 TARGET_POSITIVE_RETENTION = {"enroll_full_load", "enroll_reduced_load"}
 
 
+def strip_json_fences(text: str) -> str:
+    """Strip surrounding Markdown code fences from a JSON response string."""
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        cleaned = "\n".join(
+            lines[1:-1] if len(lines) >= 2 and lines[-1].strip() == "```" else lines[1:]
+        ).strip()
+    return cleaned
+
+
+def _should_retry_without_logprobs(exc: Exception) -> bool:
+    if isinstance(exc, TypeError):
+        return True
+    status = getattr(exc, "status_code", None)
+    msg = str(exc).lower()
+    if status == 400 and ("logprobs" in msg or "top_logprobs" in msg):
+        return True
+    return "badrequest" in type(exc).__name__.lower() and ("logprobs" in msg or "top_logprobs" in msg)
+
+
 def resolve_university_llm_client_spec(model: str | None = None) -> tuple[str, str, str, str | None]:
     """Return (provider, model_name, api_key, base_url) or raise ValueError if unavailable."""
-    raw = (model or "openai/gpt-4o-mini").strip()
+    raw = (model or default_configured_llm_model()).strip()
     if "/" in raw:
         provider, _, model_name = raw.partition("/")
         provider = provider.lower().strip()
@@ -49,6 +80,9 @@ def resolve_university_llm_client_spec(model: str | None = None) -> tuple[str, s
         else:
             provider = "openai"
         model_name = raw
+
+    if provider == "google":
+        provider = "gemini"
 
     if not model_name:
         raise ValueError("LLM model name cannot be empty.")
@@ -64,7 +98,17 @@ def resolve_university_llm_client_spec(model: str | None = None) -> tuple[str, s
         api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
         if not api_key:
             raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY is not configured on the server.")
-        return provider, model_name, api_key, "https://generativelanguage.googleapis.com/v1beta/openai/"
+        base_url = (
+            os.environ.get("GEMINI_API_BASE") or "https://generativelanguage.googleapis.com/v1beta/openai/"
+        ).strip()
+        return provider, model_name, api_key, base_url
+
+    if provider == "anthropic":
+        api_key = (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_API_KEY") or "").strip()
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY is not configured on the server.")
+        base_url = (os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com/v1").rstrip("/")
+        return provider, model_name, api_key, base_url
 
     if provider == "vllm":
         base_url = (os.environ.get("VLLM_BASE_URL") or "http://localhost:8000/v1").rstrip("/")
@@ -78,8 +122,142 @@ def resolve_university_llm_client_spec(model: str | None = None) -> tuple[str, s
 
     raise ValueError(
         f"Provider '{provider}' is not supported for University Sim LLM execution. "
-        "Select OpenAI (openai/gpt-4o-mini), Gemini (gemini/gemini-2.5-flash), vLLM (vllm/...), or Ollama (ollama/...)."
+        "Select OpenAI (openai/gpt-4o-mini), Gemini (gemini/gemini-3.5-flash-lite), "
+        "Anthropic (anthropic/claude-sonnet-4-5), vLLM (vllm/...), or Ollama (ollama/...)."
     )
+
+
+def complete_llm_json(
+    model: str | None,
+    system: str,
+    user: str,
+    *,
+    temperature: float = 0.2,
+    max_tokens: int = 512,
+    request_logprobs: bool = False,
+    timeout_seconds: float = 45.0,
+    client_factory: Callable[[str, str | None], Any] | None = None,
+) -> tuple[str, int, int]:
+    """Execute a single structured JSON completion across OpenAI, Gemini, Anthropic, vLLM, or Ollama."""
+    provider, model_name, api_key, base_url = resolve_university_llm_client_spec(model)
+
+    if provider == "anthropic" and client_factory is None:
+        anthropic_base = (base_url or "https://api.anthropic.com/v1").rstrip("/")
+        resp = httpx.post(
+            f"{anthropic_base}/messages",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": model_name,
+                "max_tokens": max_tokens,
+                "system": f"{system}\n\nReturn ONLY a valid JSON object.",
+                "messages": [{"role": "user", "content": user}],
+                "temperature": temperature,
+            },
+            timeout=timeout_seconds,
+        )
+        if resp.status_code >= 400:
+            detail = _extract_http_error_detail(resp)
+            logger.warning("LLM API error (HTTP %s) from %s/%s: %s", resp.status_code, provider, model_name, detail)
+            raise RuntimeError(f"LLM API error (HTTP {resp.status_code}) from {provider}/{model_name}: {detail}")
+        body = resp.json()
+        blocks = body.get("content") or []
+        raw = "\n".join(
+            str(b.get("text", ""))
+            for b in blocks
+            if isinstance(b, dict) and b.get("type") == "text"
+        ).strip()
+        usage = body.get("usage") or {}
+        return raw, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+
+    is_reasoning = _is_reasoning_model(model_name)
+    call_kwargs: dict[str, Any] = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "response_format": {"type": "json_object"},
+    }
+    if is_reasoning:
+        call_kwargs["max_completion_tokens"] = max_tokens
+    else:
+        call_kwargs["temperature"] = temperature
+        call_kwargs["max_tokens"] = max_tokens
+
+    want_logprobs = request_logprobs and provider in ("openai", "vllm") and not is_reasoning
+
+    use_openai_sdk = client_factory is not None
+    if not use_openai_sdk:
+        try:
+            import openai  # noqa: F401
+            use_openai_sdk = True
+        except ImportError:
+            use_openai_sdk = False
+
+    if use_openai_sdk:
+        make_client = client_factory or _default_client_factory
+        client = make_client(api_key, base_url)
+        if want_logprobs:
+            try:
+                resp = client.chat.completions.create(**call_kwargs, logprobs=True, top_logprobs=5)
+            except Exception as exc:  # noqa: BLE001
+                if not _should_retry_without_logprobs(exc):
+                    raise
+                logger.warning(
+                    "LLM provider %s/%s rejected logprobs (%s); retrying without logprobs",
+                    provider,
+                    model_name,
+                    exc,
+                )
+                resp = client.chat.completions.create(**call_kwargs)
+        else:
+            resp = client.chat.completions.create(**call_kwargs)
+        raw = resp.choices[0].message.content or ""
+        usage = getattr(resp, "usage", None)
+        return raw, int(getattr(usage, "prompt_tokens", 0) or 0), int(getattr(usage, "completion_tokens", 0) or 0)
+
+    # HTTP fallback when the optional 'openai' SDK is not installed.
+    http_base = (base_url or "https://api.openai.com/v1").rstrip("/")
+    payload = dict(call_kwargs)
+    if want_logprobs:
+        payload["logprobs"] = True
+        payload["top_logprobs"] = 5
+    resp = httpx.post(
+        f"{http_base}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json=payload,
+        timeout=timeout_seconds,
+    )
+    if resp.status_code == 400 and ("logprobs" in payload or "top_logprobs" in payload):
+        detail = _extract_http_error_detail(resp)
+        if "logprobs" in detail.lower():
+            logger.warning(
+                "LLM API HTTP 400 from %s/%s (%s); retrying without logprobs",
+                provider,
+                model_name,
+                detail,
+            )
+            payload.pop("logprobs", None)
+            payload.pop("top_logprobs", None)
+            resp = httpx.post(
+                f"{http_base}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout_seconds,
+            )
+    if resp.status_code >= 400:
+        detail = _extract_http_error_detail(resp)
+        logger.warning("LLM API error (HTTP %s) from %s/%s: %s", resp.status_code, provider, model_name, detail)
+        raise RuntimeError(f"LLM API error (HTTP {resp.status_code}) from {provider}/{model_name}: {detail}")
+    body = resp.json()
+    choice0 = (body.get("choices") or [{}])[0]
+    raw = str((choice0.get("message") or {}).get("content") or "")
+    usage = body.get("usage") or {}
+    return raw, int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
 
 
 def check_university_llm_availability(
@@ -90,12 +268,9 @@ def check_university_llm_availability(
     """Check whether live LLM university simulation can run in this environment."""
     if not live_execution_enabled:
         return False, "Live LLM execution is disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not enabled)."
+    effective_model = (model or "").strip() or default_configured_llm_model()
     try:
-        import openai  # noqa: F401
-    except ImportError:
-        return False, "The 'openai' Python package is not installed in the backend environment."
-    try:
-        resolve_university_llm_client_spec(model)
+        resolve_university_llm_client_spec(effective_model)
     except ValueError as exc:
         return False, str(exc)
     return True, None
@@ -254,23 +429,16 @@ def run_llm_applicant_panel(
             "options_summary": context,
         }
         try:
-            client = make_client(api_key, base_url)
-            call_kwargs: dict[str, Any] = {
-                "model": model_name,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-                ],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.2,
-                "max_tokens": 280,
-            }
-            try:
-                resp = client.chat.completions.create(**call_kwargs, logprobs=True, top_logprobs=5)
-            except TypeError:
-                resp = client.chat.completions.create(**call_kwargs)
-            raw = resp.choices[0].message.content or ""
-            parsed = json.loads(raw)
+            raw, in_tok, out_tok = complete_llm_json(
+                f"{provider}/{model_name}",
+                system_prompt,
+                json.dumps(user_payload, ensure_ascii=False),
+                temperature=0.2,
+                max_tokens=280,
+                request_logprobs=True,
+                client_factory=make_client if client_factory is not None else None,
+            )
+            parsed = json.loads(strip_json_fences(raw))
             b_act = str(parsed.get("baseline_action") or "").strip()
             p_act = str(parsed.get("policy_action") or "").strip()
             if b_act not in allowed_actions or p_act not in allowed_actions:
@@ -283,9 +451,6 @@ def run_llm_applicant_panel(
                 if isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool)
                 else None
             )
-            usage = getattr(resp, "usage", None)
-            in_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
-            out_tok = int(getattr(usage, "completion_tokens", 0) or 0)
             return {
                 "ok": True,
                 "candidate_id": cand.candidate_id,
@@ -305,6 +470,13 @@ def run_llm_applicant_panel(
                 "output_tokens": out_tok,
             }
         except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "University LLM applicant %s failed (%s/%s): %s",
+                cand.candidate_id,
+                provider,
+                model_name,
+                exc,
+            )
             return {
                 "ok": False,
                 "candidate_id": cand.candidate_id,

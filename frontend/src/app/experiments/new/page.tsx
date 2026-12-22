@@ -28,8 +28,8 @@ import { useApi } from "@/lib/useApi";
 const MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
-  "anthropic/claude-3-5-sonnet-latest",
-  "gemini/gemini-2.5-flash",
+  "anthropic/claude-sonnet-4-5",
+  "gemini/gemini-3.5-flash-lite",
   "vllm/Qwen2.5-7B-Instruct",
   "ollama/qwen2.5:7b",
 ];
@@ -53,8 +53,8 @@ function formatApiError(err: unknown): string {
 function defaultLiveModel(caps?: Capabilities): string {
   const keys = caps?.provider_key_present ?? {};
   if (keys.openai) return "openai/gpt-4o-mini";
-  if (keys.anthropic) return "anthropic/claude-3-5-sonnet-latest";
-  if (keys.gemini || keys.google) return "gemini/gemini-2.5-flash";
+  if (keys.anthropic) return "anthropic/claude-sonnet-4-5";
+  if (keys.gemini || keys.google) return "gemini/gemini-3.5-flash-lite";
   return "openai/gpt-4o-mini";
 }
 
@@ -120,11 +120,23 @@ function Builder({ populationId }: { populationId: string }) {
 
   useEffect(() => {
     if (!caps.data || engineTouched) return;
-    if (d.model.backend === "matraix" && d.model.transport === "fake" && !caps.data.backends.matraix_fake.available) {
-      setD((cur) => ({
-        ...cur,
-        model: { ...cur.model, backend: "stub", transport: "fake", model: null },
-      }));
+    if (d.model.backend === "matraix" && d.model.transport === "fake") {
+      if (caps.data.backends.native_async_live?.available) {
+        setD((cur) => ({
+          ...cur,
+          model: {
+            ...cur.model,
+            backend: "native_async",
+            transport: "live",
+            model: cur.model.model || defaultLiveModel(caps.data),
+          },
+        }));
+      } else if (!caps.data.backends.matraix_fake.available) {
+        setD((cur) => ({
+          ...cur,
+          model: { ...cur.model, backend: "stub", transport: "fake", model: null },
+        }));
+      }
     }
   }, [caps.data, engineTouched, d.model.backend, d.model.transport]);
 
@@ -139,13 +151,21 @@ function Builder({ populationId }: { populationId: string }) {
   };
 
   const resolveModelConfig = (cur: ExperimentDefinition["model"]): ExperimentDefinition["model"] => {
-    const backend =
-      cur.backend === "matraix" && cur.transport === "fake" && caps.data && !caps.data.backends.matraix_fake.available && !engineTouched
-        ? "stub"
-        : cur.backend;
+    if (cur.backend === "matraix" && cur.transport === "fake" && caps.data && !engineTouched) {
+      if (caps.data.backends.native_async_live?.available) {
+        return {
+          ...cur,
+          backend: "native_async",
+          transport: "live",
+          model: cur.model || defaultLiveModel(caps.data),
+        };
+      }
+      if (!caps.data.backends.matraix_fake.available) {
+        return { ...cur, backend: "stub", transport: "fake", model: null };
+      }
+    }
     return {
       ...cur,
-      backend,
       model: cur.transport === "live" ? cur.model || defaultLiveModel(caps.data) : null,
     };
   };
@@ -265,9 +285,14 @@ function Builder({ populationId }: { populationId: string }) {
     invalidatePlan();
     setFeedback("Analyzing prompt and compiling policy parameters…");
     try {
+      const resolvedModel = resolveModelConfig(d.model);
       const res = await v2<CompiledScenarioResponse>("/scenarios/from-prompt", {
         method: "POST",
-        body: { prompt: raw, save: true },
+        body: {
+          prompt: raw,
+          save: true,
+          ...(resolvedModel.transport === "live" && resolvedModel.model ? { model: resolvedModel.model } : {}),
+        },
       });
       scenarios.reload();
       setSelectedScenarioId(res.scenario_id);
@@ -381,9 +406,14 @@ function Builder({ populationId }: { populationId: string }) {
     setFeedback(null);
     invalidatePlan();
     try {
+      const resolvedModel = resolveModelConfig(d.model);
       const res = await v2<CompiledScenarioResponse>("/scenarios/from-prompt", {
         method: "POST",
-        body: { prompt: raw, save: true },
+        body: {
+          prompt: raw,
+          save: true,
+          ...(resolvedModel.transport === "live" && resolvedModel.model ? { model: resolvedModel.model } : {}),
+        },
       });
       scenarios.reload();
       setSelectedScenarioId(res.scenario_id);
@@ -462,6 +492,11 @@ function Builder({ populationId }: { populationId: string }) {
     }
   };
 
+  const nativeAsyncLiveReason = caps.data?.backends.native_async_live
+    ? caps.data.backends.native_async_live.available
+      ? null
+      : caps.data.backends.native_async_live.reasons[0] ?? null
+    : null;
   const matraixFakeReason = caps.data?.backends.matraix_fake.available
     ? null
     : caps.data?.backends.matraix_fake.reasons[0] ?? null;
@@ -729,8 +764,12 @@ function Builder({ populationId }: { populationId: string }) {
                 <option value="native_async:fake">
                   Native Async Router (Simulated · Zero cost · 3-Engine)
                 </option>
-                <option value="native_async:live">
-                  Native Async Router (Live LLM / vLLM · Logprobs · 3-Engine)
+                <option
+                  value="native_async:live"
+                  disabled={caps.data?.backends.native_async_live ? !caps.data.backends.native_async_live.available : false}
+                  title={nativeAsyncLiveReason ?? undefined}
+                >
+                  Native Async Router (Live LLM / vLLM · Logprobs · 3-Engine){nativeAsyncLiveReason ? " — unavailable" : ""}
                 </option>
                 <option
                   value="matraix:fake"
@@ -1242,11 +1281,11 @@ function Builder({ populationId }: { populationId: string }) {
                     id="adv-paraphrases"
                     type="number"
                     min={1}
-                    max={4}
-                    value={d.execution.paraphrase_variants ?? 1}
+                    max={3}
+                    value={d.model.paraphrase_variants ?? 1}
                     onChange={(e) =>
-                      patch("execution", {
-                        paraphrase_variants: Math.min(4, Math.max(1, Number(e.target.value) || 1)),
+                      patch("model", {
+                        paraphrase_variants: Math.min(3, Math.max(1, Number(e.target.value) || 1)),
                       })
                     }
                   />

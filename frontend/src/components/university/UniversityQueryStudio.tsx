@@ -27,7 +27,7 @@ import { fmtInt } from "@/lib/format";
 const UNI_LLM_MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
-  "gemini/gemini-2.5-flash",
+  "gemini/gemini-3.5-flash-lite",
   "vllm/Qwen2.5-7B-Instruct",
   "ollama/qwen2.5:7b",
 ];
@@ -35,7 +35,7 @@ const UNI_LLM_MODEL_PRESETS = [
 function defaultUniLiveModel(caps?: Capabilities): string {
   const keys = caps?.provider_key_present ?? {};
   if (keys.openai) return "openai/gpt-4o-mini";
-  if (keys.gemini || keys.google) return "gemini/gemini-2.5-flash";
+  if (keys.gemini || keys.google) return "gemini/gemini-3.5-flash-lite";
   return "openai/gpt-4o-mini";
 }
 
