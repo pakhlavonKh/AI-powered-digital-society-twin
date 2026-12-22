@@ -294,7 +294,7 @@ def _plan_codes(c, definition) -> set[str]:
     return {b["code"] for b in c.post(f"/api/v2/experiments/{exp['experiment_id']}/plan").json()["blockers"]}
 
 
-def test_plan_blocks_runs_beyond_installation_call_limit_and_unpriced_live_runs(limited_client):
+def test_plan_blocks_runs_beyond_installation_limits_but_allows_unpriced_live_runs(limited_client):
     from societytwin.national.experiments import example_fare_definition
 
     c, pop = limited_client
@@ -308,7 +308,8 @@ def test_plan_blocks_runs_beyond_installation_call_limit_and_unpriced_live_runs(
     live["execution"]["max_calls"] = 5
     live["model"] = {"backend": "matraix", "transport": "live", "model": "anthropic/test-model", "temperature": 0}
     codes = _plan_codes(c, live)
-    assert "price_unknown_for_live_run" in codes and "installation_cost_cap_unenforceable" in codes
+    assert "price_unknown_for_live_run" not in codes
+    assert "installation_cost_cap_unenforceable" in codes
     stub = example_fare_definition(cid)
     stub["cohort"]["sample_size"] = 5
     stub["execution"]["max_calls"] = 5

@@ -12,7 +12,7 @@ import { StatTile } from "@/components/StatTile";
 import { Badge, RunStateBadge } from "@/components/StatusBadge";
 import { toApiError, type ApiError } from "@/lib/api/client";
 import { v2, type Aggregate, type BehavioralGatesResponse, type ResponsesPage, type ResultTextSummary, type RunDetail, type RunView } from "@/lib/api/v2";
-import { fmtDecimal, fmtInt, fmtPct, fmtUsd } from "@/lib/format";
+import { fmtDecimal, fmtInt, fmtPct } from "@/lib/format";
 import { useLinkPop, withPop } from "@/lib/population";
 import { useApi } from "@/lib/useApi";
 
@@ -82,7 +82,6 @@ export default function RunPage() {
           sub={Object.entries(run.status_counts ?? {}).map(([k, v]) => `${k} ${v}`).join(" · ")} />
         <StatTile label="Calls" value={fmtInt(run.calls_attempted)} sub={`${fmtInt(run.provider_calls)} to a provider`} />
         <StatTile label="Tokens (in / out)" value={`${fmtInt(run.usage?.input_tokens)} / ${fmtInt(run.usage?.output_tokens)}`} sub="unknown = not reported by the backend" />
-        <StatTile label="Cost" value={fmtUsd(run.usage?.cost_usd)} sub={plan.cost.basis} />
       </div>
       <dl className="kv card">
         <dt>Backend</dt><dd>{run.backend_label ?? run.backend}</dd>

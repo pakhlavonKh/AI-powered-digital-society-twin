@@ -90,12 +90,14 @@ export function UniversityQueryStudio({
   const caps = useCapabilities();
   const [executionMode, setExecutionMode] = useState<UniversityExecutionMode>("crn");
   const [llmModel, setLlmModel] = useState<string>("openai/gpt-4o-mini");
+  const [customLlmModel, setCustomLlmModel] = useState(false);
   const [llmSampleSize, setLlmSampleSize] = useState<number>(15);
   const modelTouched = useRef(false);
 
   useEffect(() => {
     if (!modelTouched.current && caps.data) {
       setLlmModel(defaultUniLiveModel(caps.data));
+      setCustomLlmModel(false);
     }
   }, [caps.data]);
 
@@ -304,6 +306,7 @@ export function UniversityQueryStudio({
         if (typeof run.manifest.model === "string" && run.manifest.model) {
           modelTouched.current = true;
           setLlmModel(run.manifest.model);
+          setCustomLlmModel(!UNI_LLM_MODEL_PRESETS.includes(run.manifest.model));
         }
         if (typeof run.manifest.llm_sample_size === "number") {
           setLlmSampleSize(run.manifest.llm_sample_size);
@@ -451,10 +454,14 @@ export function UniversityQueryStudio({
                 <select
                   id="uq-llm-model"
                   className="small"
-                  value={UNI_LLM_MODEL_PRESETS.includes(llmModel) ? llmModel : "__custom__"}
+                  value={customLlmModel ? "__custom__" : llmModel}
                   onChange={(e) => {
                     modelTouched.current = true;
-                    if (e.target.value !== "__custom__") {
+                    if (e.target.value === "__custom__") {
+                      setCustomLlmModel(true);
+                      if (UNI_LLM_MODEL_PRESETS.includes(llmModel)) setLlmModel("");
+                    } else {
+                      setCustomLlmModel(false);
                       setLlmModel(e.target.value);
                     }
                   }}
@@ -466,18 +473,20 @@ export function UniversityQueryStudio({
                   ))}
                   <option value="__custom__">Custom provider/model…</option>
                 </select>
-                <input
-                  id="uq-llm-model-input"
-                  aria-label="University live model identifier"
-                  className="small"
-                  style={{ width: 170 }}
-                  value={llmModel}
-                  onChange={(e) => {
-                    modelTouched.current = true;
-                    setLlmModel(e.target.value);
-                  }}
-                  placeholder="openai/gpt-4o-mini"
-                />
+                {customLlmModel ? (
+                  <input
+                    id="uq-llm-model-input"
+                    aria-label="University live model identifier"
+                    className="small"
+                    style={{ width: 170 }}
+                    value={llmModel}
+                    onChange={(e) => {
+                      modelTouched.current = true;
+                      setLlmModel(e.target.value);
+                    }}
+                    placeholder="openai/gpt-4o-mini"
+                  />
+                ) : null}
               </div>
 
               <div className="row" style={{ gap: 6, alignItems: "center" }}>

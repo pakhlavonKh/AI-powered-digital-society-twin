@@ -76,7 +76,7 @@ few marriages at 15–16, so no hard "minimum marriage age" constraint is added.
 |---|---|---|
 | `validation.py` divided by zero when a province had no record of one sex (any small national build) | The note reports "no records at this size"; the national roll-up excludes zero scales | `test_validation_handles_provinces_without_records_of_one_sex` (fails on the old code) |
 | Wilson CIs counted repeated answers of one persona as independent; *n_eff* was inflated by the number of repetitions | The persona is the unit (see the formula below) | `test_repeated_identical_answers_do_not_narrow_the_interval` and related tests |
-| `SOCIETYTWIN_MAX_AGENTS` accepted any value, and live runs with no price table were only warned | Limits validated (1–1000); `SOCIETYTWIN_MAX_CALLS`, `SOCIETYTWIN_MAX_COST_USD`; unpriced live runs blocked unless `SOCIETYTWIN_ALLOW_UNPRICED_LIVE=1` | `test_plan_blocks_runs_beyond_installation_call_limit_and_unpriced_live_runs` |
+| `SOCIETYTWIN_MAX_AGENTS` accepted any value, and live runs with no price table were only warned | Limits validated (1–1000); `SOCIETYTWIN_MAX_CALLS`, `SOCIETYTWIN_MAX_COST_USD`; unpriced live runs are allowed by default with an explicit unknown-cost warning, and can be blocked with `SOCIETYTWIN_ALLOW_UNPRICED_LIVE=0` | `test_plan_blocks_runs_beyond_installation_limits_but_allows_unpriced_live_runs` |
 
 **Persona-clustered interval.** With persona weights *a_i* and *y_i* the share of persona *i*'s answers choosing an
 option:

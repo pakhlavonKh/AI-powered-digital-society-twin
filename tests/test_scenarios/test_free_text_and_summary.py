@@ -10,7 +10,7 @@ from scenarios.adapter import (
     scenario_to_experiment_definition,
     EXECUTABLE_QUESTION_TYPES,
 )
-from scenarios.compiler import compile_scenario_from_prompt
+from scenarios.compiler import compile_scenario_from_prompt, compile_scenario_from_prompt_heuristic
 from scenarios.prompt_renderer import render_scenario_prompt
 from scenarios.response_validator import ResponseStatus, validate_agent_response
 from scenarios.schema import (
@@ -243,6 +243,28 @@ def test_compiler_synthesizes_free_text_for_text_prompts():
     # 2. Prompt requesting feedback alongside choices
     sc_feedback = compile_scenario_from_prompt("Ankara public bus fare increases by 20%. Include open ended feedback on alternatives.", force_heuristic=True)
     assert any(q.type == "free_text" for q in sc_feedback.questions)
+
+def test_compiler_keeps_location_recommendation_requests_open_ended():
+    prompt = "What are the best locations to open luxury restaurants in Ankara?"
+    scenario = compile_scenario_from_prompt(prompt, force_heuristic=True)
+
+    assert len(scenario.questions) == 1
+    assert scenario.questions[0].type == "free_text"
+    assert scenario.questions[0].text == prompt.rstrip("?.")
+    assert scenario.questions[0].options == []
+
+
+def test_llm_compiler_cannot_force_recommendation_request_into_choices(monkeypatch):
+    prompt = "What are the best locations to open luxury restaurants in Ankara?"
+    choice_scenario = compile_scenario_from_prompt_heuristic("What happens if transit fares increase in Ankara?")
+    monkeypatch.setattr("scenarios.compiler.compile_scenario_with_llm", lambda *args, **kwargs: choice_scenario)
+
+    scenario = compile_scenario_from_prompt(prompt)
+
+    assert len(scenario.questions) == 1
+    assert scenario.questions[0].type == "free_text"
+    assert scenario.questions[0].text == prompt.rstrip("?.")
+    assert scenario.questions[0].options == []
 
 
 

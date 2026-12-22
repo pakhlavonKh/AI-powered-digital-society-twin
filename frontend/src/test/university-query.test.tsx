@@ -248,6 +248,15 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
       expect(screen.getByRole("option", { name: /Anatolia Foundation University/i })).toBeInTheDocument();
     });
 
+    await userEvent.selectOptions(screen.getByLabelText("Execution engine:"), "llm");
+    expect(screen.queryByLabelText("University live model identifier")).not.toBeInTheDocument();
+    const modelSelect = screen.getByLabelText("Model:");
+    await userEvent.selectOptions(modelSelect, "__custom__");
+    expect(screen.getByLabelText("University live model identifier")).toBeInTheDocument();
+    await userEvent.selectOptions(modelSelect, "gemini/gemini-2.5-flash");
+    expect(screen.queryByLabelText("University live model identifier")).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Execution engine:"), "crn");
+
     await userEvent.click(screen.getByRole("button", { name: /Compile Query Plan/i }));
 
     await waitFor(() => {
