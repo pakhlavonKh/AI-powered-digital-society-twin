@@ -1,7 +1,7 @@
 # SocietyTwin Empirical Integration, Calibration & Validation Report
 
 - **Branch:** `feature/calibration-statistical-validation-merge`
-- **Date:** 2026-12-09 *(updated 2026-12-22: §2.5 calibration/platform wave; §2.6 Candidate V2 placement & temporal audit remediation; §2.7 `qwen25_15b_empirical_v5` retrain & re-gate; §3 full-suite verification)*
+- **Date:** 2026-12-09 *(updated 2026-12-22: §2.5 calibration/platform wave; §2.6 Candidate V2 placement & temporal audit remediation; §2.7 `qwen25_15b_empirical_v5` retrain & re-gate; §2.8 Qwen3-4B zero-overlap OOT retrain; §3 verification)*
 - **Scope:** Integration of handed-over empirical datasets (`data/empirical_data/`), ÖSYM 2026 ruleset & nationwide registry ingestion, age-calibrated demographic reporting, SMM university persistence, prompt confidence routing, and RTX 5060 QLoRA empirical + out-of-template calibration.
 - **Companion Specification:** [`docs/required-empirical-data-specification.md`](./required-empirical-data-specification.md)
 
@@ -180,6 +180,29 @@ Following the peer technical audit of commit `fb71743`, all actionable engineeri
 5. **Method A Missingness & Tie-Policy Sensitivity ([`method_a_engine.py`](../src/societytwin/candidates/method_a_engine.py)):**
    - Added per-field catalog missingness reporting and automatic sensitivity auditing (`n=250` sample): reversing tie order (`program_code_desc`) flips `13.2%` of first choices, candidate-seeded tie hashing flips `8.0%`, and coverage-penalized missingness (`missing_value=0.0`) flips `42.0%` (`mean_length: 23.52 -> 12.89`).
 
+### 2.8 Qwen3-4B empirical v2: zero-overlap out-of-template retrain (2026-12-22)
+
+**Protocol and training:** Preserved the existing `qwen3_4b_empirical_v1` adapter and trained a separate `qwen3_4b_empirical_v2_oot` candidate. The same 960-record TÜİK + WVS corpus was built with `structured_card_v1` and `narrative_vignette_v2`; the 80/20 stratum split produced 768 training and 192 internal-validation records. Qwen3-4B was trained in 4-bit NF4 for 3 epochs (`LoRA r=16`, `alpha=32`, `max_seq_len=768`), with `train_loss=1.4847`, `2,744 s` training time, and `6,151 MB` peak VRAM.
+
+The final evaluation reserved the unseen `bullet_policy_brief_v3` family, generated 240 records, and split it into disjoint 120-record calibration and 120-record test sets. The audit verified **zero exact-prompt and zero skeleton overlap** between the full training corpus and this OOT corpus. The ordinary random internal train/validation split still had `51.12%` skeleton overlap, so it is not used as the generalization result.
+
+**Held-out OOT results** (`n=120`, 30 records per domain):
+
+| Metric | Base Qwen3-4B | Adapter, raw | Adapter, OOT-calibrated |
+|---|---:|---:|---:|
+| Accuracy ↑ (95% Wilson CI for adapter: `[0.7944, 0.9162]`) | `0.2833` | **`0.8667`** | **`0.8667`** |
+| Balanced accuracy ↑ | `0.2824` | **`0.8033`** | — |
+| Macro-F1 ↑ | `0.1734` | **`0.7846`** | — |
+| NLL ↓ | `5.4646` | `0.4556` | **`0.4142`** |
+| Brier ↓ | `1.3529` | `0.2208` | **`0.2080`** |
+| ECE ↓ | `0.6470` | `0.0837` | **`0.0464`** |
+
+The calibration fit used only the separate OOT calibration half (`T=0.8608` mean across applied domain temperatures). Its ECE 95% bootstrap interval is `[0.0331, 0.1073]`, so the point estimate passes the `0.08` gate but the interval still extends above it. The benchmark reports **`APPROVED`**: all five applicable gates passed (attribute adherence, paraphrase sensitivity, district-bias ablation, calibration bounds, baseline comparison); conformal coverage was not applicable. Baseline JSD was `0.0000` vs Rule and `0.0703` vs Logit; all `27 / 27` controlled probes passed.
+
+**Important limitations:** The 30-example life-satisfaction slice remains at majority-class accuracy (`0.6000`; balanced accuracy `0.3333`, macro-F1 `0.2500`), unlike transit (`1.0000` accuracy), abstention (`0.9667`), and university preference (`0.9000`). Also, the OOT evaluation uses per-domain calibration temperatures, while `LocalQLoRABackend` currently applies one scalar temperature to a general experiment. The in-domain frozen temperature (`1.4503`) transferred poorly to this OOT set (ECE `0.2039`). Therefore, this is a promising, gate-passing **candidate**, not yet a replacement default: validate on another unseen family, improve life-satisfaction performance, and wire/test calibration appropriate to the runtime before promotion.
+
+The adapter and complete evaluation artifact are stored under [`qwen3_4b_empirical_v2_oot`](../data/results/societytwin_local/gpu_benchmarks/qwen3_4b_empirical_v2_oot/); the OOT report is [`out_of_template_eval.json`](../data/results/societytwin_local/gpu_benchmarks/qwen3_4b_empirical_v2_oot/out_of_template_eval.json). [`run_gpu_benchmark.py`](../scripts/run_gpu_benchmark.py) now accepts `--oot-template-families` and rejects overlap with the generated training families.
+
 ---
 
 ## 3. Verification Status (Executed Post-Final-Edit)
@@ -189,6 +212,11 @@ Following the peer technical audit of commit `fb71743`, all actionable engineeri
 - **After the QLoRA corpus/trainer/baseline fixes:** full backend `pytest` re-run (sandboxed): **`1,129 passed, 22 skipped, 1 deselected, 0 failed`** (`292.43s`). With the 3 Phase 5 tests run outside the sandbox, all 1,130 runnable backend tests still pass.
 - `ruff check --select F821,B023,RUF034,E9 src`: clean.
 - GPU: saved `qwen25_15b_empirical_v5` adapter re-evaluated in-dist and OOT on the RTX 5060 (§2.7). `latest.json`, `out_of_template_latest.json` and `run_summary.json` were refreshed. The scorecard is unchanged at `0.75` because `gpu_gates_approved` stays `false`.
+
+**2026-12-22 Qwen3-4B strict OOT follow-up:**
+- `ruff check scripts/run_gpu_benchmark.py`: clean; targeted OOT corpus split test: `1 passed`.
+- CLI help and the explicit train/OOT-family overlap rejection were verified.
+- RTX 5060 retrain completed successfully; the 120-record bullet-family test had zero exact/skeleton overlap and passed all five applicable gates. Full metrics and limitations are in §2.8. The full backend suite was not rerun for this follow-up.
 
 **2026-12-22 post-audit remediation (sandboxed):**
 - `pytest tests/university/test_candidate_v2_placement_and_leakage.py tests/university/test_hurdle_fill_conformal.py`: **`8 passed, 0 failed, 0 skipped`** (`32.33s`, including real 1,000-row Candidate V2 round-trip placement, missing-CDF 10x label permutation, opposite first-choice fixed/regenerated check, paired 10/1,000 vs 100% Method B benchmark, and unequal-quota zero-penalty reconciliation).
@@ -215,7 +243,7 @@ Following the peer technical audit of commit `fb71743`, all actionable engineeri
 ### 4.1 Remaining Engineering & Model Refinements (No New External Permissions Needed)
 
 > [!NOTE]
-> **Status 2026-12-22:** items 2 and 3 are done. The `local_qlora` backend defaults to `qwen25_15b_empirical_v5`. The full backend suite has been re-run (§3). For item 1, `v5` resolves `baseline_comparison` (max JSD `0.0703`), `attribute_adherence` and all 27 controlled probes. **`calibration_bounds` remains the single open gate** (OOT ECE `0.0857` vs `0.08`; in-dist ECE `0.094` and Brier `0.349` against a `0.304` Bayes floor; see §2.7). Next steps: cross-fitted isotonic/Dirichlet calibration on a larger OOT calibration pool, a 3B/7B backbone, and a pre-registered excess-Brier gate definition. The text below is the original 2026-12-21 status.
+> **Status 2026-12-22:** The Qwen3-4B `qwen3_4b_empirical_v2_oot` candidate passes all five applicable gates on a 120-record, zero-skeleton-overlap `bullet_policy_brief_v3` test (§2.8), but is not promoted: life-satisfaction remains at majority-class performance, the ECE confidence interval crosses the gate threshold, and runtime calibration is scalar rather than per-domain. Validate a second unseen template family, improve that domain, and verify runtime calibration before changing the default. The `local_qlora` resolver currently chooses the first installed adapter in its priority list; therefore the earlier statement that it defaults to `qwen25_15b_empirical_v5` is stale and must be reconciled with the actual resolver before release. The text below is the original 2026-12-21 status.
 >
 > **Status 2026-12-21:** item 2 is done. Item 3 is implemented as the in-process `local_qlora` backend (vLLM serving config still optional). For item 1 the bounded temperature fit (`T >= 0.85`) and the full-pool `transit_35` baseline check are implemented, but the adapter has not been retrained or re-gated, so the gate results below are unchanged until re-run. New open item: re-run the full backend suite end-to-end, and add more ex-ante years (or larger cohorts) so the not-full branch of the hurdle fill intervals has enough calibration rows at cohort 240.
 

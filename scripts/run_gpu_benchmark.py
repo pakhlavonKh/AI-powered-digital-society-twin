@@ -10,6 +10,7 @@ from pathlib import Path
 from societytwin.config import load_settings
 from societytwin.training import (
     DEFAULT_QWEN3_BACKBONE,
+    OUT_OF_TEMPLATE_FAMILIES,
     QLoRATrainingConfig,
     build_out_of_template_holdout_corpus,
     build_turkish_grounding_corpus,
@@ -81,12 +82,21 @@ def main() -> int:
         help="Evaluate the saved adapter against an expanded 0%%-overlap out-of-template holdout.",
     )
     parser.add_argument("--oot-per-domain", type=int, default=60)
+    parser.add_argument(
+        "--oot-template-families",
+        default=",".join(OUT_OF_TEMPLATE_FAMILIES),
+        help="Comma-separated template families reserved for out-of-template evaluation.",
+    )
     args = parser.parse_args()
 
     settings = load_settings()
     tuik_dir = settings.tuik_package_dir if settings.tuik_package_dir.is_dir() else None
     families = tuple(f.strip() for f in str(args.template_families).split(",") if f.strip())
     holdout_fams = tuple(f.strip() for f in str(args.holdout_families).split(",") if f.strip()) or None
+    oot_families = tuple(f.strip() for f in str(args.oot_template_families).split(",") if f.strip())
+    overlap_families = sorted(set(families) & set(oot_families))
+    if overlap_families:
+        parser.error(f"--oot-template-families must be disjoint from --template-families: {overlap_families}")
     wvs_csv = Path("data/empirical_data/csv_handover/wvs_wave7_turkey_2018_kvkk_safe.csv")
     ebrd_csv = Path("data/empirical_data/csv_handover/ebrd_lits4_turkey_2022_2023_kvkk_safe.csv")
     use_empirical = bool(args.include_empirical_wvs and wvs_csv.is_file())
@@ -152,6 +162,7 @@ def main() -> int:
             cutoff_year=int(args.cutoff_year),
             per_domain_limit=int(args.oot_per_domain),
             seed=int(args.seed) + 2000,
+            template_families=oot_families,
         )
         prior_t = None
         if latest_path.is_file():
