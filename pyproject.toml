@@ -16,13 +16,14 @@ dependencies = [
   "PyYAML>=6.0",
   "pyarrow>=16",
   "numpy>=2.0",
+  "scipy>=1.14",
   "openpyxl>=3.1.5,<4",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.4", "httpx>=0.28", "ruff>=0.9"]
+dev = ["pytest>=8.4", "httpx>=0.28", "ruff>=0.9", "pandas>=2.2"]
 llm = ["openai>=1.0", "litellm>=1.0"]
-ml = ["pandas>=2.2", "scipy>=1.14", "scikit-learn>=1.5", "lightgbm>=4.5", "duckdb>=1.1"]
+ml = ["pandas>=2.2", "scikit-learn>=1.5", "lightgbm>=4.5", "duckdb>=1.1"]
 qlora = [
   "torch>=2.7",
   "transformers>=4.46",
@@ -53,4 +54,5 @@ markers = [
   "local_fixture: regression checks against the supplied Ankara/run3 files; skipped when they are absent",
   "tuik_package: regression checks against the git-ignored TÜİK province package in data/raw/tuik_package; skipped when absent",
   "matraix: integration checks that need an external MatrAIx checkout and runtime interpreter; skipped unless configured",
+  "qlora: integration tests requiring the optional PyTorch/Transformers QLoRA runtime",
 ]

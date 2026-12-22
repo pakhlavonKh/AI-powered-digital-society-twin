@@ -82,7 +82,7 @@ Transforms raw text prompts into a complete `ScenarioConfig`:
 - **`detect_domain_and_category(...)`**: Classifies prompts into domains (`transportation`, `university_placement`, `university_policy`, `housing`, `energy`, `economic`, `education`, `public_policy`).
 - **`calculate_tariff_change(...)`**: Automatically computes relative percentages, absolute new tariffs, or baseline values from partial prompt mentions.
 - **`detect_target_population(...)`**: Detects demographic filters (e.g., student filters `minimum_age=18, maximum_age=26`, elderly discounts `minimum_age=65`).
-- **`synthesize_questions(...)`**: Produces either calibrated single-choice questions or open-ended free-text questions based on prompt intent.
+- **`synthesize_questions(...)`**: Produces bounded single-choice questions for survey prompts and preserves direct recommendation/location requests as open-ended free-text questions, without substituting generic options.
 - **LLM + Heuristic Fallback**: Uses OpenAI completion only when `SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM=1` and `OPENAI_API_KEY` (with optional `openai` extra installed) are set, otherwise falling back seamlessly to deterministic rule-based heuristic extraction.
 
 ### 3.3 `adapter.py` — Pipeline Transformation & Catalog

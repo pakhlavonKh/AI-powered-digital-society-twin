@@ -1,4 +1,4 @@
-﻿"""Experimental registry-backed preferences; not an eligibility or placement model."""
+"""Experimental registry-backed preferences; not an eligibility or placement model."""
 from __future__ import annotations
 import hashlib,json,sqlite3,statistics,time
 from collections import Counter
@@ -31,6 +31,8 @@ def map_subject(name):
 class MethodConfig(Contract):
     version: Literal['method-a-config-v1']='method-a-config-v1'
     missing_value: float=Field(default=.5,ge=0,le=1)
+    missing_policy: Literal['impute_constant','penalize_by_coverage','exclude_unknown_tuition']='impute_constant'
+    tie_policy: Literal['program_code_asc','program_code_desc','candidate_seeded_hash']='program_code_asc'
     max_length: int=Field(default=24,ge=0,le=24)
     outside_threshold: float=Field(default=.45,ge=0,le=1)
     hard_budget: bool=True
@@ -101,18 +103,39 @@ def run(cohort,programs,scenario,cfg,*,batch_size=128,decision_date='2026-07-01'
         if pri.preferred_province: matrix[2]=np.where(provinces=='',np.nan,(provinces==pri.preferred_province).astype(float))
         matrix[3]=select
         if pri.preferred_language: matrix[4]=np.where(languages=='',np.nan,(languages==normalize(pri.preferred_language)).astype(float))
-        known=~np.isnan(matrix); coverage=np.sum(w[:,None]*known,axis=0); lower=w@np.where(known,matrix,0); upper=lower+(1-coverage); utility=np.round(w@np.where(known,matrix,cfg.missing_value),12)
+        known=~np.isnan(matrix); coverage=np.sum(w[:,None]*known,axis=0); lower=w@np.where(known,matrix,0); upper=lower+(1-coverage)
+        eff_fill = 0.0 if cfg.missing_policy=='penalize_by_coverage' else cfg.missing_value
+        utility=np.round(w@np.where(known,matrix,eff_fill),12)
         compatible=np.ones(len(features),dtype=bool)
         for score in ('TYT','SAY','EA','SOZ','DIL'):
             if candidate.academic.availability.get(score,'unknown')=='unavailable': compatible &= scores!=score
         if candidate.circumstances.allowed_provinces is not None: compatible &= np.isin(provinces,candidate.circumstances.allowed_provinces)
+        if cfg.missing_policy=='exclude_unknown_tuition': compatible &= ~np.isnan(tuition)
         if cfg.hard_budget and budget is not None: compatible &= np.isnan(tuition) | (tuition<=budget)
         ceiling=candidate.circumstances.tuition_ceiling
         if ceiling and ceiling.currency=='TRY' and ceiling.period=='annual' and ceiling.reference_period==f'{cycle}-{cycle+1}': compatible &= np.isnan(tuition) | (tuition<=ceiling.amount)
         if cfg.restriction_policy=='exclude_specialist': compatible &= np.array([x.get('restriction',{}).get('status')!='applicability_unknown' for x in programs])
         viable=np.flatnonzero(compatible); eligible=viable[utility[viable]>=cfg.outside_threshold]
         if cfg.max_utility_gap is not None and len(eligible): eligible=eligible[utility[eligible]>=max(utility[eligible])-cfg.max_utility_gap]
-        order=np.lexsort((codes[eligible],-utility[eligible])); selected=eligible[order[:cfg.max_length]]
+        if cfg.tie_policy=='program_code_asc':
+            order=np.lexsort((codes[eligible],-utility[eligible]))
+        elif cfg.tie_policy=='program_code_desc':
+            elig_codes=[str(c) for c in codes[eligible]]
+            elig_utils=[float(u) for u in utility[eligible]]
+            order=np.asarray(sorted(range(len(eligible)),key=lambda idx:(-elig_utils[idx],elig_codes[idx]),reverse=False),dtype=int)
+            # Reverse tie order among identical utilities while keeping descending utility
+            grouped_order: list[int]=[]
+            pos_i=0
+            while pos_i<len(order):
+                pos_j=pos_i+1
+                while pos_j<len(order) and elig_utils[order[pos_j]]==elig_utils[order[pos_i]]: pos_j+=1
+                grouped_order.extend(reversed(order[pos_i:pos_j].tolist()))
+                pos_i=pos_j
+            order=np.asarray(grouped_order,dtype=int)
+        else:
+            tie_keys=np.asarray([hashlib.sha256(f"{candidate.candidate_id}:{codes[idx]}".encode('utf-8')).hexdigest() for idx in eligible])
+            order=np.lexsort((tie_keys,-utility[eligible]))
+        selected=eligible[order[:cfg.max_length]]
         status='generated' if len(selected) else ('no_feasible_alternatives' if not len(viable) else 'submitted_empty')
         choices=tuple(PreferenceChoice(program_code=str(codes[j]),position=i+1) for i,j in enumerate(selected))
         profiles.append(PreferenceList(cohort_id=candidate.cohort_id,candidate_id=candidate.candidate_id,snapshot_id=snapshot,decision_cycle=cycle,method='statistical',method_version=VERSION,configuration_ref='method-a-config-v1',scenario_ref=scenario.scenario_ref,status=status,choices=choices,diagnostics=('modeled compatibility, not formal eligibility','unknown total living costs','unknown features use configured value')))
@@ -123,9 +146,64 @@ def run(cohort,programs,scenario,cfg,*,batch_size=128,decision_date='2026-07-01'
             if not np.isnan(tuition[top]): first_tuition.append(float(tuition[top]))
             kept_aff['known_tuition']+=int(np.count_nonzero(~np.isnan(tuition[selected])));kept_aff['unknown_tuition']+=int(np.count_nonzero(np.isnan(tuition[selected])));coverage_sum+=float(np.sum(coverage[selected]))
             if len(examples)<5: examples.append({'candidate_id':candidate.candidate_id,'budget':budget,'interests':list(pri.interests),'choices':[{'code':str(codes[j]),'program':features[j].program_name,'tuition':None if np.isnan(tuition[j]) else float(tuition[j]),'features':{k:(None if not known[i,j] else float(matrix[i,j])) for i,k in enumerate(keys)},'utility':float(utility[j]),'coverage':float(coverage[j]),'utility_lower':float(lower[j]),'utility_upper':float(upper[j]),'restriction':programs[j].get('restriction',{'status':'not_assessed'})} for j in selected[:3]]})
+    n_feat=max(1,len(features))
+    field_missingness={
+        'subject':{'missing_count':int(np.sum(subjects=='')),'missing_rate':round(float(np.sum(subjects==''))/n_feat,4)},
+        'tuition':{'missing_count':int(np.sum(np.isnan(tuition))),'missing_rate':round(float(np.sum(np.isnan(tuition)))/n_feat,4)},
+        'campus_province':{'missing_count':int(np.sum(provinces=='')),'missing_rate':round(float(np.sum(provinces==''))/n_feat,4)},
+        'historical_admission_rank':{'missing_count':int(np.sum(np.isnan(select))),'missing_rate':round(float(np.sum(np.isnan(select)))/n_feat,4)},
+        'teaching_language':{'missing_count':int(np.sum(languages=='')),'missing_rate':round(float(np.sum(languages==''))/n_feat,4)},
+    }
     stats=dict(stats)
-    stats.update({'candidate_count':len(profiles),'program_count':len(features),'mean_length':statistics.mean(lengths) if lengths else None,'median_length':statistics.median(lengths) if lengths else None,'first_choice_program':dict(first),'first_choice_subject':dict(subjects_first),'first_choice_university':dict(universities_first),'first_choice_scholarship':dict(scholarships_first),'mean_first_tuition_known':statistics.mean(first_tuition) if first_tuition else None,'first_tuition_known_count':len(first_tuition),'retained_tuition':dict(kept_aff),'mean_retained_weighted_coverage':coverage_sum/sum(lengths) if sum(lengths) else None,'mean_affordability_priority':statistics.mean(priority) if priority else None,'runtime_seconds':round(time.perf_counter()-start,3)})
+    stats.update({'candidate_count':len(profiles),'program_count':len(features),'field_missingness':field_missingness,'missing_policy':cfg.missing_policy,'tie_policy':cfg.tie_policy,'mean_length':statistics.mean(lengths) if lengths else None,'median_length':statistics.median(lengths) if lengths else None,'first_choice_program':dict(first),'first_choice_subject':dict(subjects_first),'first_choice_university':dict(universities_first),'first_choice_scholarship':dict(scholarships_first),'mean_first_tuition_known':statistics.mean(first_tuition) if first_tuition else None,'first_tuition_known_count':len(first_tuition),'retained_tuition':dict(kept_aff),'mean_retained_weighted_coverage':coverage_sum/sum(lengths) if sum(lengths) else None,'mean_affordability_priority':statistics.mean(priority) if priority else None,'runtime_seconds':round(time.perf_counter()-start,3)})
     return profiles,dict(stats),examples
+
+
+def evaluate_preference_sensitivity(cohort,programs,scenario,base_cfg:MethodConfig,*,base_profiles=None,sample_limit:int=250,decision_date='2026-07-01'):
+    """Measure first-choice and list-length sensitivity to missing-feature imputation and tie-break ordering."""
+    if len(cohort.candidates)>sample_limit:
+        sub_cands=cohort.candidates[:sample_limit]
+        sub_cohort=cohort.model_copy(update={'manifest':cohort.manifest.model_copy(update={'size':len(sub_cands)}),'candidates':sub_cands})
+        ref_profiles=base_profiles[:sample_limit] if base_profiles is not None else run(sub_cohort,programs,scenario,base_cfg,decision_date=decision_date)[0]
+    else:
+        sub_cohort=cohort
+        ref_profiles=base_profiles if base_profiles is not None else run(sub_cohort,programs,scenario,base_cfg,decision_date=decision_date)[0]
+
+    variants={
+        'tie_program_code_desc':base_cfg.model_copy(update={'tie_policy':'program_code_desc'}),
+        'tie_candidate_seeded_hash':base_cfg.model_copy(update={'tie_policy':'candidate_seeded_hash'}),
+        'missing_penalize_by_coverage':base_cfg.model_copy(update={'missing_policy':'penalize_by_coverage','missing_value':0.0}),
+        'missing_exclude_unknown_tuition':base_cfg.model_copy(update={'missing_policy':'exclude_unknown_tuition'}),
+    }
+    ref_first=[p.choices[0].program_code if p.choices else None for p in ref_profiles]
+    ref_top3=[{c.program_code for c in p.choices[:3]} for p in ref_profiles]
+    n_eval=max(1,len(ref_profiles))
+    out_variants={}
+    for label,v_cfg in variants.items():
+        v_prof,v_stats,_=run(sub_cohort,programs,scenario,v_cfg,decision_date=decision_date)
+        v_first=[p.choices[0].program_code if p.choices else None for p in v_prof]
+        v_top3=[{c.program_code for c in p.choices[:3]} for p in v_prof]
+        first_changed=sum(a!=b for a,b in zip(ref_first,v_first))
+        jaccards=[
+            (len(a&b)/len(a|b)) if (a or b) else 1.0
+            for a,b in zip(ref_top3,v_top3)
+        ]
+        out_variants[label]={
+            'first_choice_changed_count':int(first_changed),
+            'first_choice_change_rate':round(first_changed/n_eval,4),
+            'top3_jaccard_mean':round(statistics.mean(jaccards),4) if jaccards else None,
+            'generated':int(v_stats.get('generated',0)),
+            'mean_length':round(float(v_stats['mean_length']),3) if v_stats.get('mean_length') is not None else None,
+            'lists_at_max':int(v_stats.get('lists_at_max',0)),
+            'top_interval_robust':int(v_stats.get('top_interval_robust',0)),
+        }
+    return {
+        'evaluated_candidates':len(ref_profiles),
+        'reference_missing_policy':base_cfg.missing_policy,
+        'reference_missing_value':base_cfg.missing_value,
+        'reference_tie_policy':base_cfg.tie_policy,
+        'variants':out_variants,
+    }
 
 
 def shared_decision_input(candidate,programs,scenario,*,decision_date='2026-07-01'):

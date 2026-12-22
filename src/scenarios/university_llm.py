@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -46,6 +47,8 @@ def resolve_university_llm_client_spec(model: str | None = None) -> tuple[str, s
             provider = "gemini"
         elif low.startswith("claude"):
             provider = "anthropic"
+        elif low.startswith(("qwen", "llama", "mistral", "gemma")):
+            provider = "vllm"
         else:
             provider = "openai"
         model_name = raw
@@ -265,12 +268,25 @@ def run_llm_applicant_panel(
                 "temperature": 0.2,
                 "max_tokens": 280,
             }
+            if provider == "vllm" and "qwen3" in model_name.lower():
+                call_kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
             try:
                 resp = client.chat.completions.create(**call_kwargs, logprobs=True, top_logprobs=5)
             except TypeError:
+                call_kwargs.pop("extra_body", None)
                 resp = client.chat.completions.create(**call_kwargs)
-            raw = resp.choices[0].message.content or ""
-            parsed = json.loads(raw)
+            raw = (resp.choices[0].message.content or "").strip()
+            raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+            if raw.startswith("```"):
+                lines = raw.splitlines()
+                raw = "\n".join(lines[1:-1] if len(lines) >= 2 and lines[-1].strip() == "```" else lines[1:]).strip()
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                s_idx, e_idx = raw.find("{"), raw.rfind("}")
+                if s_idx < 0 or e_idx <= s_idx:
+                    raise
+                parsed = json.loads(raw[s_idx : e_idx + 1])
             b_act = str(parsed.get("baseline_action") or "").strip()
             p_act = str(parsed.get("policy_action") or "").strip()
             if b_act not in allowed_actions or p_act not in allowed_actions:

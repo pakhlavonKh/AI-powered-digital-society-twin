@@ -1,4 +1,4 @@
-﻿"""Run resumable ranked tasks through the upstream MatrAIx persona boundary."""
+"""Run resumable ranked tasks through the upstream MatrAIx persona boundary."""
 from __future__ import annotations
 import argparse,json,time
 from pathlib import Path
@@ -30,7 +30,7 @@ def main():
     for candidate in requested:
         shared,selected,sid=shortlist(candidate,cat,scenario,size=a.shortlist_size,seed=a.seed)
         req=request_identity(candidate=candidate,scenario=scenario,selected=selected,persona_version=PERSONA_VERSION,prompt_version=PROMPT_VERSION,schema_version=SCHEMA_VERSION,model=a.model,temperature=0.0,mode=original_mode,runtime_fingerprint=runtime_fingerprint)
-        validator=lambda raw:parse(raw,candidate,selected,a.snapshot,2026,scenario.scenario_ref,method='method-b-offline-stub' if original_mode=='offline' else 'method-b-matraix-persona-runtime')
+        validator=lambda raw, _cand=candidate, _sel=selected:parse(raw,_cand,_sel,a.snapshot,2026,scenario.scenario_ref,method='method-b-offline-stub' if original_mode=='offline' else 'method-b-matraix-persona-runtime')
         path=root/'results'/f'{candidate.candidate_id}.json'
         try:
             if path.exists():

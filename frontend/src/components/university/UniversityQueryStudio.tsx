@@ -28,8 +28,8 @@ const UNI_LLM_MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
   "gemini/gemini-2.5-flash",
-  "vllm/Qwen2.5-7B-Instruct",
-  "ollama/qwen2.5:7b",
+  "vllm/Qwen/Qwen3-4B",
+  "ollama/qwen3:4b",
 ];
 
 function defaultUniLiveModel(caps?: Capabilities): string {
@@ -90,12 +90,14 @@ export function UniversityQueryStudio({
   const caps = useCapabilities();
   const [executionMode, setExecutionMode] = useState<UniversityExecutionMode>("crn");
   const [llmModel, setLlmModel] = useState<string>("openai/gpt-4o-mini");
+  const [customLlmModel, setCustomLlmModel] = useState(false);
   const [llmSampleSize, setLlmSampleSize] = useState<number>(15);
   const modelTouched = useRef(false);
 
   useEffect(() => {
     if (!modelTouched.current && caps.data) {
       setLlmModel(defaultUniLiveModel(caps.data));
+      setCustomLlmModel(false);
     }
   }, [caps.data]);
 
@@ -304,6 +306,7 @@ export function UniversityQueryStudio({
         if (typeof run.manifest.model === "string" && run.manifest.model) {
           modelTouched.current = true;
           setLlmModel(run.manifest.model);
+          setCustomLlmModel(!UNI_LLM_MODEL_PRESETS.includes(run.manifest.model));
         }
         if (typeof run.manifest.llm_sample_size === "number") {
           setLlmSampleSize(run.manifest.llm_sample_size);
@@ -383,6 +386,30 @@ export function UniversityQueryStudio({
 
         {errorMsg ? <Notice tone="crit" title="Query error:">{errorMsg}</Notice> : null}
 
+        <div className="field">
+          <label htmlFor="uq-snapshot">University catalog</label>
+          <select
+            id="uq-snapshot"
+            value={snapshotId}
+            onChange={(e) => {
+              const nextSid = e.target.value;
+              setSnapshotId(nextSid);
+              setAdmissionYear("");
+              if (!userEditedCohortSize.current) {
+                const nextSnap = snapshots.find((s) => s.snapshot_id === nextSid);
+                setCohortSize(nextSnap && (nextSnap.counts?.programs ?? 0) > 100 ? 2500 : 200);
+              }
+            }}
+          >
+            <option value="">Built-in Demo Catalog</option>
+            {snapshots.map((s) => (
+              <option key={s.snapshot_id} value={s.snapshot_id}>
+                SQLite: {s.source_filename} ({s.counts.universities} universities)
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Target university + prompt */}
         <div className="field">
           <label htmlFor="uq-target-uni">Target university (&ldquo;this uni&rdquo;)</label>
@@ -451,10 +478,14 @@ export function UniversityQueryStudio({
                 <select
                   id="uq-llm-model"
                   className="small"
-                  value={UNI_LLM_MODEL_PRESETS.includes(llmModel) ? llmModel : "__custom__"}
+                  value={customLlmModel ? "__custom__" : llmModel}
                   onChange={(e) => {
                     modelTouched.current = true;
-                    if (e.target.value !== "__custom__") {
+                    if (e.target.value === "__custom__") {
+                      setCustomLlmModel(true);
+                      if (UNI_LLM_MODEL_PRESETS.includes(llmModel)) setLlmModel("");
+                    } else {
+                      setCustomLlmModel(false);
                       setLlmModel(e.target.value);
                     }
                   }}
@@ -466,18 +497,20 @@ export function UniversityQueryStudio({
                   ))}
                   <option value="__custom__">Custom provider/model…</option>
                 </select>
-                <input
-                  id="uq-llm-model-input"
-                  aria-label="University live model identifier"
-                  className="small"
-                  style={{ width: 170 }}
-                  value={llmModel}
-                  onChange={(e) => {
-                    modelTouched.current = true;
-                    setLlmModel(e.target.value);
-                  }}
-                  placeholder="openai/gpt-4o-mini"
-                />
+                {customLlmModel ? (
+                  <input
+                    id="uq-llm-model-input"
+                    aria-label="University live model identifier"
+                    className="small"
+                    style={{ width: 170 }}
+                    value={llmModel}
+                    onChange={(e) => {
+                      modelTouched.current = true;
+                      setLlmModel(e.target.value);
+                    }}
+                    placeholder="openai/gpt-4o-mini"
+                  />
+                ) : null}
               </div>
 
               <div className="row" style={{ gap: 6, alignItems: "center" }}>
@@ -514,30 +547,6 @@ export function UniversityQueryStudio({
           </summary>
           <div className="details-body">
             <div className="grid-3">
-              <div className="field">
-                <label htmlFor="uq-snapshot">Catalog source</label>
-                <select
-                  id="uq-snapshot"
-                  value={snapshotId}
-                  onChange={(e) => {
-                    const nextSid = e.target.value;
-                    setSnapshotId(nextSid);
-                    setAdmissionYear("");
-                    if (!userEditedCohortSize.current) {
-                      const nextSnap = snapshots.find((s) => s.snapshot_id === nextSid);
-                      setCohortSize(nextSnap && (nextSnap.counts?.programs ?? 0) > 100 ? 2500 : 200);
-                    }
-                  }}
-                >
-                  <option value="">Built-in Demo Catalog</option>
-                  {snapshots.map((s) => (
-                    <option key={s.snapshot_id} value={s.snapshot_id}>
-                      SQLite: {s.source_filename} ({s.counts.universities} unis)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               {snapshotId && selectedSnapshotYears.length > 0 ? (
                 <div className="field">
                   <label htmlFor="uq-year">Admission year</label>

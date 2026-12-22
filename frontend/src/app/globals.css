@@ -446,7 +446,7 @@ html { scroll-behavior:smooth; scroll-padding-top:20px; }
 .map-stage { position:relative; width:min(100%, calc(var(--map-max-h) * 860 / 380)); margin-inline:auto; }
 .map-foot { display:flex; flex-direction:column; gap:6px; }
 /* Experiment and track cards: one row of equal-height cards; each card's last row (its actions) sits at the bottom. */
-.dash-cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; align-items:stretch; }
+.dash-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:stretch; }
 .dash-cards > .card { display:flex; flex-direction:column; gap:12px; }
 .dash-cards > .card > :last-child:not(:first-child) { margin-top:auto; }
 .dash-cards .featured-run h2 { font-size:17px; }

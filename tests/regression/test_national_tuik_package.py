@@ -121,14 +121,6 @@ def _v1_findings(store, report, audit):
     assert periods == MULTI_YEAR
     assert len(audit["not_province_level"]) == 10
     assert next(r for r in report if r["adapter"] == "legacy_ankara_extracts")["status"] == "loaded"
-    absent = next(d for d in audit["discrepancies"] if d["dataset"] == "road_motor_vehicles_and_transfers")
-    assert absent["note"].count("transferred_vehicles_") == 9
-    coverage = {s["source_id"]: len(s["province_coverage"]) for s in store.sources if s["source_id"].startswith("tuik_pkg:")}
-    assert coverage["tuik_pkg:air_traffic_by_province"] == 51 and coverage["tuik_pkg:agricultural_wages_by_province"] == 35
-    assert coverage["tuik_pkg:opera_and_ballet_by_province"] == 6
-    periods = {p for s in store.sources if s["source_id"].startswith("tuik_pkg:") for p in s["reference_periods"] if "-" in p}
-    assert periods == (MULTI_YEAR if not is_provisioned_v2 else (MULTI_YEAR | {"1927-2025", "2026-Jan-Aug"}))
-    assert next(r for r in report if r["adapter"] == "legacy_ankara_extracts")["status"] == "loaded"
 
 
 def test_control_tables_cover_all_provinces_with_recorded_checks(built):

@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -75,7 +76,7 @@ def resolve_provider_endpoint(model: str | None = None) -> tuple[str, str, str, 
         low = raw.lower()
         if low.startswith("gemini"):
             provider = "gemini"
-        elif low.startswith(("qwen", "llama", "mistral")):
+        elif low.startswith(("qwen", "llama", "mistral", "gemma")):
             provider = "vllm"
         else:
             provider = "openai"
@@ -85,11 +86,15 @@ def resolve_provider_endpoint(model: str | None = None) -> tuple[str, str, str, 
         raise ValueError("Model name cannot be empty.")
 
     if provider == "vllm":
-        base_url = (os.environ.get("VLLM_BASE_URL") or "http://localhost:8000/v1").rstrip("/")
+        base_url = (os.environ.get("VLLM_BASE_URL") or "").strip().rstrip("/")
+        if not base_url:
+            raise ValueError("VLLM_BASE_URL must be configured for vLLM models.")
         api_key = os.environ.get("VLLM_API_KEY") or "EMPTY"
         return provider, model_name, api_key, base_url
     if provider == "ollama":
-        base_url = (os.environ.get("OLLAMA_BASE_URL") or "http://localhost:11434/v1").rstrip("/")
+        base_url = (os.environ.get("OLLAMA_BASE_URL") or "").strip().rstrip("/")
+        if not base_url:
+            raise ValueError("OLLAMA_BASE_URL must be configured for Ollama models.")
         api_key = os.environ.get("OLLAMA_API_KEY") or "ollama"
         return provider, model_name, api_key, base_url
     if provider == "gemini":
@@ -222,6 +227,16 @@ class RouterResponse:
     error_kind: str | None = None
 
 
+def _strip_reasoning_blocks(text: str) -> str:
+    """Strip Qwen3/reasoning `<think>...</think>` blocks prior to structured JSON parsing."""
+    stripped = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+    if stripped.startswith("<think>"):
+        close_idx = stripped.find("</think>")
+        if close_idx >= 0:
+            stripped = stripped[close_idx + len("</think>") :].strip()
+    return stripped
+
+
 def _parse_behavior_frame(
     text: str | None,
     option_ids: list[str],
@@ -233,7 +248,9 @@ def _parse_behavior_frame(
 ) -> tuple[BehaviorFrame | None, str | None]:
     if not text or not text.strip():
         return None, "empty response"
-    cleaned = text.strip()
+    cleaned = _strip_reasoning_blocks(text.strip())
+    if not cleaned:
+        return None, "empty response after reasoning strip"
     if cleaned.startswith("```"):
         lines = cleaned.splitlines()
         cleaned = "\n".join(lines[1:-1] if len(lines) >= 2 and lines[-1].strip() == "```" else lines[1:]).strip()
@@ -257,10 +274,12 @@ def _parse_behavior_frame(
     )
     conf_raw = payload.get("confidence")
     conf: float | None = None
-    if isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool):
+    choice_val = payload.get("choice")
+    if opt_probs and isinstance(choice_val, str) and choice_val in opt_probs:
+        # Prefer temperature-scaled empirical token logprob probability over uncalibrated verbal self-confidence
+        conf = opt_probs[choice_val]
+    elif isinstance(conf_raw, (int, float)) and not isinstance(conf_raw, bool):
         conf = max(0.0, min(1.0, float(conf_raw)))
-    elif opt_probs and payload.get("choice") in opt_probs:
-        conf = opt_probs[str(payload["choice"])]
 
     try:
         frame = BehaviorFrame(
@@ -398,13 +417,19 @@ class NativeAsyncRouter:
         if self.seed is not None:
             payload["seed"] = self.seed + req.draw_index
 
+        raw_prefix = self.model.split("/", 1)[0].lower().strip() if "/" in self.model else ""
+        if (raw_prefix == "vllm" or (not raw_prefix and self.model.lower().startswith("qwen3"))) and "qwen3" in self.model.lower():
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+
         if self.async_transport is not None:
             out = await self.async_transport(payload)
             out.setdefault("_provider_call", True)
             return out
 
-        _, model_name, api_key, base_url = resolve_provider_endpoint(self.model)
+        provider, model_name, api_key, base_url = resolve_provider_endpoint(self.model)
         payload["model"] = model_name
+        if provider == "vllm" and "qwen3" in model_name.lower():
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         assert client is not None
         resp = await client.post(
             f"{base_url}/chat/completions",
@@ -603,6 +628,9 @@ class NativeRouterBackend:
         resps = self.router.execute_batch(r_reqs)
         out: list[CallResult] = []
         for resp in resps:
+            frame = resp.frame
+            opt_probs = (dict(frame.option_probs) if (frame and frame.option_probs) else None)
+            cal_conf = frame.confidence if frame is not None else None
             out.append(
                 CallResult(
                     text=resp.raw_text,
@@ -615,6 +643,8 @@ class NativeRouterBackend:
                     error_kind=resp.error_kind,
                     from_cache=resp.from_cache,
                     attempted=resp.error_kind != "budget",
+                    option_probs=opt_probs,
+                    calibrated_confidence=cal_conf,
                 )
             )
         return out

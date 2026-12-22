@@ -15,6 +15,7 @@ from societytwin.training.corpus import (
 )
 from societytwin.training.qlora_trainer import (
     DEFAULT_LORA_TARGET_MODULES,
+    DEFAULT_QWEN3_BACKBONE,
     SUPPORTED_OPEN_WEIGHT_BACKBONES,
     MissingGPURuntimeError,
     QLoRATrainingConfig,
@@ -35,6 +36,7 @@ from societytwin.training.qlora_trainer import (
 
 __all__ = [
     "DEFAULT_LORA_TARGET_MODULES",
+    "DEFAULT_QWEN3_BACKBONE",
     "OUT_OF_TEMPLATE_FAMILIES",
     "SUPPORTED_OPEN_WEIGHT_BACKBONES",
     "TEMPLATE_FAMILIES",

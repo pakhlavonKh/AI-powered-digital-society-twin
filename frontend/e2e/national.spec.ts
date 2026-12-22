@@ -12,7 +12,7 @@ test("sidebar groups the recorded run with experiments, and the empty dashboard 
   await page.goto("/");
   await heading(page, "SocietyTwin Dashboard");
   const links = page.getByRole("navigation", { name: "Workbench" }).getByRole("link");
-  await expect(links).toHaveText([/Dashboard/, /Population/, /Cohorts/, /Personas/, /New Experiment/, /University Sim/, /Candidates v2/, /Experiments/, /Results/, /Historical Run3/,
+  await expect(links).toHaveText([/Dashboard/, /Population/, /Cohorts/, /Personas/, /New Experiment/, /University Sim/, /^Candidates$/, /Experiments/, /Results/, /Historical Run3/,
     /Programs/, /Candidates/, /Scenario Setup/, /Placement Results/, /Compare Scenarios/, /Validation/, /Data Sources/, /Settings/]);
   await expect(page.getByText("No experiment results yet.")).toBeVisible();
   await expect(page.locator(".tile").filter({ hasText: "Province coverage" })).toContainText("0 / 81");
@@ -169,12 +169,14 @@ test("validation and data sources report fit, coverage and missingness without s
   await expect(page.getByRole("heading", { name: "Constraint rules" })).toBeVisible();
 });
 
-test("prompt compilation runs free-text experiments and /university handles scenario links end-to-end", async ({ page }) => {
+test("pipeline-test free-text experiments and /university scenario links work end-to-end", async ({ page }) => {
   await page.goto("/experiments/new");
+  await page.getByLabel("Execution Engine:").selectOption("stub:fake");
   await page.getByLabel("Policy simulation prompt").fill("In your own words explain how residents in Ankara react to bus fares");
   await page.getByRole("button", { name: "Compile & review plan" }).click();
   await expect(page.getByRole("heading", { name: "Reviewed execution plan" })).toBeVisible();
   const run = page.getByRole("button", { name: "Run experiment" });
+  await expect(page.getByText("Executable after confirmation")).toBeVisible();
   await page.getByRole("checkbox", { name: /I reviewed this plan/ }).check();
   await run.click();
   await expect(page).toHaveURL(/\/results\/run_/);

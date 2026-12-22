@@ -40,6 +40,11 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
   const [cohortSize, setCohortSize] = useState(240);
   const [maxEvals, setMaxEvals] = useState(32);
   const [useOdFlows, setUseOdFlows] = useState(true);
+  const [candidateV2RunId, setCandidateV2RunId] = useState("");
+  const [candidateV2Method, setCandidateV2Method] = useState<"method_a" | "method_b">("method_a");
+  const [preferenceMode, setPreferenceMode] = useState<"regenerate_preference_model" | "fixed_list">(
+    "regenerate_preference_model",
+  );
 
   const [calibrating, setCalibrating] = useState(false);
   const [calErr, setCalErr] = useState<ApiError | null>(null);
@@ -90,6 +95,9 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
           cohort_size: cohortSize,
           seed: 42,
           population_id: populationId,
+          candidate_v2_run_id: candidateV2RunId.trim() || null,
+          candidate_v2_method: candidateV2Method,
+          preference_mode: preferenceMode,
           use_ankara_od_flows: useOdFlows,
           max_evals: maxEvals,
         },
@@ -120,6 +128,9 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
           seed: 42,
           alpha,
           population_id: populationId,
+          candidate_v2_run_id: candidateV2RunId.trim() || null,
+          candidate_v2_method: candidateV2Method,
+          preference_mode: preferenceMode,
           use_ankara_od_flows: useOdFlows,
           calibrate_if_missing: true,
           max_evals: maxEvals,
@@ -199,6 +210,28 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
             <label htmlFor="ucal-evals">Max SMM evaluations</label>
             <input id="ucal-evals" type="number" min={5} max={300} value={maxEvals} onChange={(e) => setMaxEvals(Math.max(5, Number(e.target.value) || 32))} />
           </div>
+          <div className="field">
+            <label htmlFor="ucal-cv2-run">Candidate V2 run ID (optional)</label>
+            <input id="ucal-cv2-run" type="text" placeholder="Leave blank for cohort_synth" value={candidateV2RunId} onChange={(e) => setCandidateV2RunId(e.target.value)} />
+          </div>
+          <div className="field">
+            <label htmlFor="ucal-cv2-method">Candidate V2 preference method</label>
+            <select id="ucal-cv2-method" value={candidateV2Method} onChange={(e) => setCandidateV2Method(e.target.value as "method_a" | "method_b")} disabled={!candidateV2RunId.trim()}>
+              <option value="method_a">Method A (MAUT)</option>
+              <option value="method_b">Method B (Shortlist / LLM)</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="ucal-pref-mode">Evaluated preference rule</label>
+            <select
+              id="ucal-pref-mode"
+              value={preferenceMode}
+              onChange={(e) => setPreferenceMode(e.target.value as "regenerate_preference_model" | "fixed_list")}
+            >
+              <option value="regenerate_preference_model">Regenerated Behavioral Logit (Aggregate SMM)</option>
+              <option value="fixed_list">Fixed Submitted Lists (No Regeneration)</option>
+            </select>
+          </div>
           <div className="field" style={{ justifyContent: "flex-end" }}>
             <label className="check">
               <input type="checkbox" checked={useOdFlows} onChange={(e) => setUseOdFlows(e.target.checked)} />
@@ -220,8 +253,8 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
           <div className="tiles">
             <StatTile label="Initial SMM Loss" value={calRes.smm_diagnostics.initial_loss.toFixed(5)} sub={`${calRes.smm_diagnostics.n_evaluations} solver evals`} />
             <StatTile label="Final SMM Loss" value={calRes.smm_diagnostics.final_loss.toFixed(5)} sub={`Reduced by ${calRes.smm_diagnostics.loss_reduction_pct.toFixed(2)}%`} />
-            <StatTile label="Estimated beta_rank" value={fmtDecimal(calRes.parameter_estimates.beta_rank, 3)} sub={`SE ±${fmtDecimal(calRes.parameter_se.beta_rank, 3)}`} />
-            <StatTile label="Estimated beta_home" value={fmtDecimal(calRes.parameter_estimates.beta_home, 3)} sub={`SE ±${fmtDecimal(calRes.parameter_se.beta_home, 3)}`} />
+            <StatTile label="Estimated beta_rank" value={fmtDecimal(calRes.parameter_estimates.beta_rank, 3)} sub={`Curvature pseudo-SE ±${fmtDecimal(calRes.parameter_se.beta_rank, 3)}`} />
+            <StatTile label="Estimated beta_home" value={fmtDecimal(calRes.parameter_estimates.beta_home, 3)} sub={`Curvature pseudo-SE ±${fmtDecimal(calRes.parameter_se.beta_home, 3)}`} />
           </div>
         </section>
       ) : null}
@@ -232,7 +265,17 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
             <h2 id="bt-res-h">Ex-Ante {btRes.temporal_protocol.test_year} Placement Backtest</h2>
             <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
               <Badge tone="good">as_of_year: {btRes.temporal_protocol.test_as_of_year}</Badge>
-              <Badge tone="good">future_leakage_prevented: {String(btRes.temporal_protocol.future_leakage_prevented)}</Badge>
+              <Badge tone={btRes.temporal_protocol.future_leakage_prevented ? "good" : "warn"}>
+                future_leakage_prevented: {String(btRes.temporal_protocol.future_leakage_prevented)}
+              </Badge>
+              <Badge tone="info">
+                mode: {btRes.model_identity?.preference_mode ?? "regenerate_preference_model"}
+              </Badge>
+              {btRes.model_identity?.test_consumed_preferences_sha256 ? (
+                <Badge tone="neutral">
+                  lists sha256: {btRes.model_identity.test_consumed_preferences_sha256.slice(0, 10)}
+                </Badge>
+              ) : null}
               <Badge tone={btRes.preference_model.coefficients_calibrated ? "good" : "warn"}>
                 coefficients_calibrated: {String(btRes.preference_model.coefficients_calibrated)}
               </Badge>
@@ -251,11 +294,21 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
               sub={`log10 MAE ${btRes.test_metrics.cutoff_rank.log10_mae !== null ? btRes.test_metrics.cutoff_rank.log10_mae.toFixed(4) : "–"} · Spearman r=${btRes.test_metrics.cutoff_rank.spearman_r?.toFixed(3) ?? "–"}`}
             />
             <StatTile label="Matched Programs" value={fmtInt(btRes.test_metrics.matched_programs)} sub={`${fmtInt(btRes.test_metrics.ranked_programs)} with official ranks`} />
+            {btRes.test_metrics.naive_baselines ? (
+              <StatTile
+                label="Uncalibrated Preset Fill MAE"
+                value={btRes.test_metrics.naive_baselines.uncalibrated_medium_preset.fill_rate_mae?.toFixed(4) ?? "–"}
+                sub={`LOCF (${btRes.test_metrics.naive_baselines.prior_year_persistence.source_year}): ${btRes.test_metrics.naive_baselines.prior_year_persistence.fill_rate_mae?.toFixed(4) ?? "–"} · SMM beats/ties uncal: ${String(btRes.test_metrics.beats_baselines?.beats_or_ties_uncalibrated_loss ?? "–")}`}
+              />
+            ) : null}
           </div>
 
           <div className="table-wrap">
             <table>
-              <caption>Held-out {btRes.temporal_protocol.test_year} program forecasts with Split Conformal uncertainty bounds (showing up to 50 programs).</caption>
+              <caption>
+                Held-out {btRes.temporal_protocol.test_year} program forecasts with Split Conformal uncertainty bounds (exporting all{" "}
+                {fmtInt(btRes.program_forecasts_total ?? btRes.program_forecasts.length)} matched programs; showing first 25 below).
+              </caption>
               <thead>
                 <tr>
                   <th>Program ID</th>
@@ -300,6 +353,47 @@ export function CalibrationBacktestStudio({ regStatus, populationId }: Props) {
               </tbody>
             </table>
           </div>
+
+          {btRes.university_summary && btRes.university_summary.length > 0 ? (
+            <div className="table-wrap">
+              <table>
+                <caption>Historical Validation Studio: University-level predicted vs. actual fill rates ({btRes.temporal_protocol.test_year}).</caption>
+                <thead>
+                  <tr>
+                    <th>University</th>
+                    <th className="num">Programs</th>
+                    <th className="num">Mean Pred Fill</th>
+                    <th className="num">Mean Actual Fill</th>
+                    <th className="num">Fill MAE</th>
+                    <th className="num">Conformal PICP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {btRes.university_summary.map((u) => (
+                    <tr key={u.university_name}>
+                      <th>{u.university_name}</th>
+                      <td className="num">{fmtInt(u.program_count)}</td>
+                      <td className="num">{fmtPct(u.mean_predicted_fill_rate, 1)}</td>
+                      <td className="num">{fmtPct(u.mean_actual_fill_rate, 1)}</td>
+                      <td className="num">{u.fill_rate_mae.toFixed(4)}</td>
+                      <td className="num">{u.conformal_picp !== null ? fmtPct(u.conformal_picp, 1) : "–"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+
+          {btRes.not_evaluable_metrics && btRes.not_evaluable_metrics.length > 0 ? (
+            <div className="stack" style={{ gap: 6 }}>
+              <h3 style={{ margin: 0, fontSize: "0.95rem" }}>Metrics Marked <code>not_evaluable</code></h3>
+              {btRes.not_evaluable_metrics.map((m) => (
+                <div key={m.metric_id} className="notice">
+                  <Badge tone="neutral">{m.status}</Badge> <code>{m.metric_id}</code> — <span className="small muted">{m.reason}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </section>
       ) : null}
 

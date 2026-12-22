@@ -261,6 +261,7 @@ describe("Phase 5 Calibration, Uncertainty & Gates Frontend UI", () => {
 
     render(<RunPage />);
     await waitFor(() => expect(screen.getByText(/3-Engine Consistency Comparison/i)).toBeInTheDocument());
+    expect(screen.queryByText("Cost")).not.toBeInTheDocument();
     expect(screen.getByText("Aligned within JSD threshold")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /Check Baseline Gate/i }));
     await waitFor(() => expect(screen.getByText(/Baseline Gate Decision: APPROVED/)).toBeInTheDocument());

@@ -208,8 +208,7 @@ test("live /university prompt studio compiles, runs counterfactuals, and display
   await heading(page, "University Decision & Placement Simulator");
   await expect(page.getByRole("heading", { name: "Ask a University Policy Question" })).toBeVisible();
   await expect(page.getByText(/Connected to SQLite snapshot:|no SQLite DB found at/i)).toBeVisible();
-  await page.locator("summary", { hasText: /Advanced query options/ }).click();
-  await page.getByLabel(/Catalog source/i).selectOption("");
+  await page.getByLabel("University catalog").selectOption("");
   await page.getByLabel(/Target university/i).selectOption("UNI_ANK_FOUND");
   await page.getByRole("button", { name: "Compile Query Plan" }).click();
   await expect(page.getByText(/Compiled Plan: application_demand/i)).toBeVisible();

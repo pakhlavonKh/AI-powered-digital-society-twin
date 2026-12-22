@@ -108,10 +108,10 @@ class CohortSpec(BaseModel):
 
 class ModelSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    backend: str = Field(pattern="^(stub|matraix|native_async)$",
-                         description="stub: offline deterministic placeholder. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs.")
+    backend: str = Field(pattern="^(stub|calibrated_logit|local_qlora|matraix|native_async)$",
+                         description="stub: offline deterministic placeholder. calibrated_logit: Turkish Law 4736 & socioeconomic multinomial logit engine. local_qlora: in-process local Turkish QLoRA Prefix-Trie adapter. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs.")
     transport: str = Field(default="fake", pattern="^(fake|live)$",
-                           description="fake = deterministic zero-cost mock; live = provider calls (gated).")
+                           description="fake = deterministic zero-cost mock; live = provider/GPU calls (gated for external APIs).")
     model: str | None = Field(default=None, pattern=MODEL_PATTERN)
     temperature: float = Field(default=0.0, ge=0, le=2)
     seed: int | None = Field(default=None, ge=0, le=MAX_SEED, description="Passed to backends that support a sampling seed.")
@@ -125,8 +125,8 @@ class ModelSpec(BaseModel):
     def _consistent(self):
         if self.backend in ("matraix", "native_async") and self.transport == "live" and not self.model:
             raise ValueError("Live execution needs an explicit provider/model")
-        if self.backend == "stub" and self.transport != "fake":
-            raise ValueError("The stub backend never calls a provider")
+        if self.backend in ("stub", "calibrated_logit") and self.transport != "fake":
+            raise ValueError(f"The {self.backend} backend runs locally and never calls an external provider")
         return self
 
 
@@ -162,7 +162,7 @@ class ScenarioReference(BaseModel):
     scenario_id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
     scenario_version: str = Field(pattern=r"^\d+\.\d+\.\d+$")
     question_id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
-    question_type: str = Field(default="single_choice", pattern="^(single_choice|free_text)$")
+    question_type: str = Field(default="single_choice", pattern="^(single_choice|free_text|likert_5)$")
     province_codes: list[str] | None = Field(default=None, max_length=81,
                                              description="Provinces the scenario applies to; None = no restriction.")
     minimum_age: int | None = Field(default=None, ge=0, le=120)

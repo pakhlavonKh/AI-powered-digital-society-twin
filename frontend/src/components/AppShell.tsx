@@ -19,11 +19,13 @@ export const NAV: { href: string; label: string; icon: string; group: string; ta
   { href: "/personas", label: "Personas", icon: "persona", group: "Population" },
   { href: "/experiments/new", label: "New Experiment", icon: "experiment", group: "Experiments" },
   { href: "/university", label: "University Sim", icon: "university", group: "Experiments" },
-  { href: "/candidates-v2", label: "Candidates v2", icon: "cohorts", group: "Experiments", title: "Candidate Population v2 staged pipeline, Method A/B & compatibility" },
+  { href: "/candidates-v2", label: "Candidates", icon: "cohorts", group: "Experiments", title: "Candidate Population v2 staged pipeline, Method A/B & compatibility" },
   { href: "/experiments", label: "Experiments", icon: "layers", group: "Experiments" },
   { href: "/results", label: "Results", icon: "results", group: "Experiments" },
-  { href: "/historical", label: "Historical Run3", icon: "archive", group: "Experiments", tag: "Recorded proof of concept",
-    title: "Historical Ankara proof of concept (recorded MatrAIx run3)" },
+  {
+    href: "/historical", label: "Historical Run3", icon: "archive", group: "Experiments", tag: "Recorded proof of concept",
+    title: "Historical Ankara proof of concept (recorded MatrAIx run3)"
+  },
   { href: "/university/programs", label: "Programs", icon: "university", group: "University Simulation", title: "University & Program Explorer (registry data)" },
   { href: "/university/candidates", label: "Candidates", icon: "persona", group: "University Simulation", title: "Synthetic Candidate Explorer" },
   { href: "/university/scenarios", label: "Scenario Setup", icon: "experiment", group: "University Simulation", title: "University placement scenario setup" },
@@ -57,8 +59,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <nav className="sidebar" aria-label="Workbench">
         <div className="sidebar-head">
           <div className="brand">
-            <span className="brand-mark"><Icon name="network" size={22}/></span>
-            <span><span className="brand-name">SocietyTwin</span><span className="brand-sub">Synthetic society experiments<br/>for Türkiye</span></span>
+            <span className="brand-mark"><Icon name="network" size={22} /></span>
+            <span><span className="brand-name">SocietyTwin</span><span className="brand-sub">Synthetic society experiments<br />for Türkiye</span></span>
           </div>
           <button type="button" className="button small nav-toggle" aria-expanded={open} aria-controls="nav-list" onClick={() => setOpen((v) => !v)}>{open ? "Close menu" : "Menu"}</button>
         </div>
@@ -68,13 +70,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {item.group && (i === 0 || NAV[i - 1].group !== item.group) ? <span className="nav-group">{item.group}</span> : null}
               {!item.group && i > 0 ? <span className="nav-divider" aria-hidden="true" /> : null}
               <Link className="nav-link" href={hrefFor(item.href)} title={item.title}
-                    aria-current={isCurrent(item.href, pathname) ? "page" : undefined} onClick={() => setOpen(false)}>
-                <Icon name={item.icon} size={17}/><span>{item.label}{item.tag ? <> <small className="nav-tag">{item.tag}</small></> : null}</span>
+                aria-current={isCurrent(item.href, pathname) ? "page" : undefined} onClick={() => setOpen(false)}>
+                <Icon name={item.icon} size={17} /><span>{item.label}{item.tag ? <> <small className="nav-tag">{item.tag}</small></> : null}</span>
               </Link>
             </li>
           ))}
         </ul>
-        <div className="sidebar-foot"><span className="workspace-indicator"/><span>Local workspace<small>Fictional synthetic residents only</small></span></div>
+        <div className="sidebar-foot"><span className="workspace-indicator" /><span>Local workspace<small>Fictional synthetic residents only</small></span></div>
       </nav>
       <div className="main">
         {historical ? <BuildBar /> : university ? <UniversityBar /> : <PopulationBar />}

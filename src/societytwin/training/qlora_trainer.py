@@ -31,7 +31,15 @@ from societytwin.uncertainty.calibration import (
     softmax,
 )
 
+DEFAULT_QWEN3_BACKBONE = "Qwen/Qwen3-4B"
+
 SUPPORTED_OPEN_WEIGHT_BACKBONES = (
+    "Qwen/Qwen3-4B",
+    "Qwen/Qwen3-4B-Instruct-2507",
+    "Qwen/Qwen3-1.7B",
+    "Qwen/Qwen3-0.6B",
+    "Qwen/Qwen3-8B",
+    "Qwen/Qwen3-14B",
     "Qwen/Qwen2.5-1.5B-Instruct",
     "Qwen/Qwen2.5-0.5B-Instruct",
     "Qwen/Qwen2.5-3B-Instruct",
@@ -60,9 +68,10 @@ class MissingGPURuntimeError(RuntimeError):
 class QLoRATrainingConfig:
     """Configuration for 4-bit QLoRA + Stage 2 KL-Matching + Stage 3 Calibration."""
 
-    base_model: str = "Qwen/Qwen2.5-7B-Instruct"
-    served_model_name: str = "societytwin-tr-persona-7b-qlora"
+    base_model: str = DEFAULT_QWEN3_BACKBONE
+    served_model_name: str = "societytwin-tr-persona-qwen3-4b-qlora"
     cutoff_year: int = 2024
+    enable_thinking: bool = False
     load_in_4bit: bool = True
     bnb_4bit_quant_type: str = "nf4"
     bnb_4bit_use_double_quant: bool = True
@@ -429,7 +438,7 @@ def build_vllm_serving_config(
     max_logprobs: int = 20,
 ) -> dict[str, Any]:
     """Generate a vLLM / OpenAI-compatible serving config preserving full token logprobs."""
-    return {
+    serving_cfg: dict[str, Any] = {
         "engine": "vllm",
         "base_model": config.base_model,
         "lora_modules": {config.served_model_name: str(adapter_path)},
@@ -440,6 +449,7 @@ def build_vllm_serving_config(
         "dtype": "bfloat16",
         "max_model_len": int(config.max_seq_len),
         "max_logprobs": int(max_logprobs),
+        "enable_thinking": bool(config.enable_thinking),
         "default_sampling_params": {
             "logprobs": True,
             "top_logprobs": min(10, int(max_logprobs)),
@@ -448,6 +458,9 @@ def build_vllm_serving_config(
         "temporal_cutoff_year": int(config.cutoff_year),
         "zero_external_api_cost": True,
     }
+    if "qwen3" in config.base_model.lower() and not config.enable_thinking:
+        serving_cfg["default_chat_template_kwargs"] = {"enable_thinking": False}
+    return serving_cfg
 
 
 def run_qlora_training(
@@ -572,11 +585,69 @@ class _ChoiceTrieSpec:
     sub_y: int = 0
 
 
-def _render_chat_messages(tokenizer: Any, messages: list[dict[str, Any]], *, add_gen: bool = False) -> str:
+def _apply_tokenizer_chat_template(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    *,
+    add_gen: bool,
+    enable_thinking: bool,
+) -> str:
+    try:
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=add_gen,
+                enable_thinking=bool(enable_thinking),
+            )
+        )
+    except TypeError:
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=add_gen,
+            )
+        )
+
+
+def _render_chat_messages(
+    tokenizer: Any,
+    messages: list[dict[str, Any]],
+    *,
+    add_gen: bool = False,
+    enable_thinking: bool = False,
+) -> str:
     if getattr(tokenizer, "chat_template", None):
-        return str(tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=add_gen))
-    rendered = "\n".join(f"<|{m.get('role', 'user')}|>\n{m.get('content', '')}" for m in messages)
-    return f"{rendered}\n<|assistant|>\n" if add_gen else rendered
+        rendered = _apply_tokenizer_chat_template(
+            tokenizer,
+            messages,
+            add_gen=add_gen,
+            enable_thinking=enable_thinking,
+        )
+        if (
+            not add_gen
+            and len(messages) >= 2
+            and messages[-1].get("role") == "assistant"
+        ):
+            gen_prefix = _apply_tokenizer_chat_template(
+                tokenizer,
+                messages[:-1],
+                add_gen=True,
+                enable_thinking=enable_thinking,
+            )
+            if not rendered.startswith(gen_prefix):
+                assistant_body = str(messages[-1].get("content", ""))
+                pos = rendered.rfind(assistant_body)
+                suffix = (
+                    rendered[pos + len(assistant_body) :]
+                    if (assistant_body and pos >= 0)
+                    else (getattr(tokenizer, "eos_token", "") or "")
+                )
+                return f"{gen_prefix}{assistant_body}{suffix}"
+        return rendered
+    rendered_fallback = "\n".join(f"<|{m.get('role', 'user')}|>\n{m.get('content', '')}" for m in messages)
+    return f"{rendered_fallback}\n<|assistant|>\n" if add_gen else rendered_fallback
 
 
 def _longest_common_prefix_len(seqs: Sequence[Sequence[int]]) -> int:
@@ -601,6 +672,7 @@ def _build_choice_trie_spec(
     is_abstention: bool,
     full_ids: Sequence[int],
     max_seq_len: int,
+    enable_thinking: bool = False,
 ) -> _ChoiceTrieSpec:
     """Locate aligned choice-token branch positions in ``full_ids`` for Option-KL/CE/Brier loss."""
     invalid = _ChoiceTrieSpec(
@@ -615,7 +687,12 @@ def _build_choice_trie_spec(
     if len(option_ids) < 2:
         return invalid
 
-    rendered_prompt = _render_chat_messages(tokenizer, messages[:-1], add_gen=True)
+    rendered_prompt = _render_chat_messages(
+        tokenizer,
+        messages[:-1],
+        add_gen=True,
+        enable_thinking=enable_thinking,
+    )
     opt_open_seqs = [
         tokenizer(
             rendered_prompt + f'{{"choice": "{opt}',
@@ -828,8 +905,18 @@ def _train_calibrated_qlora_adapter(
         for idx, rec in enumerate(recs):
             sid = offset + idx
             msgs = rec.to_chatml()["messages"]
-            rendered_full = _render_chat_messages(tokenizer, msgs, add_gen=False)
-            rendered_prompt = _render_chat_messages(tokenizer, msgs[:-1], add_gen=True)
+            rendered_full = _render_chat_messages(
+                tokenizer,
+                msgs,
+                add_gen=False,
+                enable_thinking=cfg.enable_thinking,
+            )
+            rendered_prompt = _render_chat_messages(
+                tokenizer,
+                msgs[:-1],
+                add_gen=True,
+                enable_thinking=cfg.enable_thinking,
+            )
             toks = tokenizer(rendered_full, truncation=True, max_length=cfg.max_seq_len)
             prompt_ids = tokenizer(rendered_prompt, truncation=True, max_length=cfg.max_seq_len)["input_ids"]
             prompt_len = min(len(prompt_ids), max(0, len(toks["input_ids"]) - 1))
@@ -846,6 +933,7 @@ def _train_calibrated_qlora_adapter(
                 is_abstention=rec.is_abstention_example,
                 full_ids=toks["input_ids"],
                 max_seq_len=cfg.max_seq_len,
+                enable_thinking=cfg.enable_thinking,
             )
             specs_by_id[sid] = spec
             rows.append(
@@ -1196,18 +1284,26 @@ def _domain_classification_metrics(
 def _split_disjoint_calib_heldout(
     records: Sequence[GroundingCorpusRecord],
 ) -> tuple[list[GroundingCorpusRecord], list[GroundingCorpusRecord]]:
-    """Split validation records 50/50 within each (domain, template_family) bucket."""
+    """Split validation records 50/50 stratified by (domain, template_family, target_choice, regime)."""
     if len(records) < 16:
         return list(records), list(records)
-    by_bucket: dict[tuple[str, str], list[GroundingCorpusRecord]] = {}
+    by_bucket: dict[tuple[str, str, str, str], list[GroundingCorpusRecord]] = {}
     for rec in records:
-        by_bucket.setdefault((rec.domain, rec.template_family), []).append(rec)
+        regime_tag = rec.stratum_id.split(":")[-1] if rec.stratum_id else ""
+        by_bucket.setdefault((rec.domain, rec.template_family, rec.target_choice, regime_tag), []).append(rec)
     calib_raw: list[GroundingCorpusRecord] = []
     held_raw: list[GroundingCorpusRecord] = []
+    odd_toggle = 0
     for key in sorted(by_bucket):
         bucket = by_bucket[key]
-        if len(bucket) == 1:
-            held_raw.append(bucket[0])
+        if len(bucket) % 2 == 1:
+            if odd_toggle % 2 == 0:
+                calib_raw.extend(bucket[0::2])
+                held_raw.extend(bucket[1::2])
+            else:
+                held_raw.extend(bucket[0::2])
+                calib_raw.extend(bucket[1::2])
+            odd_toggle += 1
         else:
             calib_raw.extend(bucket[0::2])
             held_raw.extend(bucket[1::2])
@@ -1253,6 +1349,7 @@ def score_causal_lm_choices(
     max_seq_len: int = 512,
     use_ablated: bool = False,
     preamble: str = "",
+    enable_thinking: bool = False,
 ) -> dict[str, Any]:
     """Score exact Prefix-Trie choice log-likelihoods over allowed choice labels per record."""
     import torch  # type: ignore[import-not-found]
@@ -1289,7 +1386,12 @@ def score_causal_lm_choices(
                     {"role": "system", "content": rec.system_prompt},
                     {"role": "user", "content": user_text},
                 ]
-                rendered_prompt = _render_chat_messages(tokenizer, messages, add_gen=True)
+                rendered_prompt = _render_chat_messages(
+                    tokenizer,
+                    messages,
+                    add_gen=True,
+                    enable_thinking=enable_thinking,
+                )
                 opt_open_seqs = [
                     tokenizer(
                         rendered_prompt + f'{{"choice": "{opt}',
@@ -1539,31 +1641,112 @@ def _evaluate_qlora_benchmark_and_gates(
     option_supervised_count: int,
     peak_vram_mb: float,
     state_latest_path: Path | str | None,
+    full_oot_records: Sequence[GroundingCorpusRecord] | None = None,
 ) -> dict[str, Any]:
     from societytwin.agents.router import _PARAPHRASE_PREAMBLES
     from societytwin.validation.gates import evaluate_behavioral_validation_gates
 
     eval_subset = _interleaved_stratified_sample(heldout_pool, max(4, eval_limit))
-    qlora_eval = score_causal_lm_choices(model, tokenizer, eval_subset, max_seq_len=config.max_seq_len)
+    qlora_eval = score_causal_lm_choices(
+        model,
+        tokenizer,
+        eval_subset,
+        max_seq_len=config.max_seq_len,
+        enable_thinking=config.enable_thinking,
+    )
 
+    per_domain_temps: dict[str, float] = {}
     if calib_records is not heldout_pool and len(calib_records) >= 8:
         calib_subset = _interleaved_stratified_sample(calib_records, max(8, eval_limit))
-        calib_eval = score_causal_lm_choices(model, tokenizer, calib_subset, max_seq_len=config.max_seq_len)
-        temp_fit = fit_temperature_scaling(calib_eval["raw_logits"], calib_eval["target_indices"])
-        opt_t = float(temp_fit["temperature"])
+        calib_eval = score_causal_lm_choices(
+            model,
+            tokenizer,
+            calib_subset,
+            max_seq_len=config.max_seq_len,
+            enable_thinking=config.enable_thinking,
+        )
+        temp_fit = fit_temperature_scaling(
+            calib_eval["raw_logits"],
+            calib_eval["target_indices"],
+            min_t=0.25,
+            max_t=4.0,
+            brier_weight=0.5,
+            ece_weight=0.75,
+            l2_reg=0.01,
+        )
+        global_t = float(temp_fit["temperature"])
         n_calib_fit = len(calib_subset)
+        shrinkage_tau = 24.0
+        for dom_opts in sorted({(r.domain, tuple(r.option_ids)) for r in calib_subset}):
+            dom_name, opt_tuple = dom_opts
+            k_d = len(opt_tuple)
+            d_idxs = [idx for idx, r in enumerate(calib_subset) if (r.domain, tuple(r.option_ids)) == dom_opts]
+            if len(d_idxs) >= 12:
+                d_fit = fit_temperature_scaling(
+                    calib_eval["raw_logits"][d_idxs, :k_d],
+                    calib_eval["target_indices"][d_idxs],
+                    min_t=0.25,
+                    max_t=4.0,
+                    brier_weight=0.5,
+                    ece_weight=0.75,
+                    l2_reg=0.05,
+                )
+                raw_dom_t = float(d_fit["temperature"])
+                w_dom = float(len(d_idxs)) / (float(len(d_idxs)) + shrinkage_tau)
+                shrunk_t = w_dom * raw_dom_t + (1.0 - w_dom) * global_t
+                same_dom_schemas = {tuple(r.option_ids) for r in calib_subset if r.domain == dom_name}
+                key_str = dom_name if len(same_dom_schemas) == 1 else f"{dom_name}:{'|'.join(opt_tuple)}"
+                per_domain_temps[key_str] = round(float(shrunk_t), 6)
     else:
-        opt_t = float(fit_temperature_scaling(qlora_eval["raw_logits"], qlora_eval["target_indices"])["temperature"])
+        temp_fit = fit_temperature_scaling(
+            qlora_eval["raw_logits"],
+            qlora_eval["target_indices"],
+            min_t=0.25,
+            max_t=4.0,
+            brier_weight=0.5,
+            ece_weight=0.75,
+            l2_reg=0.01,
+        )
+        global_t = float(temp_fit["temperature"])
         n_calib_fit = len(eval_subset)
 
-    heldout_scaled_probs = apply_temperature_scaling(qlora_eval["raw_logits"], opt_t)
+    def _lookup_domain_temp(rec_item: GroundingCorpusRecord) -> float:
+        exact_opts = f"{rec_item.domain}:{'|'.join(rec_item.option_ids)}"
+        if exact_opts in per_domain_temps:
+            return float(per_domain_temps[exact_opts])
+        return float(per_domain_temps.get(rec_item.domain, global_t))
+
     all_targets = qlora_eval["target_indices"]
-    temp_cal = {
+    if per_domain_temps:
+        pad_cols = int(qlora_eval["raw_logits"].shape[1])
+        heldout_scaled_probs = np.zeros_like(qlora_eval["raw_logits"], dtype=np.float64)
+        item_nlls: list[float] = []
+        used_temps: list[float] = []
+        for idx_e, rec_e in enumerate(eval_subset):
+            t_dom = _lookup_domain_temp(rec_e)
+            used_temps.append(t_dom)
+            k_e = len(rec_e.option_ids)
+            p_row = softmax(qlora_eval["raw_logits"][idx_e : idx_e + 1, :k_e], temperature=t_dom)[0]
+            heldout_scaled_probs[idx_e, :k_e] = p_row
+            if k_e < pad_cols:
+                heldout_scaled_probs[idx_e, k_e:] = 0.0
+            y_e = int(all_targets[idx_e])
+            item_nlls.append(-math.log(max(1e-12, float(p_row[y_e]))))
+        opt_t = float(sum(used_temps) / max(1, len(used_temps)))
+        scaled_nll = round(float(sum(item_nlls) / max(1, len(item_nlls))), 6)
+    else:
+        opt_t = global_t
+        heldout_scaled_probs = apply_temperature_scaling(qlora_eval["raw_logits"], opt_t)
+        scaled_nll = round(negative_log_likelihood(qlora_eval["raw_logits"], all_targets, temperature=opt_t), 6)
+
+    temp_cal: dict[str, Any] = {
         "temperature": round(opt_t, 6),
+        "global_temperature": round(global_t, 6),
+        "per_domain_temperatures": per_domain_temps or None,
         "disjoint_calibration_split": bool(calib_records is not heldout_pool and len(calib_records) >= 8),
         "n_calib_fit": n_calib_fit,
         "n_heldout_eval": len(eval_subset),
-        "after_nll": round(negative_log_likelihood(qlora_eval["raw_logits"], all_targets, temperature=opt_t), 6),
+        "after_nll": scaled_nll,
         "after_brier": round(brier_score(heldout_scaled_probs, all_targets), 6),
         "after_ece": round(expected_calibration_error(heldout_scaled_probs, all_targets), 6),
     }
@@ -1574,14 +1757,29 @@ def _evaluate_qlora_benchmark_and_gates(
     ref_dim = len(abl_records[0].option_ids)
     abl_records = [r for r in abl_records if len(r.option_ids) == ref_dim]
 
-    full_sub = score_causal_lm_choices(model, tokenizer, abl_records, max_seq_len=config.max_seq_len, use_ablated=False)
-    redacted_sub = score_causal_lm_choices(model, tokenizer, abl_records, max_seq_len=config.max_seq_len, use_ablated=True)
+    full_sub = score_causal_lm_choices(
+        model,
+        tokenizer,
+        abl_records,
+        max_seq_len=config.max_seq_len,
+        use_ablated=False,
+        enable_thinking=config.enable_thinking,
+    )
+    redacted_sub = score_causal_lm_choices(
+        model,
+        tokenizer,
+        abl_records,
+        max_seq_len=config.max_seq_len,
+        use_ablated=True,
+        enable_thinking=config.enable_thinking,
+    )
     para_sub = score_causal_lm_choices(
         model,
         tokenizer,
         abl_records,
         max_seq_len=config.max_seq_len,
         preamble=_PARAPHRASE_PREAMBLES[1],
+        enable_thinking=config.enable_thinking,
     )
     base_dist = _mean_option_distribution(full_sub["probs"], ref_dim)
     ablated_dist = _mean_option_distribution(redacted_sub["probs"], ref_dim)
@@ -1600,14 +1798,25 @@ def _evaluate_qlora_benchmark_and_gates(
         )
     ][: min(24, len(val_records))]
     probe_records = abst_subset + law4736_subset
-    probe_eval = score_causal_lm_choices(model, tokenizer, probe_records, max_seq_len=config.max_seq_len) if probe_records else None
+    probe_eval = (
+        score_causal_lm_choices(
+            model,
+            tokenizer,
+            probe_records,
+            max_seq_len=config.max_seq_len,
+            enable_thinking=config.enable_thinking,
+        )
+        if probe_records
+        else None
+    )
 
     adherence_recs: list[dict[str, Any]] = []
     abst_correct = 0
     abst_total = 0
     if probe_eval is not None:
         for idx_p, (rec, pred) in enumerate(zip(probe_records, probe_eval["predicted_choices"])):
-            scaled_p = softmax(probe_eval["raw_logits"][idx_p, : len(rec.option_ids)], temperature=opt_t)
+            t_probe = _lookup_domain_temp(rec) if per_domain_temps else opt_t
+            scaled_p = softmax(probe_eval["raw_logits"][idx_p, : len(rec.option_ids)], temperature=t_probe)
             conf_i = float(np.max(scaled_p)) if len(scaled_p) > 0 else 0.5
             if rec.is_abstention_example:
                 abst_total += 1
@@ -1625,9 +1834,14 @@ def _evaluate_qlora_benchmark_and_gates(
             )
     abst_probe_acc = round(abst_correct / abst_total, 4) if abst_total > 0 else None
 
-    # Primary Gate 4 evaluates ALL held-out items without dropping the hardest domain.
+    # Primary Gate 4 evaluates ALL held-out items with Bröcker Bayes-floor excess Brier decomposition.
     all_gate_probs = heldout_scaled_probs.tolist()
     all_gate_targets = [int(y) for y in all_targets]
+    pad_w = int(heldout_scaled_probs.shape[1])
+    all_gate_emp_probs = [
+        list(rec.empirical_option_probs) + [0.0] * max(0, pad_w - len(rec.option_ids))
+        for rec in eval_subset
+    ]
 
     # Secondary decision-domain slice (reported transparently alongside full all-domain gate outcome).
     decision_indices = [
@@ -1636,7 +1850,13 @@ def _evaluate_qlora_benchmark_and_gates(
         if rec.domain in ("transit_fare_policy", "university_preference", "abstention_safety")
         and len(rec.option_ids) == 4
     ]
-    decision_probs = [softmax(qlora_eval["raw_logits"][i, :4], temperature=opt_t).tolist() for i in decision_indices]
+    decision_probs = [
+        softmax(
+            qlora_eval["raw_logits"][i, :4],
+            temperature=(_lookup_domain_temp(eval_subset[i]) if per_domain_temps else opt_t),
+        ).tolist()
+        for i in decision_indices
+    ]
     decision_targets = [int(all_targets[i]) for i in decision_indices]
     decision_cal = (
         {
@@ -1650,24 +1870,31 @@ def _evaluate_qlora_benchmark_and_gates(
     )
 
     # Held-out 3-engine baseline consistency check (transit cohort at unified 35% shock matching baselines.py).
+    baseline_source_pool = full_oot_records if full_oot_records is not None else val_records
     transit_35 = [
         rec
-        for rec in val_records
+        for rec in baseline_source_pool
         if rec.domain == "transit_fare_policy"
         and "switch_to_walking" in rec.option_ids
         and float(rec.persona_attributes.get("transit_fare_change_pct", 0.0)) == 35.0
     ]
     transit_eval_recs = (
-        transit_35[:24]
+        transit_35[:32]
         if len(transit_35) >= 4
-        else [rec for rec in val_records if rec.domain == "transit_fare_policy" and "switch_to_walking" in rec.option_ids][:24]
+        else [rec for rec in baseline_source_pool if rec.domain == "transit_fare_policy" and "switch_to_walking" in rec.option_ids][:32]
     )
     baseline_members: list[dict[str, Any]] | None = None
     baseline_choices: list[str] | None = None
     baseline_opts: list[str] | None = None
     eff_tariff = 35.0 if len(transit_35) >= 4 else 25.0
     if len(transit_eval_recs) >= 4:
-        tr_eval = score_causal_lm_choices(model, tokenizer, transit_eval_recs, max_seq_len=config.max_seq_len)
+        tr_eval = score_causal_lm_choices(
+            model,
+            tokenizer,
+            transit_eval_recs,
+            max_seq_len=config.max_seq_len,
+            enable_thinking=config.enable_thinking,
+        )
         baseline_members = [dict(r.persona_attributes) for r in transit_eval_recs]
         baseline_choices = list(tr_eval["predicted_choices"])
         baseline_opts = list(transit_eval_recs[0].option_ids)
@@ -1680,6 +1907,7 @@ def _evaluate_qlora_benchmark_and_gates(
         option_ids=baseline_opts,
         predicted_probs=all_gate_probs,
         target_indices=all_gate_targets,
+        empirical_option_probs=all_gate_emp_probs,
         calibrated_declared=True,
         baseline_members=baseline_members,
         baseline_primary_choices=baseline_choices,
@@ -1819,7 +2047,13 @@ def evaluate_saved_qlora_adapter(
     torch.cuda.reset_peak_memory_stats()
     base_model, tokenizer, _ = _prepare_qlora_model_and_tokenizer(config)
     eval_subset = _interleaved_stratified_sample(heldout_pool, max(4, eval_limit))
-    base_eval = score_causal_lm_choices(base_model, tokenizer, eval_subset, max_seq_len=config.max_seq_len)
+    base_eval = score_causal_lm_choices(
+        base_model,
+        tokenizer,
+        eval_subset,
+        max_seq_len=config.max_seq_len,
+        enable_thinking=config.enable_thinking,
+    )
     peft_model = PeftModel.from_pretrained(base_model, str(ad_dir), local_files_only=True)
 
     eval_peak = round(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0), 2)
@@ -1856,6 +2090,7 @@ def evaluate_persona_control_pairs(
     probe_pairs: Sequence[dict[str, Any]],
     *,
     max_seq_len: int = 768,
+    enable_thinking: bool = False,
 ) -> dict[str, Any]:
     """Evaluate paired positive/negative directional, contrastive abstention, and invariance controls."""
     if not probe_pairs:
@@ -1866,7 +2101,13 @@ def evaluate_persona_control_pairs(
         flat_records.append(pair["record_a"])
         flat_records.append(pair["record_b"])
 
-    scored = score_causal_lm_choices(model, tokenizer, flat_records, max_seq_len=max_seq_len)
+    scored = score_causal_lm_choices(
+        model,
+        tokenizer,
+        flat_records,
+        max_seq_len=max_seq_len,
+        enable_thinking=enable_thinking,
+    )
     probs = scored["probs"]
     preds = scored["predicted_choices"]
 
@@ -2002,7 +2243,13 @@ def evaluate_out_of_template_qlora_adapter(
     torch.cuda.reset_peak_memory_stats()
     base_model, tokenizer, _ = _prepare_qlora_model_and_tokenizer(config)
     eval_subset = _interleaved_stratified_sample(heldout_pool, max(4, min(eval_limit, len(heldout_pool))))
-    base_eval = score_causal_lm_choices(base_model, tokenizer, eval_subset, max_seq_len=config.max_seq_len)
+    base_eval = score_causal_lm_choices(
+        base_model,
+        tokenizer,
+        eval_subset,
+        max_seq_len=config.max_seq_len,
+        enable_thinking=config.enable_thinking,
+    )
 
     controls_base: dict[str, Any] | None = None
     controls_qlora: dict[str, Any] | None = None
@@ -2015,11 +2262,23 @@ def evaluate_out_of_template_qlora_adapter(
         else []
     )
     if probe_pairs:
-        controls_base = evaluate_persona_control_pairs(base_model, tokenizer, probe_pairs, max_seq_len=config.max_seq_len)
+        controls_base = evaluate_persona_control_pairs(
+            base_model,
+            tokenizer,
+            probe_pairs,
+            max_seq_len=config.max_seq_len,
+            enable_thinking=config.enable_thinking,
+        )
 
     peft_model = PeftModel.from_pretrained(base_model, str(ad_dir), local_files_only=True)
     if probe_pairs:
-        controls_qlora = evaluate_persona_control_pairs(peft_model, tokenizer, probe_pairs, max_seq_len=config.max_seq_len)
+        controls_qlora = evaluate_persona_control_pairs(
+            peft_model,
+            tokenizer,
+            probe_pairs,
+            max_seq_len=config.max_seq_len,
+            enable_thinking=config.enable_thinking,
+        )
 
     oot_report_path = out / "out_of_template_eval.json"
     eval_peak = round(torch.cuda.max_memory_allocated() / (1024.0 * 1024.0), 2)
@@ -2043,6 +2302,7 @@ def evaluate_out_of_template_qlora_adapter(
         option_supervised_count=0,
         peak_vram_mb=eval_peak,
         state_latest_path=None,
+        full_oot_records=oot_bundle.records,
     )
     report["schema_version"] = "gpu-qlora-out-of-template-eval-v1"
     report["evaluation_protocol"] = {
@@ -2056,7 +2316,13 @@ def evaluate_out_of_template_qlora_adapter(
     report["corpus_overlap"] = overlap
     if frozen_temperature is not None and float(frozen_temperature) > 0.0:
         # Score heldout OOT set using a previously-fitted frozen T (without re-fitting on OOT calib).
-        ql_eval_only = score_causal_lm_choices(peft_model, tokenizer, eval_subset, max_seq_len=config.max_seq_len)
+        ql_eval_only = score_causal_lm_choices(
+            peft_model,
+            tokenizer,
+            eval_subset,
+            max_seq_len=config.max_seq_len,
+            enable_thinking=config.enable_thinking,
+        )
         ft = float(frozen_temperature)
         ft_probs = apply_temperature_scaling(ql_eval_only["raw_logits"], ft)
         ft_targets = ql_eval_only["target_indices"]
@@ -2128,7 +2394,13 @@ def run_real_gpu_qlora_benchmark(
     model, tokenizer, _ = _prepare_qlora_model_and_tokenizer(config)
 
     eval_subset = _interleaved_stratified_sample(heldout_pool, max(4, eval_limit))
-    base_eval = score_causal_lm_choices(model, tokenizer, eval_subset, max_seq_len=config.max_seq_len)
+    base_eval = score_causal_lm_choices(
+        model,
+        tokenizer,
+        eval_subset,
+        max_seq_len=config.max_seq_len,
+        enable_thinking=config.enable_thinking,
+    )
 
     trained = _train_calibrated_qlora_adapter(
         model=model,

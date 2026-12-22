@@ -18,15 +18,10 @@ test("historical pages stay reachable from the sidebar", async ({ page }) => {
   }
 });
 
-test("the dashboard features the recorded run as historical and links to its detail page", async ({ page }) => {
+test("the dashboard keeps historical runs out of live experiment cards", async ({ page }) => {
   await page.goto("/");
-  const card = page.getByRole("region", { name: "Historical TESTLAND ab_complete" });
-  await expect(card).toContainText("Historical / Recorded");
-  await expect(card).toContainText("Completed");
-  await expect(card).toContainText("2 of 4 answers differ");
-  await expect(card).toContainText("fakeprov/artificial-model");
-  await card.getByRole("link", { name: /View ab_complete/ }).click();
-  await heading(page, "Historical Ankara Experiment");
+  await expect(page.getByRole("region", { name: "Historical TESTLAND ab_complete" })).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "Workbench" }).getByRole("link", { name: /Historical Run3/ })).toBeVisible();
 });
 
 test("historical page is an experiment detail view built from recorded evidence, without a national map", async ({ page }) => {

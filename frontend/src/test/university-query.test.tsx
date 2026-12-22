@@ -248,6 +248,15 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
       expect(screen.getByRole("option", { name: /Anatolia Foundation University/i })).toBeInTheDocument();
     });
 
+    await userEvent.selectOptions(screen.getByLabelText("Execution engine:"), "llm");
+    expect(screen.queryByLabelText("University live model identifier")).not.toBeInTheDocument();
+    const modelSelect = screen.getByLabelText("Model:");
+    await userEvent.selectOptions(modelSelect, "__custom__");
+    expect(screen.getByLabelText("University live model identifier")).toBeInTheDocument();
+    await userEvent.selectOptions(modelSelect, "gemini/gemini-2.5-flash");
+    expect(screen.queryByLabelText("University live model identifier")).not.toBeInTheDocument();
+    await userEvent.selectOptions(screen.getByLabelText("Execution engine:"), "crn");
+
     await userEvent.click(screen.getByRole("button", { name: /Compile Query Plan/i }));
 
     await waitFor(() => {
@@ -482,9 +491,10 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
     await waitFor(() => {
       expect(screen.getByRole("option", { name: /Ankara State SQLite Uni/i })).toBeInTheDocument();
     });
-    await userEvent.click(screen.getByText(/Advanced query options/i));
+    expect(screen.getByLabelText(/University catalog/i)).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /SQLite: yok_atlas_2025\.xlsx/i })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Catalog source/i)).toHaveValue("snap_2025");
+    await userEvent.click(screen.getByText(/Advanced query options/i));
+    expect(screen.getByLabelText(/University catalog/i)).toHaveValue("snap_2025");
     expect(screen.getByLabelText(/Admission year/i)).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "2025" })).toBeInTheDocument();
   });
@@ -535,7 +545,7 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
     await userEvent.click(screen.getByText(/Advanced query options/i));
     expect(screen.getByLabelText(/Query cohort size/i)).toHaveValue(2500);
 
-    await userEvent.selectOptions(screen.getByLabelText(/Catalog source/i), "");
+    await userEvent.selectOptions(screen.getByLabelText(/University catalog/i), "");
     expect(screen.getByLabelText(/Query cohort size/i)).toHaveValue(200);
   });
 

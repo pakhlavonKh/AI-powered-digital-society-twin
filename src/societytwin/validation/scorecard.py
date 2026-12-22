@@ -20,11 +20,13 @@ ReadinessTier = Literal["PROTOTYPE_STRUCTURAL", "PARTIAL_CALIBRATED", "CALIBRATE
 
 
 def _is_live_provider_run(run: dict[str, Any]) -> bool:
-    """Return True only when a completed experiment actually invoked a live LLM provider."""
+    """Return True only when a completed experiment actually invoked a live LLM provider or local QLoRA adapter."""
     summary = run.get("summary") or {}
     backend = str(summary.get("backend") or "")
-    if backend in ("stub", ""):
+    if backend in ("stub", "calibrated_logit", ""):
         return False
+    if backend == "local_qlora":
+        return int(summary.get("valid_responses") or 0) > 0
     provider_calls = int(summary.get("provider_calls") or 0)
     transport = str(summary.get("transport") or "").lower()
     return provider_calls > 0 or transport == "live"
@@ -67,7 +69,7 @@ def compute_project_confidence_scorecard(
 ) -> dict[str, Any]:
     """Audit and aggregate all 5 empirical confidence pillars without hiding uncalibrated gaps."""
     controls = service.controls_status()
-    opt_status = service.optional_modules_status()
+    caps = service.capabilities()
     age_seed_info = service.age_seeds_status()
     acc_report = service.accuracy_report()
     pops = service.list_populations().get("items", [])
@@ -202,12 +204,13 @@ def compute_project_confidence_scorecard(
     synthetic_placeholder_runs = [
         r
         for r in completed_runs
-        if not _is_live_provider_run(r) and str((r.get("summary") or {}).get("backend") or "") not in ("stub", "")
+        if not _is_live_provider_run(r)
+        and str((r.get("summary") or {}).get("backend") or "") not in ("stub", "calibrated_logit", "")
     ]
     has_live_llm = any(
         bool(v.get("available"))
-        for k, v in (opt_status.get("backends") or {}).items()
-        if k in ("matraix", "native_async")
+        for k, v in (caps.get("backends") or {}).items()
+        if k in ("matraix_live", "native_async_live", "local_qlora")
     )
 
     gpu_bench_path = Path(service.settings.state_dir) / "gpu_benchmarks" / "latest.json"
@@ -288,11 +291,20 @@ def compute_project_confidence_scorecard(
         + (0.15 * (1.0 if integrity_ok else 0.0)),
         4,
     )
+    has_local_attitudinal = emp_bundle.get("national_attitudinal_external_status") == "AVAILABLE_LOCALLY"
     empirical_score = round(
         (0.25 * (1.0 if (controls_built and uni_snapshots > 0) else 0.0))
         + (0.20 * min(1.0, (0.6 if any_pref_calibrated else 0.25) + (0.4 if any_osym_verified else 0.0)))
         + (0.25 * (0.0))  # Institutional retention transcripts & individual stated-choice panels unavailable
-        + (0.20 * (0.35 if live_provider_runs else 0.0))
+        + (
+            0.20
+            * min(
+                1.0,
+                (0.35 if live_provider_runs else 0.0)
+                + (0.20 if has_local_attitudinal else 0.0)
+                + (0.25 if gpu_gates_approved else (0.10 if gpu_bench is not None else 0.0)),
+            )
+        )
         + (0.10 * (1.0 if (prereg_scored > 0 and integrity_ok) else 0.0)),
         4,
     )

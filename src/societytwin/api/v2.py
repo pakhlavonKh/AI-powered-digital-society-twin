@@ -31,6 +31,7 @@ from societytwin.national.university_service import (
     PlacementRunRequest,
     ProspectiveForecastRegisterRequest,
     ProspectiveForecastScoreRequest,
+    CandidateV2BenchmarkRequest,
     UniversityBacktestRequest,
     UniversityCalibrateRequest,
     UniversityQueryPlanRequest,
@@ -285,6 +286,26 @@ def build_router() -> APIRouter:
         except UnsupportedQuestionTypeError as exc:
             raise invalid("unsupported_question_type", str(exc))
 
+    @r.get("/scenarios/{scenario_id}/experiment-batch", tags=["experiments"],
+           description="Compile all executable questions of a multi-question scenario into a seed-aligned experiment battery.")
+    def get_scenario_experiment_batch(
+        scenario_id: str,
+        request: Request,
+        cohort_id: Annotated[str | None, Query()] = None,
+        seed: Annotated[int, Query()] = 7,
+    ):
+        from scenarios.adapter import (
+            get_scenario,
+            scenario_dirs_for_state,
+            scenario_to_experiment_batch,
+        )
+        search_dirs, _ = scenario_dirs_for_state(_state_dir(request))
+        try:
+            scenario = get_scenario(scenario_id, custom_dirs=search_dirs)
+            return scenario_to_experiment_batch(scenario, cohort_id or "", seed)
+        except KeyError as exc:
+            raise not_found("scenario_not_found", str(exc))
+
     @r.post("/scenarios", status_code=201, tags=["experiments"],
            description="Create and register a custom policy scenario definition.")
     def create_scenario(body: ScenarioConfig, request: Request):
@@ -465,6 +486,11 @@ def build_router() -> APIRouter:
             description="Run strict ex-ante walk-forward university placement backtest with Split Conformal intervals.")
     def university_backtest(body: UniversityBacktestRequest, s: S):
         return s.backtest_university_model(body)
+
+    @r.post("/university/candidate-v2-benchmark", tags=["university-simulation"],
+            description="Run repeated-seed Candidate V2 Method A vs Method B placement benchmark with explicit not_evaluable metrics.")
+    def university_candidate_v2_benchmark(body: CandidateV2BenchmarkRequest, s: S):
+        return s.benchmark_candidate_v2_placement(body)
 
     @r.post("/forecasting/demographics/backtest", tags=["validation"],
             description="Run ex-ante provincial cohort-component + CQR quantile backtest against held-out TÜİK census years.")

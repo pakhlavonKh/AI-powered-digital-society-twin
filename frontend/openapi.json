@@ -4244,6 +4244,73 @@
         }
       }
     },
+    "/api/v2/scenarios/{scenario_id}/experiment-batch": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Get Scenario Experiment Batch",
+        "description": "Compile all executable questions of a multi-question scenario into a seed-aligned experiment battery.",
+        "operationId": "get_scenario_experiment_batch_api_v2_scenarios__scenario_id__experiment_batch_get",
+        "parameters": [
+          {
+            "name": "scenario_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scenario Id"
+            }
+          },
+          {
+            "name": "cohort_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cohort Id"
+            }
+          },
+          {
+            "name": "seed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 7,
+              "title": "Seed"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/scenarios/from-prompt": {
       "post": {
         "tags": [
@@ -5299,6 +5366,46 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/UniversityBacktestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/university/candidate-v2-benchmark": {
+      "post": {
+        "tags": [
+          "university-simulation"
+        ],
+        "summary": "University Candidate V2 Benchmark",
+        "description": "Run repeated-seed Candidate V2 Method A vs Method B placement benchmark with explicit not_evaluable metrics.",
+        "operationId": "university_candidate_v2_benchmark_api_v2_university_candidate_v2_benchmark_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateV2BenchmarkRequest"
               }
             }
           },
@@ -6981,6 +7088,23 @@
             ],
             "title": "Target Indices"
           },
+          "empirical_option_probs": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empirical Option Probs"
+          },
           "calibrated_declared": {
             "type": "boolean",
             "title": "Calibrated Declared",
@@ -7475,6 +7599,106 @@
         ],
         "title": "CancelResponse"
       },
+      "CandidateV2BenchmarkRequest": {
+        "properties": {
+          "candidate_v2_run_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Candidate V2 Run Id"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "admission_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2100.0,
+                "minimum": 1990.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admission Year"
+          },
+          "seeds": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Seeds"
+          },
+          "comparison_scope": {
+            "type": "string",
+            "enum": [
+              "declared_paired_subset",
+              "require_full_coverage"
+            ],
+            "title": "Comparison Scope",
+            "default": "declared_paired_subset"
+          },
+          "ruleset_preset": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "hypothetical_v1",
+                  "osym_2026_draft"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruleset Preset"
+          },
+          "university_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "University Keys"
+          },
+          "scale_quotas_to_cohort": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scale Quotas To Cohort"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "candidate_v2_run_id"
+        ],
+        "title": "CandidateV2BenchmarkRequest"
+      },
       "CandidateV2RunRequest": {
         "properties": {
           "size": {
@@ -7570,7 +7794,9 @@
               "stabilized",
               "reference",
               "stabilized_gap",
-              "missing_low"
+              "missing_low",
+              "seeded_tie_penalized",
+              "exclude_unknown_tuition"
             ],
             "title": "Method A Preset",
             "default": "stabilized"
@@ -10681,15 +10907,15 @@
         "properties": {
           "backend": {
             "type": "string",
-            "pattern": "^(stub|matraix|native_async)$",
+            "pattern": "^(stub|calibrated_logit|local_qlora|matraix|native_async)$",
             "title": "Backend",
-            "description": "stub: offline deterministic placeholder. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs."
+            "description": "stub: offline deterministic placeholder. calibrated_logit: Turkish Law 4736 & socioeconomic multinomial logit engine. local_qlora: in-process local Turkish QLoRA Prefix-Trie adapter. matraix: MatrAIx subprocess. native_async: pooled async router with logprobs."
           },
           "transport": {
             "type": "string",
             "pattern": "^(fake|live)$",
             "title": "Transport",
-            "description": "fake = deterministic zero-cost mock; live = provider calls (gated).",
+            "description": "fake = deterministic zero-cost mock; live = provider/GPU calls (gated for external APIs).",
             "default": "fake"
           },
           "model": {
@@ -11621,6 +11847,66 @@
               }
             ],
             "title": "Population Id"
+          },
+          "candidate_v2_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate V2 Run Id"
+          },
+          "candidate_v2_method": {
+            "type": "string",
+            "enum": [
+              "method_a",
+              "method_b"
+            ],
+            "title": "Candidate V2 Method",
+            "default": "method_a"
+          },
+          "subset_policy": {
+            "type": "string",
+            "enum": [
+              "require_complete",
+              "declared_paired_subset"
+            ],
+            "title": "Subset Policy",
+            "default": "require_complete"
+          },
+          "strict_v2_diploma": {
+            "type": "boolean",
+            "title": "Strict V2 Diploma",
+            "default": false
+          },
+          "preference_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fixed_list",
+                  "regenerate_preference_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Mode"
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "cohort_size": {
             "type": "integer",
@@ -13116,7 +13402,8 @@
             "enum": [
               "single_choice",
               "multiple_choice",
-              "free_text"
+              "free_text",
+              "likert_5"
             ],
             "title": "Type",
             "default": "single_choice"
@@ -13128,7 +13415,7 @@
             "type": "array",
             "maxItems": 20,
             "title": "Options",
-            "description": "Permitted answer options (required for choice questions; empty for free_text)"
+            "description": "Permitted answer options (required for choice questions; auto-populated if omitted for likert_5)"
           },
           "min_length": {
             "anyOf": [
@@ -14289,7 +14576,7 @@
           },
           "question_type": {
             "type": "string",
-            "pattern": "^(single_choice|free_text)$",
+            "pattern": "^(single_choice|free_text|likert_5)$",
             "title": "Question Type",
             "default": "single_choice"
           },
@@ -15272,6 +15559,60 @@
             ],
             "title": "Population Id"
           },
+          "candidate_v2_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate V2 Run Id"
+          },
+          "candidate_v2_method": {
+            "type": "string",
+            "enum": [
+              "method_a",
+              "method_b"
+            ],
+            "title": "Candidate V2 Method",
+            "default": "method_a"
+          },
+          "preference_mode": {
+            "type": "string",
+            "enum": [
+              "fixed_list",
+              "regenerate_preference_model"
+            ],
+            "title": "Preference Mode",
+            "default": "regenerate_preference_model"
+          },
+          "allow_cross_year_cohort_transfer": {
+            "type": "boolean",
+            "title": "Allow Cross Year Cohort Transfer",
+            "default": false
+          },
+          "forecast_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Forecast Offset",
+            "default": 0
+          },
+          "forecast_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Limit"
+          },
           "use_ankara_od_flows": {
             "type": "boolean",
             "title": "Use Ankara Od Flows",
@@ -15349,6 +15690,32 @@
               }
             ],
             "title": "Population Id"
+          },
+          "candidate_v2_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate V2 Run Id"
+          },
+          "candidate_v2_method": {
+            "type": "string",
+            "enum": [
+              "method_a",
+              "method_b"
+            ],
+            "title": "Candidate V2 Method",
+            "default": "method_a"
+          },
+          "allow_cross_year_cohort_transfer": {
+            "type": "boolean",
+            "title": "Allow Cross Year Cohort Transfer",
+            "default": false
           },
           "use_ankara_od_flows": {
             "type": "boolean",
@@ -15762,6 +16129,66 @@
             ],
             "title": "Population Id"
           },
+          "candidate_v2_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate V2 Run Id"
+          },
+          "candidate_v2_method": {
+            "type": "string",
+            "enum": [
+              "method_a",
+              "method_b"
+            ],
+            "title": "Candidate V2 Method",
+            "default": "method_a"
+          },
+          "subset_policy": {
+            "type": "string",
+            "enum": [
+              "require_complete",
+              "declared_paired_subset"
+            ],
+            "title": "Subset Policy",
+            "default": "require_complete"
+          },
+          "strict_v2_diploma": {
+            "type": "boolean",
+            "title": "Strict V2 Diploma",
+            "default": false
+          },
+          "preference_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fixed_list",
+                  "regenerate_preference_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Mode"
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cohort_size": {
             "type": "integer",
             "maximum": 5000.0,
@@ -15912,6 +16339,66 @@
             ],
             "title": "Population Id"
           },
+          "candidate_v2_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate V2 Run Id"
+          },
+          "candidate_v2_method": {
+            "type": "string",
+            "enum": [
+              "method_a",
+              "method_b"
+            ],
+            "title": "Candidate V2 Method",
+            "default": "method_a"
+          },
+          "subset_policy": {
+            "type": "string",
+            "enum": [
+              "require_complete",
+              "declared_paired_subset"
+            ],
+            "title": "Subset Policy",
+            "default": "require_complete"
+          },
+          "strict_v2_diploma": {
+            "type": "boolean",
+            "title": "Strict V2 Diploma",
+            "default": false
+          },
+          "preference_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "fixed_list",
+                  "regenerate_preference_model"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preference Mode"
+          },
+          "preference_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreferenceModelConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cohort_size": {
             "type": "integer",
             "maximum": 5000.0,
@@ -15935,16 +16422,6 @@
             ],
             "title": "Elasticity Preset",
             "default": "medium"
-          },
-          "preference_config": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PreferenceModelConfig"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "execution_mode": {
             "type": "string",

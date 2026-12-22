@@ -83,8 +83,11 @@ def fit_temperature_scaling(
     *,
     min_t: float = 0.05,
     max_t: float = 10.0,
+    brier_weight: float = 0.0,
+    ece_weight: float = 0.0,
+    l2_reg: float = 0.0,
 ) -> dict[str, float]:
-    """Fit post-hoc Temperature Scaling T > 0 minimizing calibration NLL via log-space golden-section search."""
+    """Fit post-hoc Temperature Scaling T > 0 minimizing calibration NLL (with optional Brier/ECE/L2 regularization)."""
     x = np.asarray(logits, dtype=np.float64)
     y = np.asarray(list(labels), dtype=np.int64)
     if x.ndim != 2 or y.shape != (x.shape[0],) or y.size == 0:
@@ -95,8 +98,22 @@ def fit_temperature_scaling(
     before_ece = expected_calibration_error(before_probs, y)
     before_brier = brier_score(before_probs, y)
 
+    bw = max(0.0, float(brier_weight))
+    ew = max(0.0, float(ece_weight))
+    reg = max(0.0, float(l2_reg))
+
     def _loss(log_t: float) -> float:
-        return negative_log_likelihood(x, y, from_logits=True, temperature=math.exp(log_t))
+        t = math.exp(log_t)
+        val = negative_log_likelihood(x, y, from_logits=True, temperature=t)
+        if bw > 0.0 or ew > 0.0:
+            probs_t = softmax(x, temperature=t)
+            if bw > 0.0:
+                val += bw * brier_score(probs_t, y)
+            if ew > 0.0:
+                val += ew * expected_calibration_error(probs_t, y)
+        if reg > 0.0:
+            val += reg * (log_t * log_t)
+        return val
 
     # Coarse log-grid scan followed by golden-section refinement
     grid = np.linspace(math.log(min_t), math.log(max_t), 41)

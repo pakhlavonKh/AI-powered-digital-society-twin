@@ -34,9 +34,12 @@ from societytwin.enrichment.socioeconomic import (
 from societytwin.national.vocab import Evidence
 
 
-def test_router_provider_resolution_logprobs_and_paraphrases() -> None:
+def test_router_provider_resolution_logprobs_and_paraphrases(monkeypatch) -> None:
+    monkeypatch.setenv("VLLM_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     p_vllm = resolve_provider_endpoint("vllm/Qwen2.5-7B-Instruct")
     assert p_vllm[0] == "vllm" and p_vllm[1] == "Qwen2.5-7B-Instruct"
+    assert p_vllm[3] == "http://localhost:8001/v1"
     p_ollama = resolve_provider_endpoint("ollama/llama3.1:8b")
     assert p_ollama[0] == "ollama" and p_ollama[1] == "llama3.1:8b"
 
@@ -66,6 +69,15 @@ def test_router_provider_resolution_logprobs_and_paraphrases() -> None:
     variants = render_paraphrased_prompts("SYS", "USER", paraphrase_count=3)
     assert len(variants) == 3
     assert len({u for _, _, u in variants}) == 3
+
+
+def test_router_requires_explicit_local_endpoints(monkeypatch) -> None:
+    monkeypatch.delenv("VLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    with pytest.raises(ValueError, match="VLLM_BASE_URL"):
+        resolve_provider_endpoint("vllm/Qwen2.5-7B-Instruct")
+    with pytest.raises(ValueError, match="OLLAMA_BASE_URL"):
+        resolve_provider_endpoint("ollama/qwen2.5:7b")
 
 
 def test_native_async_router_caching_budget_and_logprobs(tmp_path: Path) -> None:
@@ -253,6 +265,95 @@ def test_native_async_end_to_end_experiment_pipeline(national_client, population
     items = resp.json()["items"]
     assert any(r.get("paraphrase_index") == 1 for r in items)
     assert all(r.get("confidence") is not None for r in items if r["status"] == "ok")
+    assert all(isinstance(r.get("option_probs"), dict) and r["option_probs"] for r in items if r["status"] == "ok")
+    assert all("expected_prob_share" in opt for opt in adata["overall"]["options"])
+
+    # Verify native in-process calibrated_logit backend executes offline with exact choice probabilities
+    defn_logit = dict(defn)
+    defn_logit["model"] = {
+        "backend": "calibrated_logit",
+        "transport": "fake",
+        "temperature": 0.0,
+        "seed": 42,
+        "temperature_scale": 1.0,
+    }
+    defn_logit["execution"] = {"repetitions": 1, "max_attempts": 1, "max_calls": 20}
+    exp_l = c.post("/api/v2/experiments", json=defn_logit)
+    assert exp_l.status_code == 201, exp_l.text
+    plan_l = c.post(f"/api/v2/experiments/{exp_l.json()['experiment_id']}/plan")
+    assert plan_l.status_code == 201 and plan_l.json()["executable"] is True
+    run_l = c.post(
+        f"/api/v2/experiments/{exp_l.json()['experiment_id']}/runs",
+        json={"plan_hash": plan_l.json()["plan_hash"], "idempotency_key": "phase3_logit_run1", "confirm": True},
+    )
+    assert run_l.status_code == 202, run_l.text
+    agg_l = c.get(f"/api/v2/runs/{run_l.json()['run']['run_id']}/aggregate").json()
+    assert agg_l["is_stub"] is False
+    assert agg_l["is_placeholder"] is False
+    assert all("expected_prob_share" in opt for opt in agg_l["overall"]["options"])
+    assert all("mrp_poststratified_share" in opt and "mrp_shift" in opt for opt in agg_l["overall"]["options"])
+
+    # Verify local_qlora blocks cleanly when adapter is missing
+    defn_ql_bad = dict(defn)
+    defn_ql_bad["model"] = {"backend": "local_qlora", "transport": "fake", "model": "qlora/nonexistent_adapter"}
+    defn_ql_bad["execution"] = {"repetitions": 1, "max_attempts": 1, "max_calls": 20}
+    exp_qb = c.post("/api/v2/experiments", json=defn_ql_bad).json()
+    plan_qb = c.post(f"/api/v2/experiments/{exp_qb['experiment_id']}/plan").json()
+    assert plan_qb["executable"] is False
+    assert any(b["code"] == "local_qlora_unavailable" for b in plan_qb["blockers"])
+
+    # Verify likert_5 ordinal question auto-options and /scenarios/{id}/experiment-batch battery compilation
+    custom_sc = {
+        "scenario_id": "multi_q_transit_battery_01",
+        "version": "1.0.0",
+        "name": "Multi-Question Transit & Likert Battery",
+        "description": "Evaluates fare behavioral shift and ordinal policy fairness rating on the same cohort.",
+        "location": {"province_code": "06", "province_name": "Ankara"},
+        "policy": {
+            "category": "transportation",
+            "type": "fare_increase",
+            "parameters": {"baseline_fare": 40.0, "new_fare": 48.0, "increase_percentage": 20.0, "currency": "TL"},
+        },
+        "target_population": {"province_codes": ["06"], "adult_only": True},
+        "questions": [
+            {
+                "id": "q_behavior",
+                "text": "How would you adjust your public transport usage?",
+                "type": "single_choice",
+                "options": [
+                    {"id": "maintain", "label": "Maintain current usage"},
+                    {"id": "reduce", "label": "Reduce optional trips"},
+                ],
+            },
+            {
+                "id": "q_fairness_likert",
+                "text": "Keeping Law 4736 65+ free rides while raising standard fares is fair.",
+                "type": "likert_5",
+            },
+            {
+                "id": "q_multi_unsupported",
+                "text": "Select all modes you use.",
+                "type": "multiple_choice",
+                "options": [{"id": "bus", "label": "Bus"}, {"id": "metro", "label": "Metro"}],
+            },
+        ],
+    }
+    sc_res = c.post("/api/v2/scenarios", json=custom_sc)
+    assert sc_res.status_code == 201, sc_res.text
+    batch_res = c.get("/api/v2/scenarios/multi_q_transit_battery_01/experiment-batch", params={"cohort_id": cohort_id, "seed": 19})
+    assert batch_res.status_code == 200, batch_res.text
+    bjson = batch_res.json()
+    assert bjson["total_questions"] == 3
+    assert bjson["executable_count"] == 2
+    assert bjson["skipped_count"] == 1
+    likert_item = next(it for it in bjson["items"] if it["question_id"] == "q_fairness_likert")
+    assert len(likert_item["definition"]["task"]["options"]) == 5
+    assert likert_item["definition"]["scenario_ref"]["question_type"] == "likert_5"
+
+    # Verify capabilities exposes calibrated_logit and native_async backends
+    caps = c.get("/api/v2/capabilities").json()
+    assert caps["backends"]["calibrated_logit"]["available"] is True
+    assert caps["backends"]["native_async_fake"]["available"] is True
 
 
 def test_university_llm_vllm_provider_and_confidence() -> None:

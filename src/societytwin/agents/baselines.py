@@ -33,9 +33,28 @@ def _extract_features(record: Mapping[str, Any], tariff_change_pct: float | None
     ses_score = record.get("ses_score")
     car_own = record.get("car_ownership")
     concession = record.get("concession_eligible")
+    concession_kind = str(record.get("concession_eligibility") or "").strip().lower()
+    is_student_concession = "student" in concession_kind
 
-    is_senior = 1.0 if (age >= 65.0 or concession is True) else 0.0
-    is_student = 1.0 if (18.0 <= age <= 24.0 or str(record.get("occupation_group") or "") == "student") else 0.0
+    is_senior = (
+        1.0
+        if (
+            age >= 65.0
+            or concession_kind == "65plus_free_law_4736"
+            or (concession is True and not is_student_concession)
+        )
+        else 0.0
+    )
+    is_student = (
+        1.0
+        if (
+            18.0 <= age <= 24.0
+            or is_student_concession
+            or str(record.get("occupation_group") or "") == "student"
+            or labour == "student"
+        )
+        else 0.0
+    )
     is_employed = 1.0 if labour in ("employed", "working") else 0.0
     is_unemployed = 1.0 if labour == "unemployed" else 0.0
     is_high_edu = 1.0 if any(k in edu for k in ("higher", "university", "bachelor", "graduate")) else 0.0

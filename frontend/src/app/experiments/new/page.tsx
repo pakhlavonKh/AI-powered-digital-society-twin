@@ -11,7 +11,6 @@ import { StatTile } from "@/components/StatTile";
 import { Badge } from "@/components/StatusBadge";
 import {
   v2,
-  type Capabilities,
   type Cohort,
   type CompiledScenarioResponse,
   type Experiment,
@@ -22,17 +21,9 @@ import {
   type ScenarioList,
 } from "@/lib/api/v2";
 import { fmtInt, fmtUsd } from "@/lib/format";
+import { configuredModelPresets, MODEL_PRESETS, resolveLiveModel } from "@/lib/modelAvailability";
 import { useLinkPop, withPop } from "@/lib/population";
 import { useApi } from "@/lib/useApi";
-
-const MODEL_PRESETS = [
-  "openai/gpt-4o-mini",
-  "openai/gpt-4o",
-  "anthropic/claude-3-5-sonnet-latest",
-  "gemini/gemini-2.5-flash",
-  "vllm/Qwen2.5-7B-Instruct",
-  "ollama/qwen2.5:7b",
-];
 
 const STRATA_OPTIONS = [
   "province_code",
@@ -48,14 +39,6 @@ function formatApiError(err: unknown): string {
   const apiErr = toApiError(err);
   const details = describeDetails(apiErr.details);
   return `Error [${apiErr.code}]: ${apiErr.message}${details ? ` (${details})` : ""}`;
-}
-
-function defaultLiveModel(caps?: Capabilities): string {
-  const keys = caps?.provider_key_present ?? {};
-  if (keys.openai) return "openai/gpt-4o-mini";
-  if (keys.anthropic) return "anthropic/claude-3-5-sonnet-latest";
-  if (keys.gemini || keys.google) return "gemini/gemini-2.5-flash";
-  return "openai/gpt-4o-mini";
 }
 
 function blank(cohortId: string): ExperimentDefinition {
@@ -117,6 +100,7 @@ function Builder({ populationId }: { populationId: string }) {
   const valid = cohorts.data?.items.filter((c) => c.status === "valid" && c.population_id === populationId) ?? [];
   const activeScenario =
     scenarios.data?.items.find((s) => s.scenario_id === selectedScenarioId) ?? scenarios.data?.items[0];
+  const availableModelPresets = configuredModelPresets(caps.data);
 
   useEffect(() => {
     if (!caps.data || engineTouched) return;
@@ -146,7 +130,7 @@ function Builder({ populationId }: { populationId: string }) {
     return {
       ...cur,
       backend,
-      model: cur.transport === "live" ? cur.model || defaultLiveModel(caps.data) : null,
+      model: cur.transport === "live" ? resolveLiveModel(cur.model, caps.data) : null,
     };
   };
 
@@ -468,6 +452,10 @@ function Builder({ populationId }: { populationId: string }) {
   const matraixLiveReason = caps.data?.backends.matraix_live.available
     ? null
     : caps.data?.backends.matraix_live.reasons[0] ?? null;
+  const nativeAsyncLiveAvailable = caps.data?.backends.native_async_live?.available;
+  const nativeAsyncLiveReason = nativeAsyncLiveAvailable
+    ? null
+    : caps.data?.backends.native_async_live?.reasons[0] ?? null;
 
   return (
     <div className="stack" style={{ gap: 18 }}>
@@ -722,15 +710,19 @@ function Builder({ populationId }: { populationId: string }) {
                   patch("model", {
                     backend,
                     transport,
-                    model: transport === "live" ? d.model.model || defaultLiveModel(caps.data) : null,
+                    model: transport === "live" ? resolveLiveModel(d.model.model, caps.data) : null,
                   });
                 }}
               >
                 <option value="native_async:fake">
                   Native Async Router (Simulated · Zero cost · 3-Engine)
                 </option>
-                <option value="native_async:live">
-                  Native Async Router (Live LLM / vLLM · Logprobs · 3-Engine)
+                <option
+                  value="native_async:live"
+                  disabled={nativeAsyncLiveAvailable === false}
+                  title={nativeAsyncLiveReason ?? undefined}
+                >
+                  Native Async Router (Live LLM / vLLM · Logprobs · 3-Engine){nativeAsyncLiveReason ? " — unavailable" : ""}
                 </option>
                 <option
                   value="matraix:fake"
@@ -758,12 +750,12 @@ function Builder({ populationId }: { populationId: string }) {
                 <select
                   id="live-model-select"
                   className="small"
-                  value={MODEL_PRESETS.includes(d.model.model ?? "") ? d.model.model ?? "" : "__custom__"}
+                  value={availableModelPresets.includes(d.model.model ?? "") ? d.model.model ?? "" : "__custom__"}
                   onChange={(e) => {
                     if (e.target.value !== "__custom__") patch("model", { model: e.target.value });
                   }}
                 >
-                  {MODEL_PRESETS.map((m) => (
+                  {availableModelPresets.map((m) => (
                     <option key={m} value={m}>{m}</option>
                   ))}
                   <option value="__custom__">Custom provider/model…</option>
@@ -775,9 +767,10 @@ function Builder({ populationId }: { populationId: string }) {
                   className="small"
                   style={{ width: 190 }}
                   placeholder="provider/model"
-                  value={d.model.model ?? ""}
+                  value={MODEL_PRESETS.includes(d.model.model ?? "") && !availableModelPresets.includes(d.model.model ?? "") ? "" : d.model.model ?? ""}
                   onChange={(e) => patch("model", { model: e.target.value || null })}
                 />
+                <span className="field-hint">Preset models are limited to configured API keys or local endpoints.</span>
               </div>
             ) : null}
 

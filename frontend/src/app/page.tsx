@@ -8,7 +8,6 @@ import { PopulationGate, useCapabilities } from "@/components/national/common";
 import { SyntheticNotice } from "@/components/Notices";
 import { PageHeader } from "@/components/PageHeader";
 import { ProvinceMap } from "@/components/ProvinceMap";
-import { RunSnapshot } from "@/components/RunSnapshot";
 import { ErrorState, Loading } from "@/components/States";
 import { StatTile } from "@/components/StatTile";
 import { Badge, RunStateBadge } from "@/components/StatusBadge";
@@ -16,7 +15,7 @@ import { v2, type Geography, type Overview, type ValidationReport } from "@/lib/
 import { coverageNote, fullCoverage } from "@/lib/coverage";
 import { fmtInt } from "@/lib/format";
 import { useLinkPop, usePopulation, withPop } from "@/lib/population";
-import { featuredRun, useRecordedRuns } from "@/lib/recordedRuns";
+import { useRecordedRuns } from "@/lib/recordedRuns";
 import { useApi } from "@/lib/useApi";
 
 export default function DashboardPage() {
@@ -29,7 +28,6 @@ export default function DashboardPage() {
   const runs = useRecordedRuns();
   const o = overview.data;
   const latest = o?.latest_run;
-  const featured = featuredRun(runs.data?.items);
   const recordedCompleted = runs.data ? runs.data.items.filter((r) => r.display_state === "completed").length : null;
   return (
     <>
@@ -66,17 +64,6 @@ export default function DashboardPage() {
 
       {/* Equal-height cards in one row; each card's action row sits at its bottom edge so the buttons line up. */}
       <div className="dash-cards">
-        {featured ? (
-          <RunSnapshot run={featured} href="/historical" resultsHref={`/historical/results/${encodeURIComponent(featured.experiment_id)}`} />
-        ) : runs.error ? <ErrorState error={runs.error} onRetry={runs.reload} what="recorded experiments" />
-          : runs.loading ? <Loading what="recorded experiments" />
-          : (
-            <section className="card stack" aria-labelledby="featured-empty-h">
-              <div className="card-head" style={{ marginBottom: 0 }}><h2 id="featured-empty-h">Featured experiment</h2></div>
-              <p className="muted small" style={{ margin: 0 }}>No completed recorded experiment.</p>
-              <div className="row"><Link className="button small" href="/historical">Historical Run3 <Icon name="arrow" size={13} /></Link></div>
-            </section>
-          )}
         <section className="card stack" aria-labelledby="latest-h">
           <div className="card-head" style={{ marginBottom: 0 }}><h2 id="latest-h">Latest national experiment</h2><Link href={withPop("/results", pop)}>All results</Link></div>
           {latest ? (

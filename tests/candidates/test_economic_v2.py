@@ -103,3 +103,14 @@ def test_explicit_additional_support_is_not_double_counted():
     assert derive_context(ambiguous,costs(120),EconomicScenario(scenario_ref='base')).effective_budget is None
     missing=c.model_copy(update={'circumstances':c.circumstances.model_copy(update={'external_support':None})})
     assert derive_context(missing,costs(120),EconomicScenario(scenario_ref='base')).effective_budget is None
+
+
+def test_eurostudent_cpi_2026_economic_priors_loader():
+    from societytwin.candidates.economic_v2 import load_eurostudent_economic_priors_2026
+    priors = load_eurostudent_economic_priors_2026()
+    assert priors['cpi_metadata']['target_year'] == 2026
+    assert priors['cpi_metadata']['factor'] > 1.0
+    assert priors['annual_budget_min_2026_try'] < priors['annual_budget_max_2026_try']
+    assert priors['monthly_total_costs_mean_cpi_2026_try'] > 20000.0
+    cfg = EconomicConfig(budget_mode='empirical_eurostudent_cpi_2026')
+    assert cfg.budget_mode == 'empirical_eurostudent_cpi_2026'

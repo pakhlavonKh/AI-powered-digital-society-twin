@@ -16,7 +16,6 @@ from societytwin.training import (
     TemporalLeakageError,
     brier_ece_calibration_loss,
     build_turkish_grounding_corpus,
-    probe_gpu_training_dependencies,
     run_qlora_training,
     subgroup_kl_divergence_loss,
     validate_kvkk_compliance,
@@ -156,11 +155,8 @@ def test_stage2_stage3_qlora_kl_matching_brier_and_temp_scaling(tmp_path: Path, 
         run_qlora_training(bundle, cfg, output_dir=tmp_path / "gpu_fail", dry_run=False)
     monkeypatch.undo()
 
-    # Installed environment check: all ML/QLoRA libraries available and CUDA live 4-bit trainer works on tiny offline model.
-    deps = probe_gpu_training_dependencies()
-    assert all(deps.get(k, False) for k in ("torch", "transformers", "peft", "bitsandbytes", "trl", "datasets"))
 
-
+@pytest.mark.qlora
 def test_live_qlora_4bit_offline_micro_training_and_lightgbm_backend(tmp_path: Path) -> None:
     import torch
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -406,6 +402,22 @@ def test_behavioral_validation_gates_pass_and_fail_modes() -> None:
     assert partial.passed_gates == 1
     assert partial.not_applicable_gates == 5
 
+    # 7. Bröcker Bayes-floor excess Brier passes high-entropy human survey distributions when well-calibrated
+    emp_survey = [[0.55, 0.30, 0.15]] * 20
+    survey_targets = [0] * 11 + [1] * 6 + [2] * 3
+    r_survey = evaluate_behavioral_validation_gates(
+        predicted_probs=emp_survey,
+        target_indices=survey_targets,
+        empirical_option_probs=emp_survey,
+        calibrated_declared=True,
+        require_all_gates=False,
+    )
+    g4_survey = next(g for g in r_survey.gates if g.gate_id == "calibration_bounds")
+    assert g4_survey.status == "PASS"
+    assert g4_survey.metrics["brier"] > 0.50
+    assert g4_survey.metrics["bayes_brier_floor"] > 0.50
+    assert g4_survey.metrics["excess_brier"] == pytest.approx(0.0, abs=1e-5)
+
 
 def test_behavioral_gates_api_contract(national_client) -> None:
     payload = _passing_gate_inputs()
@@ -427,6 +439,7 @@ def test_behavioral_gates_api_contract(national_client) -> None:
     assert bad_field.status_code == 422
 
 
+@pytest.mark.qlora
 def test_option_trie_supervision_aligns_across_all_domains_and_subbranches() -> None:
     from transformers import AutoTokenizer
 
@@ -588,6 +601,7 @@ def test_out_of_template_corpus_families_and_zero_skeleton_overlap() -> None:
     assert 0.5 < cls_m["macro_f1"] < 1.0
 
 
+@pytest.mark.qlora
 def test_out_of_template_option_trie_and_control_evaluator(tmp_path: Path) -> None:
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import (
@@ -678,3 +692,180 @@ def test_out_of_template_option_trie_and_control_evaluator(tmp_path: Path) -> No
                 adapter_dir=tmp_path / "missing_adapter",
                 require_zero_skeleton_overlap=True,
             )
+
+
+@pytest.mark.qlora
+def test_qwen3_4b_qlora_architecture_chat_template_trie_and_router_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
+
+    from societytwin.agents.router import NativeAsyncRouter, RouterRequest
+    from societytwin.national.runner import (
+        list_trained_local_qlora_adapters,
+        resolve_local_qlora_spec,
+    )
+    from societytwin.training import (
+        DEFAULT_LORA_TARGET_MODULES,
+        DEFAULT_QWEN3_BACKBONE,
+        SUPPORTED_OPEN_WEIGHT_BACKBONES,
+        build_vllm_serving_config,
+    )
+    from societytwin.training.qlora_trainer import (
+        _build_choice_trie_spec,
+        _render_chat_messages,
+        score_causal_lm_choices,
+    )
+
+    # 1. Verify Qwen3-4B defaults and vLLM non-thinking serving config.
+    assert DEFAULT_QWEN3_BACKBONE == "Qwen/Qwen3-4B"
+    assert "Qwen/Qwen3-4B" in SUPPORTED_OPEN_WEIGHT_BACKBONES
+    default_cfg = QLoRATrainingConfig()
+    assert default_cfg.base_model == "Qwen/Qwen3-4B"
+    assert default_cfg.enable_thinking is False
+    vllm_cfg = build_vllm_serving_config(default_cfg)
+    assert vllm_cfg["enable_thinking"] is False
+    assert vllm_cfg["default_chat_template_kwargs"] == {"enable_thinking": False}
+
+    # 2. Verify Qwen3 Jinja chat template with <think>\n\n</think>\n\n prefix-aligns 100% for _ChoiceTrieSpec
+    # even when add_generation_prompt=False omits <think> on historical turns.
+    qwen3_jinja = (
+        "{% for m in messages %}"
+        "<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n"
+        "{% endfor %}"
+        "{% if add_generation_prompt %}"
+        "<|im_start|>assistant\n"
+        "{% if enable_thinking is defined and enable_thinking is false %}<think>\n\n</think>\n\n{% endif %}"
+        "{% endif %}"
+    )
+    vocab_tokens = [
+        "<unk>", "<|im_start|>", "<|im_end|>", "system", "user", "assistant",
+        "<think>", "</think>", "{", "}", ":", ",", "\"", "<", "|", "/", ">", "_",
+        "choice", "happy", "neutral", "unhappy", "ABSTAIN", "agree", "neither", "disagree",
+        "maintain", "usage", "reduce", "optional", "trips", "switch", "to", "private", "car", "or", "taxi", "walking",
+        "public", "stem", "ankara", "foundation", "scholarship", "istanbul", "regional", "home", "retake", "mezun",
+        "sys", "usr",
+    ]
+    vocab = {tok: idx for idx, tok in enumerate(vocab_tokens)}
+    while len(vocab) < 64:
+        vocab[f"tok_{len(vocab)}"] = len(vocab)
+    tok_backend = Tokenizer(models.WordLevel(vocab=vocab, unk_token="<unk>"))
+    tok_backend.pre_tokenizer = pre_tokenizers.Sequence(
+        [pre_tokenizers.WhitespaceSplit(), pre_tokenizers.Punctuation()]
+    )
+    fast_tok = PreTrainedTokenizerFast(
+        tokenizer_object=tok_backend,
+        unk_token="<unk>",
+        eos_token="<|im_end|>",
+        pad_token="<|im_end|>",
+    )
+    fast_tok.chat_template = qwen3_jinja
+
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "usr"},
+        {"role": "assistant", "content": '{"choice": "maintain_usage" }'},
+    ]
+    prompt_str = _render_chat_messages(fast_tok, msgs[:-1], add_gen=True, enable_thinking=False)
+    full_str = _render_chat_messages(fast_tok, msgs, add_gen=False, enable_thinking=False)
+    assert "<think>\n\n</think>\n\n" in prompt_str
+    assert full_str.startswith(prompt_str)
+    full_ids = fast_tok(full_str, add_special_tokens=False)["input_ids"]
+    spec = _build_choice_trie_spec(
+        tokenizer=fast_tok,
+        messages=msgs,
+        option_ids=["maintain_usage", "reduce_optional_trips", "ABSTAIN"],
+        empirical_probs=[0.6, 0.3, 0.1],
+        target_choice="maintain_usage",
+        stratum_id="06:F",
+        is_abstention=False,
+        full_ids=full_ids,
+        max_seq_len=256,
+        enable_thinking=False,
+    )
+    assert spec.valid is True
+
+    # 3. Verify live 4-bit QLoRA training & Prefix-Trie scoring on offline Qwen3ForCausalLM with all 7 target modules.
+    qwen3_dir = tmp_path / "tiny_qwen3"
+    fast_tok.save_pretrained(str(qwen3_dir))
+    qwen3_cfg = Qwen3Config(
+        vocab_size=len(vocab),
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=256,
+    )
+    Qwen3ForCausalLM(qwen3_cfg).save_pretrained(str(qwen3_dir))
+
+    bundle = build_turkish_grounding_corpus(
+        tuik_package_dir=None,
+        cutoff_year=2024,
+        life_satisfaction_limit=8,
+        transit_limit=8,
+        university_limit=6,
+        abstention_limit=6,
+        seed=11,
+    )
+    train_cfg = QLoRATrainingConfig(
+        base_model=str(qwen3_dir),
+        cutoff_year=2024,
+        enable_thinking=False,
+        load_in_4bit=torch.cuda.is_available(),
+        lora_r=8,
+        lora_alpha=16,
+        target_modules=DEFAULT_LORA_TARGET_MODULES,
+        max_seq_len=64,
+        num_train_epochs=1,
+        per_device_train_batch_size=4,
+        gradient_accumulation_steps=1,
+    )
+    out = run_qlora_training(bundle, train_cfg, output_dir=tmp_path / "qwen3_qlora_out", dry_run=False)
+    assert out["mode"] == "live_gpu"
+    assert (Path(out["adapter_dir"]) / "adapter_config.json").is_file()
+
+    q3_model = Qwen3ForCausalLM.from_pretrained(str(qwen3_dir), local_files_only=True)
+    scored = score_causal_lm_choices(q3_model, fast_tok, bundle.records[:4], max_seq_len=64, enable_thinking=False)
+    assert scored["n_records"] == 4
+
+    # 4. Verify NativeAsyncRouter passes chat_template_kwargs={"enable_thinking": False} and strips <think>{...}</think>.
+    captured_payloads: list[dict] = []
+
+    async def fake_qwen3_vllm(payload: dict) -> dict:
+        captured_payloads.append(payload)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": '<think>Drafting {"scratch": 1} before JSON.</think>\n'
+                        '{"choice": "reduce_optional_trips", "confidence": 0.81, "rationale": "Budget constraint."}'
+                    },
+                    "logprobs": None,
+                }
+            ],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 25},
+        }
+
+    router = NativeAsyncRouter(model="vllm/Qwen/Qwen3-4B", transport="live", async_transport=fake_qwen3_vllm)
+    resps = router.execute_batch([RouterRequest(key="k1", system="S", user="U", option_ids=["maintain_usage", "reduce_optional_trips"])])
+    assert len(resps) == 1 and resps[0].ok is True
+    assert resps[0].frame is not None and resps[0].frame.choice == "reduce_optional_trips"
+    assert captured_payloads[0].get("chat_template_kwargs") == {"enable_thinking": False}
+
+    # 5. Verify local QLoRA adapter discovery prefers qwen3_4b_* when trained, falling back to qwen25_*.
+    fake_state = tmp_path / "state"
+    q25_ad = fake_state / "gpu_benchmarks" / "qwen25_15b_empirical_v5" / "adapter"
+    q25_ad.mkdir(parents=True)
+    (q25_ad / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "Qwen/Qwen2.5-1.5B-Instruct"}), encoding="utf-8")
+    assert list_trained_local_qlora_adapters(fake_state) == ["qwen25_15b_empirical_v5"]
+    ad_dir, b_mod, _, err = resolve_local_qlora_spec(fake_state, None)
+    assert err is None and ad_dir == q25_ad and b_mod == "Qwen/Qwen2.5-1.5B-Instruct"
+
+    q3_ad = fake_state / "gpu_benchmarks" / "qwen3_4b_empirical_v1" / "adapter"
+    q3_ad.mkdir(parents=True)
+    (q3_ad / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "Qwen/Qwen3-4B"}), encoding="utf-8")
+    assert list_trained_local_qlora_adapters(fake_state) == ["qwen3_4b_empirical_v1", "qwen25_15b_empirical_v5"]
+    ad_dir2, b_mod2, _, err2 = resolve_local_qlora_spec(fake_state, None)
+    assert err2 is None and ad_dir2 == q3_ad and b_mod2 == "Qwen/Qwen3-4B"

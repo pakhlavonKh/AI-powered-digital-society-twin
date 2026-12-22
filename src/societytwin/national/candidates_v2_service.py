@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scenarios.university_llm import check_university_llm_availability, resolve_university_llm_client_spec
 from societytwin.candidates.academic_v2 import AcademicConfig, enrich as enrich_academic
-from societytwin.candidates.compatibility_v2 import to_placement
+from societytwin.candidates.compatibility_v2 import SERIALIZED_V2_ROW_SCHEMA_VERSION, to_placement
 from societytwin.candidates.contracts_v2 import CandidateV2, CohortV2, PreferenceList
 from societytwin.candidates.demographics_v2 import FILES as EVIDENCE_FILES
 from societytwin.candidates.demographics_v2 import DemographicConfig, build_cohort
@@ -26,6 +26,7 @@ from societytwin.candidates.method_a_engine import (
     MethodConfig,
     Scenario,
     catalog_hash,
+    evaluate_preference_sensitivity,
     load_features,
     run as run_method_a,
 )
@@ -79,6 +80,17 @@ METHOD_A_PRESETS: dict[str, dict[str, Any]] = {
     "reference": {},
     "stabilized_gap": {"restriction_policy": "exclude_specialist", "max_utility_gap": 0.1},
     "missing_low": {"missing_value": 0.25},
+    "seeded_tie_penalized": {
+        "restriction_policy": "exclude_specialist",
+        "missing_policy": "penalize_by_coverage",
+        "missing_value": 0.0,
+        "tie_policy": "candidate_seeded_hash",
+    },
+    "exclude_unknown_tuition": {
+        "restriction_policy": "exclude_specialist",
+        "missing_policy": "exclude_unknown_tuition",
+        "tie_policy": "candidate_seeded_hash",
+    },
 }
 SCENARIO_PRESETS: dict[str, dict[str, Any]] = {
     "baseline": {"scenario_ref": "baseline"},
@@ -114,7 +126,14 @@ class CandidateV2RunRequest(BaseModel):
     budget_min: float | None = Field(default=None, ge=0.0, le=10_000_000.0)
     budget_max: float | None = Field(default=None, ge=0.0, le=10_000_000.0)
     intelligence_preset: Literal["reference", "high_response", "low_response", "unconditional"] = "reference"
-    method_a_preset: Literal["stabilized", "reference", "stabilized_gap", "missing_low"] = "stabilized"
+    method_a_preset: Literal[
+        "stabilized",
+        "reference",
+        "stabilized_gap",
+        "missing_low",
+        "seeded_tie_penalized",
+        "exclude_unknown_tuition",
+    ] = "stabilized"
     scenario_preset: Literal["baseline", "tuition_increase", "grant", "budget_cut_only", "budget_cut_response"] = (
         "baseline"
     )
@@ -272,12 +291,20 @@ def get_v2_pipeline_status(service: NationalService) -> dict[str, Any]:
     if reg_reason:
         reasons.append(reg_reason)
 
+    guide_sha256 = (
+        hashlib.sha256(guide_path.read_bytes()).hexdigest()
+        if guide_path is not None and guide_path.is_file()
+        else None
+    )
     return {
         "available": ev_ok and snap_id is not None,
         "reasons": reasons,
         "evidence_root": str(ev_root) if ev_root else None,
         "evidence_files": ev_entries,
         "guide_path": str(guide_path) if guide_path else None,
+        "guide_sha256": guide_sha256,
+        "reference_cycle": 2026,
+        "evidence_max_year": 2026,
         "default_snapshot_id": snap_id,
         "snapshots": snapshots,
         "method_b_llm": {
@@ -285,11 +312,21 @@ def get_v2_pipeline_status(service: NationalService) -> dict[str, Any]:
             "reasons": [llm_reason] if llm_reason else [],
         },
         "presets": {
-            "academic": list( ("correlated", "independent") ),
+            "academic": list(("correlated", "independent")),
             "economic": list(ECONOMIC_PRESETS.keys()),
             "intelligence": list(INTELLIGENCE_PRESETS.keys()),
             "method_a": list(METHOD_A_PRESETS.keys()),
             "scenario": list(SCENARIO_PRESETS.keys()),
+        },
+        "representativeness_audit": {
+            "ankara_applicant_universe": "proxy_from_national_entrants_and_hs_graduates",
+            "unsupported_joint_links": [
+                {"joint_cell": "age_sex_x_home_province", "status": "unscored_unavailable_joint_ground_truth"},
+                {"joint_cell": "age_sex_x_educational_background", "status": "unscored_unavailable_joint_ground_truth"},
+                {"joint_cell": "multi_track_exam_score_copula", "status": "unscored_unavailable_joint_ground_truth"},
+                {"joint_cell": "household_resource_x_education_budget", "status": "unscored_unavailable_joint_ground_truth"},
+                {"joint_cell": "individual_applicant_preference_lists", "status": "unscored_unavailable_under_law_6114"},
+            ],
         },
         "disclosure": (
             "Development checkpoint pipeline (experimental, uncalibrated). "
@@ -499,8 +536,17 @@ def _serialize_candidate_row(
         {
             "score_type": names.get(r.score_type, r.score_type),
             "raw_score_type": r.score_type,
+            "cycle": r.cycle,
+            "placement_score": r.placement_score,
+            "exam_score": r.exam_score,
             "score": r.placement_score if r.placement_score is not None else r.exam_score,
-            "score_kind": "placement_score" if r.placement_score is not None else "exam_score",
+            "score_kind": (
+                "placement_score"
+                if r.placement_score is not None
+                else ("exam_score" if r.exam_score is not None else "none")
+            ),
+            "observed_national_rank": r.observed_national_rank,
+            "estimated_national_rank": r.estimated_national_rank,
             "estimated_rank_lower_bound": r.estimated_rank_lower_bound,
             "estimated_rank_upper_bound": r.estimated_rank_upper_bound,
             "cohort_rank": r.cohort_rank,
@@ -536,7 +582,15 @@ def _serialize_candidate_row(
             )
         return out
 
+    budget_money = cand.circumstances.annual_education_budget
+    liq_money = cand.circumstances.liquid_budget
+    ceil_money = cand.circumstances.tuition_ceiling
+    aid_money = cand.circumstances.need_aid_grant
+    ref_money = budget_money or liq_money or ceil_money or aid_money
     return {
+        "schema_version": SERIALIZED_V2_ROW_SCHEMA_VERSION,
+        "cohort_id": cand.cohort_id,
+        "reference_cycle": pref_a.decision_cycle,
         "candidate_id": cand.candidate_id,
         "demographics": {
             "age": cand.demographics.age,
@@ -550,16 +604,27 @@ def _serialize_candidate_row(
             "availability": dict(cand.academic.availability),
             "results": scores,
             "diploma_eligible": cand.academic.diploma_eligible,
+            "diploma_grade": cand.academic.diploma_grade,
+            "obp_contribution": cand.academic.obp_contribution,
         },
         "circumstances": {
             "household_resource_category": cand.circumstances.household_resource_category,
-            "annual_education_budget": cand.circumstances.annual_education_budget.amount
-            if cand.circumstances.annual_education_budget
-            else None,
-            "currency": cand.circumstances.annual_education_budget.currency
-            if cand.circumstances.annual_education_budget
-            else "TRY",
-            "need_aid_grant": cand.circumstances.need_aid_grant.amount if cand.circumstances.need_aid_grant else None,
+            "annual_education_budget": budget_money.amount if budget_money else None,
+            "currency": ref_money.currency if ref_money else "TRY",
+            "period": ref_money.period if ref_money else "annual",
+            "reference_period": ref_money.reference_period if ref_money else None,
+            "annual_education_budget_money": budget_money.model_dump(mode="json") if budget_money else None,
+            "liquid_budget": liq_money.amount if liq_money else None,
+            "liquid_budget_money": liq_money.model_dump(mode="json") if liq_money else None,
+            "tuition_ceiling": ceil_money.amount if ceil_money else None,
+            "tuition_ceiling_money": ceil_money.model_dump(mode="json") if ceil_money else None,
+            "need_aid_grant": aid_money.amount if aid_money else None,
+            "need_aid_grant_money": aid_money.model_dump(mode="json") if aid_money else None,
+            "allowed_provinces": (
+                list(cand.circumstances.allowed_provinces)
+                if cand.circumstances.allowed_provinces is not None
+                else None
+            ),
         },
         "behavior": cand.behavior.model_dump(mode="json") if cand.behavior else None,
         "priorities": (
@@ -675,6 +740,15 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
     valid_program_codes = set(prog_lookup.keys())
 
     prefs_a, stats_a, examples_a = run_method_a(intel_cohort, catalog, scenario, method_cfg, decision_date="2026-07-01")
+    sensitivity_a = evaluate_preference_sensitivity(
+        intel_cohort,
+        catalog,
+        scenario,
+        method_cfg,
+        base_profiles=prefs_a,
+        sample_limit=250,
+        decision_date="2026-07-01",
+    )
     example_map = {ex["candidate_id"]: ex for ex in examples_a}
     stats_a["feature_coverage"] = {
         "programs": len(catalog),
@@ -867,15 +941,23 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
 
     overview = _compact_cohort_summary(intel_cohort)
     req_payload = req.model_dump(mode="json")
+    guide_sha256 = hashlib.sha256(guide_path.read_bytes()).hexdigest()
     manifest = {
         "cohort_id": intel_cohort.manifest.cohort_id,
+        "row_schema_version": SERIALIZED_V2_ROW_SCHEMA_VERSION,
         "demographic_cohort_id": dem_cohort.manifest.cohort_id,
         "academic_cohort_id": acad_cohort.manifest.cohort_id,
         "economic_cohort_id": econ_cohort.manifest.cohort_id,
+        "snapshot_id": snapshot_id,
         "snapshot": snap_meta,
+        "reference_cycle": 2026,
+        "decision_date": "2026-07-01",
+        "evidence_max_year": 2026,
         "catalog_sha256": catalog_hash(catalog),
+        "guide_sha256": guide_sha256,
         "evidence_verified": True,
         "evidence_files_checked": len([e for e in ev_entries if e["verified"]]),
+        "evidence_fingerprints": {e["evidence_id"]: EVIDENCE_FILES[e["evidence_id"]][1] for e in ev_entries if e["verified"]},
         "factors": list(FACTORS),
         "runtime_seconds": round(time.perf_counter() - t0, 2),
         "validation_status": "experimental checkpoint; not official ÖSYM eligibility or calibrated demand",
@@ -901,6 +983,8 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
             "first_choice_university": dict(Counter(stats_a.get("first_choice_university", {})).most_common(12)),
             "first_choice_scholarship": stats_a.get("first_choice_scholarship", {}),
             "feature_coverage": stats_a.get("feature_coverage", {}),
+            "field_missingness": stats_a.get("field_missingness", {}),
+            "preference_sensitivity": sensitivity_a,
             "examples": examples_a,
         },
         "baseline_comparison": baseline_comparison,

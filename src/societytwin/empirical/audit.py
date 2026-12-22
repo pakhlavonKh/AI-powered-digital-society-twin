@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 from societytwin.common import utc_now
-from societytwin.empirical.eurostudent_uci import load_uci_gazi_evaluations, summarize_eurostudent_student_priors
+from societytwin.empirical.eurostudent_uci import (
+    get_documented_inflation_factor,
+    load_uci_gazi_evaluations,
+    summarize_eurostudent_student_priors,
+)
 from societytwin.empirical.kvkk import verify_handover_checksums
 from societytwin.empirical.microdata import load_ebrd_lits4_tr_personas, load_wvs_tr_personas
 from societytwin.empirical.tuik_xls import (
@@ -17,6 +22,152 @@ from societytwin.empirical.tuik_xls import (
     parse_tuik_youth_satisfaction_series,
 )
 from societytwin.university.national_importer import COMMITTED_REGISTRY
+
+
+def build_university_evidence_registry_2019_2026(emp_root: Path) -> dict[str, Any]:
+    """Classify 2019-2026 university modeling datasets by role, campus scope, and availability."""
+    handover = emp_root / "csv_handover"
+    entries = [
+        {
+            "dataset_id": "osym_cumulative_score_distributions_2019_2026",
+            "role": "training_and_development",
+            "reference_years": "2019-2026",
+            "campus_scope": "national",
+            "population_definition": "YKS exam score-band cumulative participant counts",
+            "status": "AVAILABLE" if (handover / "osym_cumulative_score_distributions_2019_2026.csv").is_file() else "UNAVAILABLE",
+        },
+        {
+            "dataset_id": "osym_2026_tablo3_and_tablo4",
+            "role": "testing",
+            "reference_years": "2026",
+            "campus_scope": "national_228_universities_ankara_separable",
+            "population_definition": "21,493 associate & bachelor programs (Ankara campuses separated via city_name='Ankara')",
+            "status": "AVAILABLE"
+            if ((handover / "osym_2026_tablo3_onlisans.csv").is_file() and (handover / "osym_2026_tablo4_lisans.csv").is_file())
+            else "UNAVAILABLE",
+        },
+        {
+            "dataset_id": "eurostudent_vii_tr",
+            "role": "contextual",
+            "reference_years": "2018-2021",
+            "campus_scope": "national_enrolled_students",
+            "population_definition": "Enrolled higher-education student monthly cost/income (CPI-adjusted to 2026 TRY)",
+            "status": "AVAILABLE" if (handover / "eurostudent_vii_tr").is_dir() else "UNAVAILABLE",
+        },
+        {
+            "dataset_id": "tuik_he_employment_2025",
+            "role": "contextual",
+            "reference_years": "2014-2024",
+            "campus_scope": "national_by_field_of_study",
+            "population_definition": "Higher-education graduate employment rates & earnings by field",
+            "status": "AVAILABLE" if (handover / "tuik_he_employment_2025").is_dir() else "UNAVAILABLE",
+        },
+        {
+            "dataset_id": "historical_pre_placement_catalogs_2019_2025",
+            "role": "training_and_development",
+            "reference_years": "2019-2025",
+            "campus_scope": "ankara_and_national",
+            "population_definition": "Pre-placement published ÖSYM catalogs preserving closed/renamed/new programs",
+            "status": "PARTIAL_SQLITE_ONLY",
+            "note": "Covered in committed Ankara SQLite registry snapshots; full national 2019-2025 Tablo-3/4 archive not yet staged.",
+        },
+        {
+            "dataset_id": "historical_foundation_tuition_2019_2025",
+            "role": "training_and_development",
+            "reference_years": "2019-2025",
+            "campus_scope": "ankara_foundation_universities",
+            "population_definition": "Annual published foundation university tuition schedules (price-year adjusted)",
+            "status": "UNAVAILABLE",
+            "priority": "P1",
+            "note": "Requires manual institutional fee-archive collection per university.",
+        },
+        {
+            "dataset_id": "individual_yks_preference_observations",
+            "role": "testing",
+            "reference_years": "2019-2026",
+            "campus_scope": "national",
+            "population_definition": "Individual anonymized 24-choice YKS applicant preference lists",
+            "status": "UNAVAILABLE",
+            "priority": "P2",
+            "note": "Not publicly released by ÖSYM; aggregate program cutoffs and fill rates used instead.",
+        },
+    ]
+    return {
+        "schema_version": "university-evidence-registry-2019-2026-v1",
+        "entries": entries,
+        "available_count": sum(1 for e in entries if e["status"] == "AVAILABLE"),
+        "unavailable_count": sum(1 for e in entries if e["status"] == "UNAVAILABLE"),
+    }
+
+
+def audit_historical_university_snapshots_2019_2026(repo_root: Path) -> dict[str, Any]:
+    """Reconcile 2019-2026 SQLite admission catalogs, Ankara separability, and CPI-adjusted tuition coverage."""
+    db_candidates = [
+        repo_root / "data" / "processed" / "university" / "university.sqlite3",
+        repo_root / "data" / "processed" / "osym_national_2026" / "university_registry.sqlite3",
+    ]
+    available_dbs = [p for p in db_candidates if p.is_file()]
+    if not available_dbs:
+        return {"status": "UNAVAILABLE", "reason": "No local university SQLite snapshots found."}
+
+    primary_db = available_dbs[-1]
+    conn = sqlite3.connect(f"file:{primary_db}?mode=ro", uri=True)
+    try:
+        year_rows = conn.execute(
+            """
+            SELECT a.admission_year,
+                   COUNT(DISTINCT a.program_id) AS programs,
+                   SUM(CASE WHEN UPPER(COALESCE(u.city, '')) LIKE '%ANKARA%' THEN 1 ELSE 0 END) AS ankara_rows,
+                   SUM(CASE WHEN a.success_rank IS NOT NULL THEN 1 ELSE 0 END) AS ranked_rows
+            FROM annual_admissions a
+            JOIN programs p ON a.program_id = p.program_id
+            JOIN universities u ON p.university_id = u.university_id
+            WHERE a.admission_year BETWEEN 2019 AND 2026
+            GROUP BY a.admission_year
+            ORDER BY a.admission_year
+            """
+        ).fetchall()
+
+        tuition_rows = conn.execute(
+            """
+            SELECT academic_year_start, COUNT(*)
+            FROM annual_tuition
+            WHERE academic_year_start BETWEEN 2019 AND 2026
+            GROUP BY academic_year_start
+            ORDER BY academic_year_start
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    tuition_by_year = {int(y): int(cnt) for y, cnt in tuition_rows}
+    yearly_summary: list[dict[str, Any]] = []
+    for yr, progs, ank, ranked in year_rows:
+        y_int = int(yr)
+        t_cnt = tuition_by_year.get(y_int, 0)
+        cpi_info = get_documented_inflation_factor(y_int)
+        yearly_summary.append({
+            "year": y_int,
+            "program_count": int(progs),
+            "ankara_program_count": int(ank or 0),
+            "non_ankara_program_count": int(progs) - int(ank or 0),
+            "ranked_program_count": int(ranked or 0),
+            "rank_completeness": round(float(ranked or 0) / max(1, int(progs)), 4),
+            "tuition_row_count": t_cnt,
+            "tuition_status": "AVAILABLE" if t_cnt > 0 else "UNAVAILABLE",
+            "cpi_to_2026_factor": cpi_info["factor"] if cpi_info else None,
+        })
+
+    return {
+        "schema_version": "historical-snapshot-audit-2019-2026-v1",
+        "status": "PARTIAL_AVAILABLE",
+        "audited_db": str(primary_db.relative_to(repo_root)).replace("\\", "/"),
+        "years": yearly_summary,
+        "unavailable_gaps": [
+            "annual_tuition 2019-2024 schedules are UNAVAILABLE in local SQLite snapshots.",
+            "individual_yks_preference_observations 2019-2026 are UNAVAILABLE under Law 6114.",
+        ],
+    }
 
 
 def run_empirical_bundle_audit(
@@ -150,6 +301,8 @@ def run_empirical_bundle_audit(
         "checksums": checksums,
         "osym_ruleset": ruleset_status,
         "datasets": datasets,
+        "university_evidence_registry_2019_2026": build_university_evidence_registry_2019_2026(emp_root),
+        "historical_snapshot_audit_2019_2026": audit_historical_university_snapshots_2019_2026(root),
         "non_equivalence_disclosures": [
             "WVS Wave 7 (2018) and EBRD LiTS IV (2022-2023) do NOT provide 2025/2026 Ankara transit fare elasticities (Dataset B).",
             "EUROSTUDENT VII (2018-2021) monetary indicators are nominal NCU TRY and require 2026 inflation adjustment before budget modeling.",

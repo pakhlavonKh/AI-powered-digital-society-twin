@@ -180,6 +180,22 @@ def _has_keyword(text: str, keywords: tuple[str, ...]) -> bool:
     return False
 
 
+def _is_open_recommendation_request(text: str) -> bool:
+    """Detect prompts asking for recommendations, rankings, or locations rather than survey choices."""
+    lower = text.lower()
+    patterns = (
+        r"\bwhere\s+(?:should|could|would|can)\b",
+        r"\bwhat\s+(?:are|is)\s+(?:the\s+)?best\b",
+        r"\bwhich\s+(?:locations?|areas?|neighbou?rhoods?|districts?|places?)\b",
+        r"\b(?:recommend|recommendations?|suggest|suggestions?|list|identify)\b",
+        r"\bnerede\b",
+        r"\bhangi\b.{0,80}\b(?:konum|yer|bölge|semt|mahalle)\b",
+        r"\ben iyi\b.{0,80}\b(?:konum|yer|bölge|semt|mahalle)\b",
+        r"\b(?:öner|listele|belirle)\w*\b",
+    )
+    return any(re.search(pattern, lower) for pattern in patterns)
+
+
 def detect_domain_and_category(text: str) -> tuple[str, str]:
     """Classify prompt into policy category and intervention type."""
     if _has_keyword(text, ("transit", "bus", "metro", "fare", "bilet", "otobüs", "dolmuş", "ego", "iett", "transport", "ulaşım")):
@@ -389,6 +405,17 @@ def synthesize_questions(
     def _safe_q_prompt(raw_text: str) -> str:
         escaped = raw_text.strip().rstrip("?.").replace("{", "{{").replace("}", "}}")
         return escaped[:1800]
+
+    if _is_open_recommendation_request(prompt):
+        return [
+            QuestionConfig(
+                id="q1_open_response",
+                text=_safe_q_prompt(prompt),
+                type="free_text",
+                options=[],
+                ask_rationale=False,
+            )
+        ]
 
     if is_pure_text_prompt:
         clean_prompt = _safe_q_prompt(prompt)
@@ -642,7 +669,9 @@ def compile_scenario_with_llm(prompt: str, model: str | None = None) -> Scenario
             "- location province_code must be a 2-digit string (e.g. '06' for Ankara, '34' for Istanbul)\n"
             "- policy must include category, type, and parameters\n"
             "- target_population must include minimum_age, adult_only, province_codes\n"
-            "- questions must have at least 1 single_choice question with 2 to 5 options having unique alphanumeric IDs and human labels.\n"
+            "- Match the question type to the user's intent. Use free_text with no options for direct recommendations, "
+            "rankings, explanations, or other open-ended requests; use single_choice only when the prompt calls for "
+            "a bounded survey response.\n"
             "- Return ONLY valid JSON."
         )
 
@@ -794,6 +823,16 @@ def compile_scenario_from_prompt(
     if not force_heuristic:
         compiled = compile_scenario_with_llm(clean_prompt, model=model)
         if compiled is not None:
+            if _is_open_recommendation_request(clean_prompt):
+                clean_question = clean_prompt.rstrip("?.").replace("{", "{{").replace("}", "}}")[:1800]
+                question = QuestionConfig(
+                    id="q1_open_response",
+                    text=clean_question,
+                    type="free_text",
+                    options=[],
+                    ask_rationale=False,
+                )
+                compiled = compiled.model_copy(update={"questions": [question]})
             return _attach_confidence_assessment(compiled)
 
     return _attach_confidence_assessment(compile_scenario_from_prompt_heuristic(clean_prompt))
