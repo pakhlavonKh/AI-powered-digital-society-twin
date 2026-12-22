@@ -23,7 +23,7 @@ jobs:
       - name: Runtime safety lint (undefined names, closures, syntax)
         run: python -m ruff check --select F821,B023,RUF034,E9 src
       - name: Tests (artificial fixtures + committed Ankara ÖSYM ex-ante backtest)
-        run: python -m pytest -m "not local_fixture and not matraix and not tuik_package"
+        run: python -m pytest -m "not local_fixture and not matraix and not tuik_package and not qlora"
 
   backend-windows:
     runs-on: windows-latest

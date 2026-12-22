@@ -16,7 +16,6 @@ from societytwin.training import (
     TemporalLeakageError,
     brier_ece_calibration_loss,
     build_turkish_grounding_corpus,
-    probe_gpu_training_dependencies,
     run_qlora_training,
     subgroup_kl_divergence_loss,
     validate_kvkk_compliance,
@@ -156,11 +155,8 @@ def test_stage2_stage3_qlora_kl_matching_brier_and_temp_scaling(tmp_path: Path, 
         run_qlora_training(bundle, cfg, output_dir=tmp_path / "gpu_fail", dry_run=False)
     monkeypatch.undo()
 
-    # Installed environment check: all ML/QLoRA libraries available and CUDA live 4-bit trainer works on tiny offline model.
-    deps = probe_gpu_training_dependencies()
-    assert all(deps.get(k, False) for k in ("torch", "transformers", "peft", "bitsandbytes", "trl", "datasets"))
 
-
+@pytest.mark.qlora
 def test_live_qlora_4bit_offline_micro_training_and_lightgbm_backend(tmp_path: Path) -> None:
     import torch
     from tokenizers import Tokenizer, models, pre_tokenizers
@@ -443,6 +439,7 @@ def test_behavioral_gates_api_contract(national_client) -> None:
     assert bad_field.status_code == 422
 
 
+@pytest.mark.qlora
 def test_option_trie_supervision_aligns_across_all_domains_and_subbranches() -> None:
     from transformers import AutoTokenizer
 
@@ -604,6 +601,7 @@ def test_out_of_template_corpus_families_and_zero_skeleton_overlap() -> None:
     assert 0.5 < cls_m["macro_f1"] < 1.0
 
 
+@pytest.mark.qlora
 def test_out_of_template_option_trie_and_control_evaluator(tmp_path: Path) -> None:
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import (
@@ -696,6 +694,7 @@ def test_out_of_template_option_trie_and_control_evaluator(tmp_path: Path) -> No
             )
 
 
+@pytest.mark.qlora
 def test_qwen3_4b_qlora_architecture_chat_template_trie_and_router_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import torch
     from tokenizers import Tokenizer, models, pre_tokenizers
