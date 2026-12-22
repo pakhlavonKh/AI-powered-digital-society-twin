@@ -351,12 +351,24 @@ def build_lab_agents(settings: Settings | None = None) -> dict[str, BehavioralAg
         "logit_v1": LogitAgent(agent_id="logit_v1", temperature=1.0),
     }
     state_dir = Path(settings.state_dir) if settings else Path("data/results/societytwin_local")
+    qwen3_emp_adapter = state_dir / "gpu_benchmarks" / "qwen3_4b_empirical_v1" / "adapter"
+    qwen3_base_adapter = state_dir / "gpu_benchmarks" / "qwen3_4b_qlora" / "adapter"
+    qwen3_adapter = qwen3_emp_adapter if (qwen3_emp_adapter / "adapter_config.json").is_file() else qwen3_base_adapter
     v1_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_qlora" / "adapter"
     cross_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_cross_template" / "adapter"
     emp_v5_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_empirical_v5" / "adapter"
     emp_v4_adapter = state_dir / "gpu_benchmarks" / "qwen25_15b_empirical_v4" / "adapter"
     emp_3b_adapter = state_dir / "gpu_benchmarks" / "qwen25_3b_empirical" / "adapter"
 
+    agents["qlora_qwen3_4b"] = QLoRAAgent(
+        adapter_dir=qwen3_adapter,
+        base_model="Qwen/Qwen3-4B",
+        agent_id="qlora_qwen3_4b",
+        model_version="qwen3-4b-qlora-calibrated",
+        temperature=1.0,
+        template_family="structured_card_v1",
+        enable_thinking=False,
+    )
     agents["qlora_empirical_v5"] = QLoRAAgent(
         adapter_dir=emp_v5_adapter,
         base_model="Qwen/Qwen2.5-1.5B-Instruct",
@@ -383,6 +395,7 @@ def build_lab_agents(settings: Settings | None = None) -> dict[str, BehavioralAg
     )
     agents["qlora_tr_v1"] = QLoRAAgent(
         adapter_dir=v1_adapter,
+        base_model="Qwen/Qwen2.5-1.5B-Instruct",
         agent_id="qlora_tr_v1",
         model_version="qwen25-1.5b-qlora-step1",
         temperature=1.2737,
@@ -390,6 +403,7 @@ def build_lab_agents(settings: Settings | None = None) -> dict[str, BehavioralAg
     )
     agents["qlora_cross_v1"] = QLoRAAgent(
         adapter_dir=cross_adapter,
+        base_model="Qwen/Qwen2.5-1.5B-Instruct",
         agent_id="qlora_cross_v1",
         model_version="qwen25-1.5b-qlora-cross-v1v2",
         temperature=0.5874,

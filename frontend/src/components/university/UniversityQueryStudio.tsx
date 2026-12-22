@@ -28,8 +28,8 @@ const UNI_LLM_MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
   "gemini/gemini-2.5-flash",
-  "vllm/Qwen2.5-7B-Instruct",
-  "ollama/qwen2.5:7b",
+  "vllm/Qwen/Qwen3-4B",
+  "ollama/qwen3:4b",
 ];
 
 function defaultUniLiveModel(caps?: Capabilities): string {

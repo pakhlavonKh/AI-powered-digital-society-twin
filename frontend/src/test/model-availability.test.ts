@@ -16,13 +16,13 @@ describe("configured live model presets", () => {
 
   it("includes local models only when their endpoints are configured", () => {
     expect(configuredModelPresets(modelCapabilities({ vllm: true, ollama: false }))).toEqual([
-      "vllm/Qwen2.5-7B-Instruct",
+      "vllm/Qwen/Qwen3-4B",
     ]);
   });
 
   it("does not invent a default when no provider is configured", () => {
     const caps = modelCapabilities({});
     expect(defaultLiveModel(caps)).toBeNull();
-    expect(resolveLiveModel("vllm/Qwen2.5-7B-Instruct", caps)).toBeNull();
+    expect(resolveLiveModel("vllm/Qwen/Qwen3-4B", caps)).toBeNull();
   });
 });

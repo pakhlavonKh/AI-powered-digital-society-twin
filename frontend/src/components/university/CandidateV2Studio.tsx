@@ -21,6 +21,8 @@ const LLM_MODEL_PRESETS = [
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
   "gemini/gemini-2.5-flash",
+  "vllm/Qwen/Qwen3-4B",
+  "ollama/qwen3:4b",
 ];
 
 function formatErr(err: unknown): string {

@@ -191,12 +191,34 @@ class CalibratedLogitBackend:
 
 
 _KNOWN_LOCAL_QLORA_ADAPTERS: tuple[tuple[str, str, float], ...] = (
+    ("qwen3_4b_empirical_v1", "Qwen/Qwen3-4B", 1.0),
+    ("qwen3_4b_cross_template", "Qwen/Qwen3-4B", 1.0),
+    ("qwen3_4b_qlora", "Qwen/Qwen3-4B", 1.0),
     ("qwen25_15b_empirical_v5", "Qwen/Qwen2.5-1.5B-Instruct", 0.5815),
     ("qwen25_15b_empirical_v4", "Qwen/Qwen2.5-1.5B-Instruct", 1.1229),
     ("qwen25_3b_empirical", "Qwen/Qwen2.5-3B-Instruct", 1.8417),
     ("qwen25_15b_cross_template", "Qwen/Qwen2.5-1.5B-Instruct", 0.95),
     ("qwen25_15b_qlora", "Qwen/Qwen2.5-1.5B-Instruct", 1.2737),
 )
+
+
+def list_trained_local_qlora_adapters(state_dir: Path) -> list[str]:
+    """List local QLoRA adapter names present under ``state_dir/gpu_benchmarks`` in priority order."""
+    gpu_dir = Path(state_dir) / "gpu_benchmarks"
+    if not gpu_dir.is_dir():
+        return []
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for name, _, _ in _KNOWN_LOCAL_QLORA_ADAPTERS:
+        if (gpu_dir / name / "adapter" / "adapter_config.json").is_file():
+            ordered.append(name)
+            seen.add(name)
+    for cfg_file in sorted(gpu_dir.glob("*/adapter/adapter_config.json")):
+        run_name = cfg_file.parent.parent.name
+        if run_name not in seen:
+            ordered.append(run_name)
+            seen.add(run_name)
+    return ordered
 
 
 def resolve_local_qlora_spec(state_dir: Path, model_name: str | None = None) -> tuple[Path | None, str, float, str | None]:
@@ -208,8 +230,8 @@ def resolve_local_qlora_spec(state_dir: Path, model_name: str | None = None) -> 
     spec_map = {k: (base, t) for k, base, t in _KNOWN_LOCAL_QLORA_ADAPTERS}
 
     chosen_dir: Path | None = None
-    base_model = "Qwen/Qwen2.5-1.5B-Instruct"
-    default_t = 1.1229
+    base_model = "Qwen/Qwen3-4B"
+    default_t = 1.0
 
     if wanted and wanted not in ("best", "default"):
         cand = gpu_dir / wanted / "adapter"
@@ -228,6 +250,13 @@ def resolve_local_qlora_spec(state_dir: Path, model_name: str | None = None) -> 
                 chosen_dir = cand
                 base_model, default_t = b_mod, t_val
                 cfg_json = json.loads((cand / "adapter_config.json").read_text(encoding="utf-8"))
+                if cfg_json.get("base_model_name_or_path"):
+                    base_model = str(cfg_json["base_model_name_or_path"])
+                break
+        if chosen_dir is None and gpu_dir.is_dir():
+            for cfg_file in sorted(gpu_dir.glob("*/adapter/adapter_config.json")):
+                chosen_dir = cfg_file.parent
+                cfg_json = json.loads(cfg_file.read_text(encoding="utf-8"))
                 if cfg_json.get("base_model_name_or_path"):
                     base_model = str(cfg_json["base_model_name_or_path"])
                 break
@@ -327,7 +356,13 @@ class LocalQLoRABackend:
         base_m, tok, _ = _prepare_qlora_model_and_tokenizer(cfg)
         peft_m = PeftModel.from_pretrained(base_m, str(self.adapter_dir), local_files_only=True)
         try:
-            scored = score_causal_lm_choices(peft_m, tok, records, max_seq_len=768)
+            scored = score_causal_lm_choices(
+                peft_m,
+                tok,
+                records,
+                max_seq_len=768,
+                enable_thinking=cfg.enable_thinking,
+            )
         finally:
             del peft_m, base_m
             gc.collect()

@@ -475,13 +475,14 @@ class QLoRAAgent(BehavioralAgent):
         self,
         *,
         adapter_dir: Path | str,
-        base_model: str = "Qwen/Qwen2.5-1.5B-Instruct",
+        base_model: str = "Qwen/Qwen3-4B",
         agent_id: str = "qlora_tr_v1",
-        model_version: str = "step1-v1-r16",
+        model_version: str = "qwen3-4b-r16",
         temperature: float = 1.0,
         max_seq_len: int = 768,
         load_in_4bit: bool = True,
         template_family: str = "structured_card_v1",
+        enable_thinking: bool = False,
     ) -> None:
         self.agent_id = agent_id
         self.agent_type = "qlora_adapter"
@@ -493,6 +494,7 @@ class QLoRAAgent(BehavioralAgent):
         self.max_seq_len = int(max_seq_len)
         self.load_in_4bit = bool(load_in_4bit)
         self.template_family = template_family
+        self.enable_thinking = bool(enable_thinking)
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -604,6 +606,7 @@ class QLoRAAgent(BehavioralAgent):
         t0 = time.perf_counter()
         cfg = QLoRATrainingConfig(
             base_model=self.model_name,
+            enable_thinking=self.enable_thinking,
             load_in_4bit=self.load_in_4bit and bool(torch.cuda.is_available()),
             max_seq_len=self.max_seq_len,
         )
@@ -613,7 +616,13 @@ class QLoRAAgent(BehavioralAgent):
         base_model, tokenizer, _ = _prepare_qlora_model_and_tokenizer(cfg)
         peft_model = PeftModel.from_pretrained(base_model, str(self.adapter_dir), local_files_only=True)
         try:
-            scored = score_causal_lm_choices(peft_model, tokenizer, records, max_seq_len=self.max_seq_len)
+            scored = score_causal_lm_choices(
+                peft_model,
+                tokenizer,
+                records,
+                max_seq_len=self.max_seq_len,
+                enable_thinking=self.enable_thinking,
+            )
         finally:
             del peft_model, base_model
             gc.collect()

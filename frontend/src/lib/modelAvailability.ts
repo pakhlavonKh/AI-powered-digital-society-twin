@@ -5,8 +5,8 @@ export const MODEL_PRESETS = [
   "openai/gpt-4o",
   "anthropic/claude-3-5-sonnet-latest",
   "gemini/gemini-2.5-flash",
-  "vllm/Qwen2.5-7B-Instruct",
-  "ollama/qwen2.5:7b",
+  "vllm/Qwen/Qwen3-4B",
+  "ollama/qwen3:4b",
 ];
 
 type ModelCapabilities = Pick<Capabilities, "provider_key_present" | "model_provider_configured">;

@@ -4,33 +4,59 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 from societytwin.config import load_settings
 from societytwin.training import (
+    DEFAULT_QWEN3_BACKBONE,
     QLoRATrainingConfig,
     build_out_of_template_holdout_corpus,
     build_turkish_grounding_corpus,
     evaluate_out_of_template_qlora_adapter,
     run_real_gpu_qlora_benchmark,
 )
+from societytwin.training.empirical_corpus import build_mixed_turkish_empirical_bundles
+
+
+def _default_adapter_run_slug(model_id: str, *, empirical: bool = False) -> str:
+    low = model_id.lower()
+    if "qwen3-4b" in low:
+        return "qwen3_4b_empirical_v1" if empirical else "qwen3_4b_qlora"
+    if "qwen3-1.7b" in low:
+        return "qwen3_17b_empirical_v1" if empirical else "qwen3_17b_qlora"
+    if "qwen2.5-1.5b" in low:
+        return "qwen25_15b_empirical_v5" if empirical else "qwen25_15b_qlora"
+    slug = re.sub(r"[^a-z0-9]+", "_", low.split("/")[-1]).strip("_") or "custom"
+    return f"{slug}_empirical" if empirical else f"{slug}_qlora"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run SocietyTwin RTX GPU CUDA & 4-bit QLoRA benchmarks.")
-    parser.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct", help="Hugging Face model ID or local dir.")
+    parser.add_argument("--model", default=DEFAULT_QWEN3_BACKBONE, help="Hugging Face model ID or local dir.")
     parser.add_argument("--cutoff-year", type=int, default=2024, help="Strict temporal cutoff year (<= value).")
     parser.add_argument("--epochs", type=int, default=3, help="Fine-tuning epochs.")
-    parser.add_argument("--lr", type=float, default=2e-4, help="QLoRA learning rate.")
+    parser.add_argument("--lr", type=float, default=1.5e-4, help="QLoRA learning rate.")
     parser.add_argument("--lora-r", type=int, default=16, help="LoRA rank.")
     parser.add_argument("--batch-size", type=int, default=1, help="Per-device batch size (1-2 recommended for 8 GB VRAM).")
-    parser.add_argument("--grad-accum", type=int, default=4, help="Gradient accumulation steps.")
+    parser.add_argument("--grad-accum", type=int, default=8, help="Gradient accumulation steps.")
     parser.add_argument("--max-seq-len", type=int, default=768, help="Max token sequence length (>=768 avoids prompt truncation).")
-    parser.add_argument("--eval-limit", type=int, default=64, help="Held-out records scored for Base vs QLoRA.")
-    parser.add_argument("--life-limit", type=int, default=120)
-    parser.add_argument("--transit-limit", type=int, default=120)
-    parser.add_argument("--univ-limit", type=int, default=100)
+    parser.add_argument("--eval-limit", type=int, default=96, help="Held-out records scored for Base vs QLoRA.")
+    parser.add_argument("--life-limit", type=int, default=200)
+    parser.add_argument("--transit-limit", type=int, default=160)
+    parser.add_argument("--univ-limit", type=int, default=140)
     parser.add_argument("--abstention-limit", type=int, default=100)
+    parser.add_argument(
+        "--include-empirical-wvs",
+        action="store_true",
+        help="Mix staged WVS Wave 7 (2018) Turkish microdata into the training corpus when available locally.",
+    )
+    parser.add_argument("--wvs-limit", type=int, default=360, help="Max stratified WVS records when --include-empirical-wvs is set.")
+    parser.add_argument(
+        "--enable-thinking",
+        action="store_true",
+        help="Enable Qwen3 <think> mode (disabled by default for Prefix-Trie JSON option-logit alignment).",
+    )
     parser.add_argument("--output-dir", default=None, help="Output directory (defaults to state_dir/gpu_benchmarks/<run>).")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
@@ -61,27 +87,49 @@ def main() -> int:
     tuik_dir = settings.tuik_package_dir if settings.tuik_package_dir.is_dir() else None
     families = tuple(f.strip() for f in str(args.template_families).split(",") if f.strip())
     holdout_fams = tuple(f.strip() for f in str(args.holdout_families).split(",") if f.strip()) or None
-    bundle = build_turkish_grounding_corpus(
-        tuik_package_dir=tuik_dir,
-        cutoff_year=int(args.cutoff_year),
-        life_satisfaction_limit=int(args.life_limit),
-        transit_limit=int(args.transit_limit),
-        university_limit=int(args.univ_limit),
-        abstention_limit=int(args.abstention_limit),
-        seed=int(args.seed),
-        template_families=families,
-    )
+    wvs_csv = Path("data/empirical_data/csv_handover/wvs_wave7_turkey_2018_kvkk_safe.csv")
+    ebrd_csv = Path("data/empirical_data/csv_handover/ebrd_lits4_turkey_2022_2023_kvkk_safe.csv")
+    use_empirical = bool(args.include_empirical_wvs and wvs_csv.is_file())
+    if use_empirical:
+        mixed = build_mixed_turkish_empirical_bundles(
+            tuik_package_dir=tuik_dir,
+            wvs_csv=wvs_csv,
+            ebrd_csv=ebrd_csv if ebrd_csv.is_file() else None,
+            cutoff_year=int(args.cutoff_year),
+            life_satisfaction_limit=int(args.life_limit),
+            transit_limit=int(args.transit_limit),
+            university_limit=int(args.univ_limit),
+            abstention_limit=int(args.abstention_limit),
+            wvs_limit=int(args.wvs_limit),
+            seed=int(args.seed),
+            train_template_families=families,
+            wvs_items=("q46", "q49"),
+        )
+        bundle = mixed["train_bundle"]
+    else:
+        bundle = build_turkish_grounding_corpus(
+            tuik_package_dir=tuik_dir,
+            cutoff_year=int(args.cutoff_year),
+            life_satisfaction_limit=int(args.life_limit),
+            transit_limit=int(args.transit_limit),
+            university_limit=int(args.univ_limit),
+            abstention_limit=int(args.abstention_limit),
+            seed=int(args.seed),
+            template_families=families,
+        )
 
+    run_slug = _default_adapter_run_slug(str(args.model), empirical=use_empirical)
     out_dir = (
         Path(args.output_dir)
         if args.output_dir
-        else Path(settings.state_dir) / "gpu_benchmarks" / "qwen25_15b_qlora"
+        else Path(settings.state_dir) / "gpu_benchmarks" / run_slug
     )
     latest_path = Path(settings.state_dir) / "gpu_benchmarks" / "latest.json"
 
     cfg = QLoRATrainingConfig(
         base_model=args.model,
         cutoff_year=int(args.cutoff_year),
+        enable_thinking=bool(args.enable_thinking),
         load_in_4bit=True,
         lora_r=int(args.lora_r),
         lora_alpha=int(args.lora_r) * 2,

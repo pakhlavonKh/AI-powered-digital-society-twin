@@ -569,7 +569,7 @@ def evaluate_qlora_cross_wave_empirical_oot(
     wvs_csv: str | Path,
     ebrd_csv: str | Path,
     adapter_dirs: dict[str, str | Path],
-    base_model: str = "Qwen/Qwen2.5-1.5B-Instruct",
+    base_model: str = "Qwen/Qwen3-4B",
     eval_limit: int = 120,
     max_seq_len: int = 768,
     tuik_package_dir: Path | str | None = "data/raw/tuik_package",

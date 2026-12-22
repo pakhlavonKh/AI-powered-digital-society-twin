@@ -42,7 +42,8 @@ from societytwin.national.registry import NationalRegistry
 from societytwin.national.results import GROUPABLE, aggregate, build_target_poststrat_frame
 from societytwin.national.runner import (RUNNER_VERSION, CalibratedLogitBackend, CallRequest, LocalQLoRABackend,
                                          MatraixBackend, ReplayBackend, StubBackend, credentials_for, execute,
-                                         load_prices, provider_env_names, resolve_local_qlora_spec)
+                                         list_trained_local_qlora_adapters, load_prices, provider_env_names,
+                                         resolve_local_qlora_spec)
 from societytwin.national.sources import BUILDER_VERSION, build_controls
 from societytwin.national.store import PopulationFilter, PopulationStore, distribution, dumps, page, province_breakdown, pyramid
 from societytwin.national.validation import ValidationTolerances, summarize, validate, validate_heldout_tables
@@ -1271,12 +1272,7 @@ class NationalService:
         local_providers = {p: bool(os.environ.get(f"{p.upper()}_BASE_URL")) for p in ("vllm", "ollama")}
         model_provider_configured = {**keys, "google": keys["gemini"], **local_providers}
         native_live_reasons = ([] if self.settings.live_execution_enabled else ["Disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not set)."])
-        gpu_dir = Path(self.settings.state_dir) / "gpu_benchmarks"
-        local_qlora_adapters = [
-            name
-            for name in ("qwen25_15b_empirical_v4", "qwen25_3b_empirical", "qwen25_15b_cross_template", "qwen25_15b_qlora")
-            if (gpu_dir / name / "adapter" / "adapter_config.json").is_file()
-        ]
+        local_qlora_adapters = list_trained_local_qlora_adapters(Path(self.settings.state_dir))
         uni_llm_ok, uni_llm_reason = check_university_llm_availability(
             live_execution_enabled=self.settings.live_execution_enabled,
             model="gemini/gemini-2.5-flash" if (keys.get("gemini") and not keys.get("openai")) else "openai/gpt-4o-mini",
