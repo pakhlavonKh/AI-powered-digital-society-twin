@@ -34,9 +34,12 @@ from societytwin.enrichment.socioeconomic import (
 from societytwin.national.vocab import Evidence
 
 
-def test_router_provider_resolution_logprobs_and_paraphrases() -> None:
+def test_router_provider_resolution_logprobs_and_paraphrases(monkeypatch) -> None:
+    monkeypatch.setenv("VLLM_BASE_URL", "http://localhost:8001/v1")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
     p_vllm = resolve_provider_endpoint("vllm/Qwen2.5-7B-Instruct")
     assert p_vllm[0] == "vllm" and p_vllm[1] == "Qwen2.5-7B-Instruct"
+    assert p_vllm[3] == "http://localhost:8001/v1"
     p_ollama = resolve_provider_endpoint("ollama/llama3.1:8b")
     assert p_ollama[0] == "ollama" and p_ollama[1] == "llama3.1:8b"
 
@@ -66,6 +69,15 @@ def test_router_provider_resolution_logprobs_and_paraphrases() -> None:
     variants = render_paraphrased_prompts("SYS", "USER", paraphrase_count=3)
     assert len(variants) == 3
     assert len({u for _, _, u in variants}) == 3
+
+
+def test_router_requires_explicit_local_endpoints(monkeypatch) -> None:
+    monkeypatch.delenv("VLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    with pytest.raises(ValueError, match="VLLM_BASE_URL"):
+        resolve_provider_endpoint("vllm/Qwen2.5-7B-Instruct")
+    with pytest.raises(ValueError, match="OLLAMA_BASE_URL"):
+        resolve_provider_endpoint("ollama/qwen2.5:7b")
 
 
 def test_native_async_router_caching_budget_and_logprobs(tmp_path: Path) -> None:

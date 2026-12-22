@@ -85,11 +85,15 @@ def resolve_provider_endpoint(model: str | None = None) -> tuple[str, str, str, 
         raise ValueError("Model name cannot be empty.")
 
     if provider == "vllm":
-        base_url = (os.environ.get("VLLM_BASE_URL") or "http://localhost:8000/v1").rstrip("/")
+        base_url = (os.environ.get("VLLM_BASE_URL") or "").strip().rstrip("/")
+        if not base_url:
+            raise ValueError("VLLM_BASE_URL must be configured for vLLM models.")
         api_key = os.environ.get("VLLM_API_KEY") or "EMPTY"
         return provider, model_name, api_key, base_url
     if provider == "ollama":
-        base_url = (os.environ.get("OLLAMA_BASE_URL") or "http://localhost:11434/v1").rstrip("/")
+        base_url = (os.environ.get("OLLAMA_BASE_URL") or "").strip().rstrip("/")
+        if not base_url:
+            raise ValueError("OLLAMA_BASE_URL must be configured for Ollama models.")
         api_key = os.environ.get("OLLAMA_API_KEY") or "ollama"
         return provider, model_name, api_key, base_url
     if provider == "gemini":

@@ -427,9 +427,13 @@ export type Overview = {
   personas_used_in_completed_runs: number; latest_run: (RunView & { title: string | null }) | null;
 };
 export type Capabilities = {
-  backends: Record<"stub" | "matraix_fake" | "matraix_live", { available: boolean; reasons: string[]; note?: string }>;
+  backends: Record<
+    "stub" | "matraix_fake" | "matraix_live" | "native_async_fake" | "native_async_live" | "calibrated_logit" | "local_qlora",
+    { available: boolean; reasons: string[]; note?: string }
+  >;
   university_llm?: { available: boolean; reasons: string[] };
-  provider_key_present: Record<string, boolean>; max_agents_per_run: number; price_table_configured: boolean; generator_version: string;
+  provider_key_present: Record<string, boolean>; model_provider_configured?: Record<string, boolean>;
+  max_agents_per_run: number; price_table_configured: boolean; generator_version: string;
   age_seeds?: AgeSeedStatus; max_calls_per_run?: number; max_cost_usd_per_run?: number | null;
   constraint_rules: PopulationDetail["constraint_rules"]; dependency_model: PopulationDetail["dependency_model"];
   tolerances: Record<string, number>; tolerance_justification: Record<string, string>;

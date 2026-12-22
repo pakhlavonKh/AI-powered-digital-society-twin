@@ -1268,6 +1268,8 @@ class NationalService:
         if not status["available"]:
             live_reasons.extend(status["reasons"])
         keys = {p: any(os.environ.get(n) for n in provider_env_names(f"{p}/x")) for p in ("anthropic", "openai", "gemini")}
+        local_providers = {p: bool(os.environ.get(f"{p.upper()}_BASE_URL")) for p in ("vllm", "ollama")}
+        model_provider_configured = {**keys, "google": keys["gemini"], **local_providers}
         native_live_reasons = ([] if self.settings.live_execution_enabled else ["Disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not set)."])
         gpu_dir = Path(self.settings.state_dir) / "gpu_benchmarks"
         local_qlora_adapters = [
@@ -1283,15 +1285,16 @@ class NationalService:
                              "calibrated_logit": {"available": True, "reasons": [],
                                                   "note": "In-process calibrated Turkish Law 4736 & socioeconomic multinomial logit engine (zero API cost)."},
                              "native_async_fake": {"available": True, "reasons": []},
-                             "native_async_live": {"available": self.settings.live_execution_enabled and (any(keys.values()) or bool(os.environ.get("VLLM_BASE_URL") or os.environ.get("OLLAMA_BASE_URL"))),
-                                                   "reasons": native_live_reasons + ([] if (any(keys.values()) or os.environ.get("VLLM_BASE_URL") or os.environ.get("OLLAMA_BASE_URL")) else ["Configure OPENAI_API_KEY / GEMINI_API_KEY or VLLM_BASE_URL / OLLAMA_BASE_URL."])},
+                             "native_async_live": {"available": self.settings.live_execution_enabled and (any(keys.values()) or any(local_providers.values())),
+                                                   "reasons": native_live_reasons + ([] if (any(keys.values()) or any(local_providers.values())) else ["Configure an API key or a local model endpoint in VLLM_BASE_URL / OLLAMA_BASE_URL."])},
                              "local_qlora": {"available": bool(local_qlora_adapters), "adapters": local_qlora_adapters,
                                              "reasons": [] if local_qlora_adapters else ["No trained local QLoRA adapter checkpoint found under state_dir/gpu_benchmarks."]},
                              "matraix_fake": {"available": status["available"], "reasons": status["reasons"]},
                              "matraix_live": {"available": not live_reasons and any(keys.values()), "reasons": live_reasons
                                               + ([] if any(keys.values()) else ["No provider key in the server environment."])}},
                 "university_llm": {"available": uni_llm_ok, "reasons": [uni_llm_reason] if uni_llm_reason else []},
-                "provider_key_present": keys, "max_agents_per_run": self.settings.max_agents_per_run,
+                "provider_key_present": keys, "model_provider_configured": model_provider_configured,
+                "max_agents_per_run": self.settings.max_agents_per_run,
                 "price_table_configured": bool(load_prices(self.settings.model_price_table)),
                 "generator_version": GENERATOR_VERSION, "age_seeds": self.age_seeds_status(),
                 "max_calls_per_run": self.settings.max_calls_per_run, "max_cost_usd_per_run": self.settings.max_cost_usd_per_run,

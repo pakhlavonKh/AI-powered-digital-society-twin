@@ -386,6 +386,30 @@ export function UniversityQueryStudio({
 
         {errorMsg ? <Notice tone="crit" title="Query error:">{errorMsg}</Notice> : null}
 
+        <div className="field">
+          <label htmlFor="uq-snapshot">University catalog</label>
+          <select
+            id="uq-snapshot"
+            value={snapshotId}
+            onChange={(e) => {
+              const nextSid = e.target.value;
+              setSnapshotId(nextSid);
+              setAdmissionYear("");
+              if (!userEditedCohortSize.current) {
+                const nextSnap = snapshots.find((s) => s.snapshot_id === nextSid);
+                setCohortSize(nextSnap && (nextSnap.counts?.programs ?? 0) > 100 ? 2500 : 200);
+              }
+            }}
+          >
+            <option value="">Built-in Demo Catalog</option>
+            {snapshots.map((s) => (
+              <option key={s.snapshot_id} value={s.snapshot_id}>
+                SQLite: {s.source_filename} ({s.counts.universities} universities)
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Target university + prompt */}
         <div className="field">
           <label htmlFor="uq-target-uni">Target university (&ldquo;this uni&rdquo;)</label>
@@ -523,30 +547,6 @@ export function UniversityQueryStudio({
           </summary>
           <div className="details-body">
             <div className="grid-3">
-              <div className="field">
-                <label htmlFor="uq-snapshot">Catalog source</label>
-                <select
-                  id="uq-snapshot"
-                  value={snapshotId}
-                  onChange={(e) => {
-                    const nextSid = e.target.value;
-                    setSnapshotId(nextSid);
-                    setAdmissionYear("");
-                    if (!userEditedCohortSize.current) {
-                      const nextSnap = snapshots.find((s) => s.snapshot_id === nextSid);
-                      setCohortSize(nextSnap && (nextSnap.counts?.programs ?? 0) > 100 ? 2500 : 200);
-                    }
-                  }}
-                >
-                  <option value="">Built-in Demo Catalog</option>
-                  {snapshots.map((s) => (
-                    <option key={s.snapshot_id} value={s.snapshot_id}>
-                      SQLite: {s.source_filename} ({s.counts.universities} unis)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               {snapshotId && selectedSnapshotYears.length > 0 ? (
                 <div className="field">
                   <label htmlFor="uq-year">Admission year</label>
