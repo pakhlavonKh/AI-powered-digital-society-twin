@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Browser flow against the artificial fixtures: throwaway copies of tests/fixtures/artificial_experiment and
-# tests/fixtures/artificial_tuik_package (national pipeline), all state and generated data in a temporary directory,
-# a temporary state directory, no MatrAIx runtime and no provider keys.
+# Browser flow against artificial national fixtures and a temporary copy of the committed university registry;
+# all mutable state and generated data stay in a temporary directory, with no MatrAIx runtime or provider keys.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
@@ -10,6 +9,7 @@ WEB_PORT="${E2E_WEB_PORT:-3100}"
 WORK="$(mktemp -d)"
 cp -R tests/fixtures/artificial_experiment "$WORK/experiment"
 cp -R tests/fixtures/artificial_tuik_package "$WORK/tuik_package"
+cp data/processed/university/university.sqlite3 "$WORK/university.sqlite3"
 printf 'datasets: []\n' > "$WORK/manifest.yaml"
 cleanup() { [ -n "${API_PID:-}" ] && kill "$API_PID" 2>/dev/null || true; [ -n "${WEB_PID:-}" ] && kill "$WEB_PID" 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -17,6 +17,7 @@ env -i PATH="$PATH" HOME="$HOME" PYTHONPATH="$REPO/src" \
   SOCIETYTWIN_DISABLE_DOTENV=1 SOCIETYTWIN_ENABLE_LIVE_EXECUTION=0 \
   SOCIETYTWIN_ENABLE_LIVE_SCENARIO_LLM=0 SOCIETYTWIN_ALLOW_LLM_SUMMARY=0 \
   SOCIETYTWIN_EXPERIMENT_ROOT="$WORK/experiment" SOCIETYTWIN_STATE_DIR="$WORK/state" MATRAIX_ROOT="$WORK/no-matraix" \
+  SOCIETYTWIN_UNIVERSITY_DB="$WORK/university.sqlite3" \
   SOCIETYTWIN_DATA_MANIFEST="$WORK/manifest.yaml" SOCIETYTWIN_TUIK_PACKAGE="$WORK/tuik_package" \
   SOCIETYTWIN_TUIK_MAPPING="$REPO/tests/fixtures/artificial_tuik_package_mapping.yaml" \
   SOCIETYTWIN_CONTROLS_DIR="$WORK/controls" SOCIETYTWIN_POPULATIONS_DIR="$WORK/populations" \
