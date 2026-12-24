@@ -1,0 +1,21 @@
+schemaVersion: "1.0"
+id: ankara_tuition_v1
+title: University preference
+description: >-
+  Both fictional universities offer you admission to the same four-year computer
+  engineering program in Ankara. Teaching, reputation, accreditation, commute,
+  career prospects and non-tuition costs are identical. The stated annual tuition
+  is fixed for all four years, with no scholarships or extra fees.
+askRationale: false
+questions:
+  - id: q_choice
+    type: single_choice
+    required: true
+    prompt: Which offer would you prefer?
+    options:
+      - id: university_a
+        label: University A — TRY 180,000 per year
+      - id: university_b
+        label: University B — TRY 120,000 per year
+      - id: indifferent
+        label: Both offers are equally acceptable to me
