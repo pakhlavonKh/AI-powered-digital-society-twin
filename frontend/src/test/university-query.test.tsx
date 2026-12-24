@@ -774,6 +774,11 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
             stub: { available: true, reasons: [] },
             matraix_fake: { available: true, reasons: [] },
             matraix_live: { available: true, reasons: [] },
+            local_qlora: {
+              available: true,
+              reasons: [],
+              adapters: ["university-choice-v1"],
+            },
           },
           university_llm: { available: true, reasons: [] },
           provider_key_present: { openai: true, anthropic: false, gemini: false },
@@ -819,5 +824,21 @@ describe("UniversityPage Prompt-Driven Query Studio", () => {
     expect(runCall![1].body.execution_mode).toBe("llm");
     expect(runCall![1].body.model).toBe("openai/gpt-4o-mini");
     expect(runCall![1].body.llm_sample_size).toBe(10);
+
+    await userEvent.selectOptions(screen.getByLabelText(/Execution engine:/i), "local_qlora");
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Trained adapter/i)).toHaveValue("university-choice-v1");
+    });
+    await userEvent.click(screen.getByRole("button", { name: /Compile Query Plan/i }));
+    await userEvent.click(screen.getByRole("button", { name: /Run Counterfactual Simulation/i }));
+
+    await waitFor(() => {
+      const planCalls = v2Mock.mock.calls.filter((call) => call[0] === "/university/query/plan" && call[1]?.method === "POST");
+      const runCalls = v2Mock.mock.calls.filter((call) => call[0] === "/university/query/runs" && call[1]?.method === "POST");
+      expect(planCalls[1]?.[1]?.body.execution_mode).toBe("local_qlora");
+      expect(planCalls[1]?.[1]?.body.model).toBe("qlora/university-choice-v1");
+      expect(runCalls[1]?.[1]?.body.execution_mode).toBe("local_qlora");
+      expect(runCalls[1]?.[1]?.body.model).toBe("qlora/university-choice-v1");
+    });
   });
 });

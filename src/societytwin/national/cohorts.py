@@ -27,7 +27,10 @@ from societytwin.national.store import PopulationFilter
 
 SAMPLING_VERSION = "cohort-sampling-1.0"
 MAX_SAMPLE = 10_000
-STRATIFIABLE = ("province_code", "sex", "age_group", "marital_status", "education_level", "labour_status", "urbanicity")
+STRATIFIABLE = (
+    "province_code", "sex", "age_group", "marital_status", "education_level", "labour_status", "urbanicity",
+    "district_name", "ses_tier", "income_quintile", "dwelling_tenure", "car_ownership", "primary_commute_mode", "student_status",
+)
 
 
 class CohortDefinitionRequest(BaseModel):

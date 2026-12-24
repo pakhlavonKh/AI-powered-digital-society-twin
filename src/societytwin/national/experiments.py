@@ -144,6 +144,17 @@ class PersonaPolicy(BaseModel):
     field_selection: FieldSelection | None = Field(default=None, exclude_if=lambda v: v is None)
     include_socioeconomic: bool = Field(default=False, exclude_if=lambda v: not v,
                                         description="Opt-in provincial SES, car ownership, and Law 4736 concession context.")
+    master_domain: str | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        pattern=r"^(transit_mobility|housing_energy|economy_consumption|digital_economy|public_services_wellbeing|education_career|full_84)$",
+        description="Opt-in 4-layer (84-parameter) master persona enrichment filtered to a scenario domain.",
+    )
+    include_budget_ledger: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="Pre-compute deterministic TRY/month personal budget-shock ledger in Python before prompting.",
+    )
 
     @model_validator(mode="after")
     def _selection(self):

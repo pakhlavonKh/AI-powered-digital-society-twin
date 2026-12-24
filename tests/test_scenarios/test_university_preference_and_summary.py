@@ -216,6 +216,29 @@ def test_analytics_summarizer_elasticity_range_and_llm_grounding_guard():
     for sec in summary["detailed_statistics"]:
         StatisticsSection.model_validate(sec)
 
+    qlora_summary = summarize_university_query(
+        spec,
+        analytics,
+        elasticity_range=el_range,
+        llm_panel={
+            "enabled": True,
+            "transport": "local_qlora_choice_scoring",
+            "model": "qlora/university-choice-v1",
+            "completed_agents": 1,
+            "sample_size": 1,
+            "failed_agents": 0,
+            "allowed_actions": [],
+            "agents": [],
+        },
+    )
+    qlora_panel = next(
+        section for section in qlora_summary["detailed_statistics"]
+        if section["id"] == "llm_applicant_panel"
+    )
+    assert qlora_panel["title"] == "Local QLoRA Applicant Choices"
+    assert "no rationale was generated" in qlora_panel["caveat"]
+    assert any("Local QLoRA Applicant Choice Panel" in finding for finding in qlora_summary["key_findings"])
+
     # Number grounding guard rejects ungrounded/hallucinated figures
     assert _llm_numbers_grounded(["Applicants changed from 120 to 95."], {120.0, 95.0}) is True
     assert _llm_numbers_grounded(["Applicants changed to 99999."], {120.0, 95.0}) is False

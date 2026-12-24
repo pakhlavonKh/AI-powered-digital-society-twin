@@ -90,9 +90,17 @@ export function UniversityQueryStudio({
   const caps = useCapabilities();
   const [executionMode, setExecutionMode] = useState<UniversityExecutionMode>("crn");
   const [llmModel, setLlmModel] = useState<string>("openai/gpt-4o-mini");
+  const [qloraAdapter, setQloraAdapter] = useState<string>("");
   const [customLlmModel, setCustomLlmModel] = useState(false);
   const [llmSampleSize, setLlmSampleSize] = useState<number>(15);
   const modelTouched = useRef(false);
+  const qloraAdapterTouched = useRef(false);
+
+  const qloraAdapters = caps.data?.backends?.local_qlora?.adapters ?? [];
+  const qloraAvailable = caps.data?.backends?.local_qlora?.available ?? false;
+  const qloraReason = qloraAvailable
+    ? null
+    : caps.data?.backends?.local_qlora?.reasons[0] ?? "No trained local QLoRA adapter is available.";
 
   useEffect(() => {
     if (!modelTouched.current && caps.data) {
@@ -100,6 +108,12 @@ export function UniversityQueryStudio({
       setCustomLlmModel(false);
     }
   }, [caps.data]);
+
+  useEffect(() => {
+    if (!qloraAdapterTouched.current && qloraAdapters.length > 0) {
+      setQloraAdapter(qloraAdapters[0]);
+    }
+  }, [qloraAdapters]);
 
   const llmAvailability = caps.data?.university_llm ?? caps.data?.backends?.matraix_live;
   const uniLlmReason =
@@ -223,7 +237,9 @@ export function UniversityQueryStudio({
           elasticity_preset: elasticityPreset,
           execution_mode: executionMode,
           llm_sample_size: llmSampleSize,
-          model: executionMode === "llm" ? llmModel.trim() || "openai/gpt-4o-mini" : null,
+          model: executionMode === "llm"
+            ? llmModel.trim() || "openai/gpt-4o-mini"
+            : executionMode === "local_qlora" ? `qlora/${qloraAdapter}` : null,
         },
       });
       setPlan(res);
@@ -267,7 +283,9 @@ export function UniversityQueryStudio({
           elasticity_preset: elasticityPreset,
           execution_mode: executionMode,
           llm_sample_size: llmSampleSize,
-          model: executionMode === "llm" ? llmModel.trim() || "openai/gpt-4o-mini" : null,
+          model: executionMode === "llm"
+            ? llmModel.trim() || "openai/gpt-4o-mini"
+            : executionMode === "local_qlora" ? `qlora/${qloraAdapter}` : null,
         },
       });
       setActiveRun(res);
@@ -301,12 +319,17 @@ export function UniversityQueryStudio({
       setActiveRun(run);
       setEditableSpec(run.query_spec);
       setPrompt(run.prompt);
-      if (run.manifest?.execution_mode === "llm") {
-        setExecutionMode("llm");
+      if (run.manifest?.execution_mode === "llm" || run.manifest?.execution_mode === "local_qlora") {
+        setExecutionMode(run.manifest.execution_mode);
         if (typeof run.manifest.model === "string" && run.manifest.model) {
           modelTouched.current = true;
-          setLlmModel(run.manifest.model);
-          setCustomLlmModel(!UNI_LLM_MODEL_PRESETS.includes(run.manifest.model));
+          if (run.manifest.execution_mode === "local_qlora") {
+            qloraAdapterTouched.current = true;
+            setQloraAdapter(run.manifest.model.replace(/^qlora\//, ""));
+          } else {
+            setLlmModel(run.manifest.model);
+            setCustomLlmModel(!UNI_LLM_MODEL_PRESETS.includes(run.manifest.model));
+          }
         }
         if (typeof run.manifest.llm_sample_size === "number") {
           setLlmSampleSize(run.manifest.llm_sample_size);
@@ -466,52 +489,81 @@ export function UniversityQueryStudio({
               >
                 Live LLM + AI Applicant Panel{uniLlmReason ? " — unavailable" : ""}
               </option>
+              <option
+                value="local_qlora"
+                disabled={!qloraAvailable}
+                title={qloraReason ?? undefined}
+              >
+                Local QLoRA Discrete Choices{qloraAvailable ? "" : " — unavailable"}
+              </option>
             </select>
           </div>
 
-          {executionMode === "llm" ? (
+          {executionMode === "llm" || executionMode === "local_qlora" ? (
             <>
-              <div className="row" style={{ gap: 6, alignItems: "center" }}>
-                <label htmlFor="uq-llm-model" className="small muted">
-                  Model:
-                </label>
-                <select
-                  id="uq-llm-model"
-                  className="small"
-                  value={customLlmModel ? "__custom__" : llmModel}
-                  onChange={(e) => {
-                    modelTouched.current = true;
-                    if (e.target.value === "__custom__") {
-                      setCustomLlmModel(true);
-                      if (UNI_LLM_MODEL_PRESETS.includes(llmModel)) setLlmModel("");
-                    } else {
-                      setCustomLlmModel(false);
-                      setLlmModel(e.target.value);
-                    }
-                  }}
-                >
-                  {UNI_LLM_MODEL_PRESETS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                  <option value="__custom__">Custom provider/model…</option>
-                </select>
-                {customLlmModel ? (
-                  <input
-                    id="uq-llm-model-input"
-                    aria-label="University live model identifier"
+              {executionMode === "llm" ? (
+                <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                  <label htmlFor="uq-llm-model" className="small muted">
+                    Model:
+                  </label>
+                  <select
+                    id="uq-llm-model"
                     className="small"
-                    style={{ width: 170 }}
-                    value={llmModel}
+                    value={customLlmModel ? "__custom__" : llmModel}
                     onChange={(e) => {
                       modelTouched.current = true;
-                      setLlmModel(e.target.value);
+                      if (e.target.value === "__custom__") {
+                        setCustomLlmModel(true);
+                        if (UNI_LLM_MODEL_PRESETS.includes(llmModel)) setLlmModel("");
+                      } else {
+                        setCustomLlmModel(false);
+                        setLlmModel(e.target.value);
+                      }
                     }}
-                    placeholder="openai/gpt-4o-mini"
-                  />
-                ) : null}
-              </div>
+                  >
+                    {UNI_LLM_MODEL_PRESETS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom provider/model…</option>
+                  </select>
+                  {customLlmModel ? (
+                    <input
+                      id="uq-llm-model-input"
+                      aria-label="University live model identifier"
+                      className="small"
+                      style={{ width: 170 }}
+                      value={llmModel}
+                      onChange={(e) => {
+                        modelTouched.current = true;
+                        setLlmModel(e.target.value);
+                      }}
+                      placeholder="openai/gpt-4o-mini"
+                    />
+                  ) : null}
+                </div>
+              ) : (
+                <div className="row" style={{ gap: 6, alignItems: "center" }}>
+                  <label htmlFor="uq-qlora-adapter" className="small muted">
+                    Trained adapter:
+                  </label>
+                  <select
+                    id="uq-qlora-adapter"
+                    className="small"
+                    value={qloraAdapter}
+                    disabled={!qloraAvailable}
+                    onChange={(e) => {
+                      qloraAdapterTouched.current = true;
+                      setQloraAdapter(e.target.value);
+                    }}
+                  >
+                    {qloraAdapters.map((adapter) => (
+                      <option key={adapter} value={adapter}>{adapter}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div className="row" style={{ gap: 6, alignItems: "center" }}>
                 <label htmlFor="uq-llm-sample-size" className="small muted">
@@ -533,15 +585,16 @@ export function UniversityQueryStudio({
             </>
           ) : (
             <span className="small muted">
-              Switch to <strong>Live LLM + AI Applicant Panel</strong> to compile with LLM, evaluate sampled applicant
-              personas individually, and generate an LLM-grounded synthesis.
+              Switch to <strong>Live LLM</strong> or <strong>Local QLoRA</strong> to run an applicant decision panel.
             </span>
           )}
         </div>
 
         <details>
           <summary className="small">
-            Advanced query options (Engine: {executionMode === "llm" ? `${llmModel} (${llmSampleSize} AI)` : "CRN"} ·
+            Advanced query options (Engine: {executionMode === "llm"
+              ? `${llmModel} (${llmSampleSize} AI)`
+              : executionMode === "local_qlora" ? `${qloraAdapter} (${llmSampleSize} QLoRA)` : "CRN"} ·
             Catalog: {snapshotId ? "SQLite snapshot" : "Demo"} · Cohort:{" "}
             {usePopulationCohort && populationId ? "TÜİK" : `Standalone ${cohortSize}`} · Elasticity: {elasticityPreset})
           </summary>
@@ -675,7 +728,9 @@ export function UniversityQueryStudio({
           <span className="small muted">
             {executionMode === "llm"
               ? `Zero simulation cost for plan · Running executes full CRN cohort + ${llmSampleSize} live LLM applicants (${llmModel})`
-              : "Zero simulation cost · Compiles question into editable assumptions before running CRN engine"}
+              : executionMode === "local_qlora"
+                ? `Local QLoRA scores ${llmSampleSize} synthetic applicants' discrete baseline/policy actions; compiler and summary stay deterministic`
+                : "Zero simulation cost · Compiles question into editable assumptions before running CRN engine"}
           </span>
         </div>
       </section>
@@ -692,8 +747,10 @@ export function UniversityQueryStudio({
             </div>
             <div className="row" style={{ gap: 6, flexWrap: "wrap", alignItems: "center" }}>
               <Badge tone="info">Mode: {editableSpec.simulation_mode}</Badge>
-              <Badge tone={executionMode === "llm" ? "info" : "neutral"}>
-                Engine: {executionMode === "llm" ? `Live LLM (${llmModel})` : "Deterministic CRN"}
+              <Badge tone={executionMode === "crn" ? "neutral" : "info"}>
+                Engine: {executionMode === "llm"
+                  ? `Live LLM (${llmModel})`
+                  : executionMode === "local_qlora" ? `Local QLoRA (${qloraAdapter})` : "Deterministic CRN"}
               </Badge>
               {plan.compiler_source ? (
                 <Badge tone="neutral">Compiler: {plan.compiler_source}</Badge>

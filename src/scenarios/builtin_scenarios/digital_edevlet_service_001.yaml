@@ -1,0 +1,60 @@
+scenario_id: digital_edevlet_service_001
+version: "1.0.0"
+name: Ankara Municipal Digital-First e-Devlet Service Transition
+description: >-
+  A hypothetical municipal administrative reform in {province_name} shifting routine municipal
+  applications (water/utility transfers, social-aid filings, transit card renewals) to a digital-first
+  e-Devlet portal while charging an in-person desk processing fee of {new_fare} {currency}
+  (up {increase_percentage}% from {baseline_fare} {currency}) for non-exempt counter filings.
+location:
+  province_code: "06"
+  province_name: Ankara
+  nuts2_code: TR51
+
+metadata:
+  hypothetical: true
+  source_note: >-
+    Grounded in TÜİK Household ICT Usage Survey (e-Government, broadband, and age/education digital
+    divide distributions) and Ankara municipal service satisfaction tables.
+  author: SocietyTwin Scenario Engine Module
+  reference_year: 2025
+
+policy:
+  category: digital_governance
+  type: service_channel_reform
+  parameters:
+    baseline_fare: 25.0
+    increase_percentage: 100.0
+    currency: TL
+    fare_category: in_person_counter_filing
+    effective_date: "2025-10-01"
+    subsidized_exemptions_note: >-
+      Online e-Devlet submissions are free (0 TL); citizens aged 65+ and registered disabled
+      residents remain exempt from in-person service desk fees.
+
+target_population:
+  minimum_age: 18
+  maximum_age: null
+  province_codes:
+    - "06"
+  adult_only: true
+  required_attributes:
+    - age
+    - province_code
+    - sex
+
+questions:
+  - id: q1_channel_choice
+    text: "When filing a municipal utility or transit-card application in {province_name} under this digital-first policy, how would you complete the transaction?"
+    type: single_choice
+    options:
+      - id: self_complete_via_edevlet
+        label: "Complete the application independently online via e-Devlet / mobile app"
+      - id: ask_family_member_for_digital_help
+        label: "Ask a younger relative or neighbour to submit the e-Devlet form on my behalf"
+      - id: visit_municipal_desk_in_person
+        label: "Visit the physical municipal service desk in person despite waiting/fees"
+      - id: delay_or_avoid_non_urgent_filing
+        label: "Postpone non-urgent municipal applications due to digital or fee barriers"
+    allow_other: false
+    ask_rationale: true

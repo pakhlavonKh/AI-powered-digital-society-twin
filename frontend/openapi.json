@@ -2632,6 +2632,66 @@
         }
       }
     },
+    "/api/v2/geography/ankara-districts": {
+      "get": {
+        "tags": [
+          "geography"
+        ],
+        "summary": "Ankara Districts",
+        "description": "Return spatial coordinates, 2025 population, 5-tier SES, and EGO transit coverage across Ankara's 25 districts.",
+        "operationId": "ankara_districts_api_v2_geography_ankara_districts_get",
+        "parameters": [
+          {
+            "name": "reference_year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2100,
+              "minimum": 2000,
+              "default": 2025,
+              "title": "Reference Year"
+            }
+          },
+          {
+            "name": "population_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Population Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/capabilities": {
       "get": {
         "tags": [
@@ -3142,6 +3202,139 @@
             }
           },
           {
+            "name": "district_names",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "District Names"
+            }
+          },
+          {
+            "name": "ses_tiers",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ses Tiers"
+            }
+          },
+          {
+            "name": "income_quintiles",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Income Quintiles"
+            }
+          },
+          {
+            "name": "dwelling_tenures",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dwelling Tenures"
+            }
+          },
+          {
+            "name": "car_ownerships",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Car Ownerships"
+            }
+          },
+          {
+            "name": "primary_commute_modes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Primary Commute Modes"
+            }
+          },
+          {
+            "name": "student_statuses",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Student Statuses"
+            }
+          },
+          {
             "name": "adult_only",
             "in": "query",
             "required": false,
@@ -3454,6 +3647,139 @@
             }
           },
           {
+            "name": "district_names",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "District Names"
+            }
+          },
+          {
+            "name": "ses_tiers",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ses Tiers"
+            }
+          },
+          {
+            "name": "income_quintiles",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Income Quintiles"
+            }
+          },
+          {
+            "name": "dwelling_tenures",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dwelling Tenures"
+            }
+          },
+          {
+            "name": "car_ownerships",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Car Ownerships"
+            }
+          },
+          {
+            "name": "primary_commute_modes",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Primary Commute Modes"
+            }
+          },
+          {
+            "name": "student_statuses",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Student Statuses"
+            }
+          },
+          {
             "name": "adult_only",
             "in": "query",
             "required": false,
@@ -3529,6 +3855,70 @@
                 }
               ],
               "title": "Visible Fields"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/populations/{population_id}/linked-households": {
+      "get": {
+        "tags": [
+          "population"
+        ],
+        "summary": "Linked Households",
+        "description": "Synthesize and list multi-member linked households with shared dwelling, car, and OECD-equivalised income.",
+        "operationId": "linked_households_api_v2_populations__population_id__linked_households_get",
+        "parameters": [
+          {
+            "name": "population_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Population Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
             }
           }
         ],
@@ -3910,6 +4300,86 @@
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/personas/schema": {
+      "get": {
+        "tags": [
+          "personas"
+        ],
+        "summary": "Personas Schema",
+        "description": "Return the 84-parameter, 4-layer Turkish Master Persona catalog and scenario domain presets.",
+        "operationId": "personas_schema_api_v2_personas_schema_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/personas/copula-diagnostics": {
+      "get": {
+        "tags": [
+          "personas"
+        ],
+        "summary": "Personas Copula Diagnostics",
+        "description": "Return WVS Wave 7 Türkiye 6x6 Gaussian copula rank-correlation matrix, Cholesky PSD check, and recovery MAE.",
+        "operationId": "personas_copula_diagnostics_api_v2_personas_copula_diagnostics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/personas/budget-shock": {
+      "post": {
+        "tags": [
+          "personas"
+        ],
+        "summary": "Personas Budget Shock",
+        "description": "Compute deterministic TRY/month personal budget-shock ledger for one persona under policy parameters.",
+        "operationId": "personas_budget_shock_api_v2_personas_budget_shock_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetShockRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -7351,6 +7821,77 @@
         ],
         "title": "BudgetFile"
       },
+      "BudgetShockRequest": {
+        "properties": {
+          "population_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Population Id"
+          },
+          "synthetic_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Synthetic Id"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Title",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Description",
+            "default": ""
+          },
+          "parameters": {
+            "items": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Parameters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "population_id",
+          "synthetic_id"
+        ],
+        "title": "BudgetShockRequest"
+      },
       "BuildCapability": {
         "properties": {
           "build_id": {
@@ -7876,7 +8417,8 @@
             "type": "string",
             "enum": [
               "offline",
-              "llm"
+              "llm",
+              "qlora"
             ],
             "title": "Method B Mode",
             "default": "offline"
@@ -8426,7 +8968,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(province_code|sex|age_group|marital_status|education_level|labour_status|urbanicity)$"
+                "pattern": "^(province_code|sex|age_group|marital_status|education_level|labour_status|urbanicity|district_name|ses_tier|income_quintile|dwelling_tenure|car_ownership|primary_commute_mode|student_status)$"
               },
               {
                 "type": "null"
@@ -8473,7 +9015,7 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(province_code|sex|age_group|marital_status|education_level|labour_status|urbanicity)$"
+                "pattern": "^(province_code|sex|age_group|marital_status|education_level|labour_status|urbanicity|district_name|ses_tier|income_quintile|dwelling_tenure|car_ownership|primary_commute_mode|student_status)$"
               },
               {
                 "type": "null"
@@ -11437,6 +11979,25 @@
             "title": "Include Socioeconomic",
             "description": "Opt-in provincial SES, car ownership, and Law 4736 concession context.",
             "default": false
+          },
+          "master_domain": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(transit_mobility|housing_energy|economy_consumption|digital_economy|public_services_wellbeing|education_career|full_84)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Master Domain",
+            "description": "Opt-in 4-layer (84-parameter) master persona enrichment filtered to a scenario domain."
+          },
+          "include_budget_ledger": {
+            "type": "boolean",
+            "title": "Include Budget Ledger",
+            "description": "Pre-compute deterministic TRY/month personal budget-shock ledger in Python before prompting.",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -12319,6 +12880,111 @@
               }
             ],
             "title": "Urbanicities"
+          },
+          "district_names": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "District Names"
+          },
+          "ses_tiers": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ses Tiers"
+          },
+          "income_quintiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Income Quintiles"
+          },
+          "dwelling_tenures": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dwelling Tenures"
+          },
+          "car_ownerships": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Car Ownerships"
+          },
+          "primary_commute_modes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Commute Modes"
+          },
+          "student_statuses": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Student Statuses"
           },
           "adult_only": {
             "type": "boolean",
@@ -16217,7 +16883,8 @@
             "type": "string",
             "enum": [
               "crn",
-              "llm"
+              "llm",
+              "local_qlora"
             ],
             "title": "Execution Mode",
             "default": "crn"
@@ -16427,7 +17094,8 @@
             "type": "string",
             "enum": [
               "crn",
-              "llm"
+              "llm",
+              "local_qlora"
             ],
             "title": "Execution Mode",
             "default": "crn"

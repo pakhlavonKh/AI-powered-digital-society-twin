@@ -58,7 +58,7 @@ function blank(cohortId: string): ExperimentDefinition {
     },
     environment: { province_code: null, context_indicators: [] },
     cohort: { cohort_id: cohortId, sample_size: 20, sampling_method: "weighted", seed: 7, strata_field: null },
-    model: { backend: "matraix", transport: "fake", model: null, temperature: 0, seed: null, max_output_tokens: 512 },
+    model: { backend: "stub", transport: "fake", model: null, temperature: 0, seed: null, max_output_tokens: 512 },
     execution: { repetitions: 1, max_attempts: 1, max_calls: 20, max_cost_usd: null },
     persona: { visible_fields: null },
   };
@@ -82,7 +82,6 @@ function Builder({ populationId }: { populationId: string }) {
   const [promptText, setPromptText] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [engineTouched, setEngineTouched] = useState<boolean>(false);
   const [callCapEdited, setCallCapEdited] = useState<boolean>(false);
   const [explicitCohort, setExplicitCohort] = useState<boolean>(Boolean(urlCohort));
   const [d, setD] = useState<ExperimentDefinition>(() => blank(urlCohort));
@@ -101,16 +100,9 @@ function Builder({ populationId }: { populationId: string }) {
   const activeScenario =
     scenarios.data?.items.find((s) => s.scenario_id === selectedScenarioId) ?? scenarios.data?.items[0];
   const availableModelPresets = configuredModelPresets(caps.data);
-
-  useEffect(() => {
-    if (!caps.data || engineTouched) return;
-    if (d.model.backend === "matraix" && d.model.transport === "fake" && !caps.data.backends.matraix_fake.available) {
-      setD((cur) => ({
-        ...cur,
-        model: { ...cur.model, backend: "stub", transport: "fake", model: null },
-      }));
-    }
-  }, [caps.data, engineTouched, d.model.backend, d.model.transport]);
+  const localQLoRAAdapters = caps.data?.backends?.local_qlora?.adapters ?? [];
+  const localQLoRAAvailable = caps.data?.backends?.local_qlora?.available ?? false;
+  const localQLoRAReason = caps.data?.backends?.local_qlora?.reasons[0] ?? null;
 
   const invalidatePlan = () => {
     setReviewed(null);
@@ -123,14 +115,25 @@ function Builder({ populationId }: { populationId: string }) {
   };
 
   const resolveModelConfig = (cur: ExperimentDefinition["model"]): ExperimentDefinition["model"] => {
-    const backend =
-      cur.backend === "matraix" && cur.transport === "fake" && caps.data && !caps.data.backends.matraix_fake.available && !engineTouched
-        ? "stub"
-        : cur.backend;
+    if (cur.backend === "local_qlora") {
+      return {
+        ...cur,
+        transport: "fake",
+        model: cur.model ?? (localQLoRAAdapters[0] ? `qlora/${localQLoRAAdapters[0]}` : null),
+      };
+    }
+    if (cur.transport === "live") {
+      return {
+        ...cur,
+        backend: "native_async",
+        model: resolveLiveModel(cur.model, caps.data),
+      };
+    }
     return {
       ...cur,
-      backend,
-      model: cur.transport === "live" ? resolveLiveModel(cur.model, caps.data) : null,
+      backend: "stub",
+      transport: "fake",
+      model: null,
     };
   };
 
@@ -446,12 +449,6 @@ function Builder({ populationId }: { populationId: string }) {
     }
   };
 
-  const matraixFakeReason = caps.data?.backends.matraix_fake.available
-    ? null
-    : caps.data?.backends.matraix_fake.reasons[0] ?? null;
-  const matraixLiveReason = caps.data?.backends.matraix_live.available
-    ? null
-    : caps.data?.backends.matraix_live.reasons[0] ?? null;
   const nativeAsyncLiveAvailable = caps.data?.backends.native_async_live?.available;
   const nativeAsyncLiveReason = nativeAsyncLiveAvailable
     ? null
@@ -703,44 +700,80 @@ function Builder({ populationId }: { populationId: string }) {
               <select
                 id="quick-backend"
                 className="small"
-                value={`${d.model.backend}:${d.model.transport}`}
+                value={d.model.backend === "local_qlora" ? "local_qlora" : d.model.transport === "live" ? "llm" : "pipeline"}
                 onChange={(e) => {
-                  setEngineTouched(true);
-                  const [backend, transport] = e.target.value.split(":") as ["stub" | "matraix" | "native_async", "fake" | "live"];
-                  patch("model", {
-                    backend,
-                    transport,
-                    model: transport === "live" ? resolveLiveModel(d.model.model, caps.data) : null,
-                  });
+                  if (e.target.value === "llm") {
+                    const previousLiveModel = d.model.transport === "live" ? d.model.model : null;
+                    patch("model", {
+                      backend: "native_async",
+                      transport: "live",
+                      model: resolveLiveModel(previousLiveModel, caps.data),
+                    });
+                  } else if (e.target.value === "local_qlora") {
+                    patch("model", {
+                      backend: "local_qlora",
+                      transport: "fake",
+                      model: localQLoRAAdapters[0] ? `qlora/${localQLoRAAdapters[0]}` : null,
+                    });
+                  } else {
+                    patch("model", { backend: "stub", transport: "fake", model: null });
+                  }
                 }}
               >
-                <option value="native_async:fake">
-                  Native Async Router (Simulated · Zero cost · 3-Engine)
-                </option>
                 <option
-                  value="native_async:live"
+                  value="llm"
                   disabled={nativeAsyncLiveAvailable === false}
                   title={nativeAsyncLiveReason ?? undefined}
                 >
-                  Native Async Router (Live LLM / vLLM · Logprobs · 3-Engine){nativeAsyncLiveReason ? " — unavailable" : ""}
+                  LLM (Hosted or Local Endpoint){nativeAsyncLiveReason ? " — unavailable" : ""}
                 </option>
                 <option
-                  value="matraix:fake"
-                  disabled={!caps.data?.backends.matraix_fake.available}
-                  title={matraixFakeReason ?? undefined}
+                  value="local_qlora"
+                  disabled={!localQLoRAAvailable}
+                  title={localQLoRAReason ?? undefined}
                 >
-                  AI Citizen Agents (Zero-cost simulation){matraixFakeReason ? " — unavailable" : ""}
+                  Local QLoRA{localQLoRAAvailable ? "" : " — unavailable"}
                 </option>
-                <option
-                  value="matraix:live"
-                  disabled={caps.data ? !caps.data.backends.matraix_live.available : false}
-                  title={matraixLiveReason ?? undefined}
-                >
-                  AI Citizen Agents (Live LLM provider){matraixLiveReason ? " — unavailable" : ""}
-                </option>
-                <option value="stub:fake">Pipeline Test (No AI / Offline stub)</option>
+                <option value="pipeline">Deterministic Pipeline (No AI)</option>
               </select>
             </div>
+            {nativeAsyncLiveAvailable === false ? (
+              <p className="small muted" style={{ margin: 0 }}>
+                To enable hosted or local LLMs, enable live execution and configure an API key or a local endpoint
+                (for example <code>OLLAMA_BASE_URL</code>, <code>VLLM_BASE_URL</code>, or <code>OPENAI_BASE_URL</code>)
+                in the API server environment, then restart it.
+              </p>
+            ) : null}
+
+            {d.model.backend === "local_qlora" ? (
+              <div className="row" style={{ alignItems: "center", gap: 6 }}>
+                <label htmlFor="local-qlora-adapter" className="small muted">
+                  Trained adapter:
+                </label>
+                <select
+                  id="local-qlora-adapter"
+                  className="small"
+                  value={d.model.model ?? ""}
+                  disabled={!localQLoRAAvailable}
+                  onChange={(e) => patch("model", { model: e.target.value || null })}
+                >
+                  {localQLoRAAdapters.length > 0
+                    ? localQLoRAAdapters.map((adapter) => (
+                      <option key={adapter} value={`qlora/${adapter}`}>{adapter}</option>
+                    ))
+                    : <option value="">No trained adapter detected</option>}
+                </select>
+                <span className="field-hint">
+                  Runs locally; supports single-choice questions with at least two options.
+                </span>
+              </div>
+            ) : null}
+
+            {caps.data && !localQLoRAAvailable ? (
+              <p className="small muted" style={{ margin: 0 }}>
+                Local QLoRA unavailable: {localQLoRAReason ?? "No trained adapter is configured."}
+              </p>
+            ) : null}
 
             {d.model.transport === "live" ? (
               <div className="row" style={{ alignItems: "center", gap: 6 }}>
@@ -770,7 +803,10 @@ function Builder({ populationId }: { populationId: string }) {
                   value={MODEL_PRESETS.includes(d.model.model ?? "") && !availableModelPresets.includes(d.model.model ?? "") ? "" : d.model.model ?? ""}
                   onChange={(e) => patch("model", { model: e.target.value || null })}
                 />
-                <span className="field-hint">Preset models are limited to configured API keys or local endpoints.</span>
+                <span className="field-hint">
+                  For local models, enter <code>ollama/&lt;model-tag&gt;</code>, <code>vllm/&lt;served-model&gt;</code>,
+                  or <code>openai/&lt;served-model&gt;</code> for an OpenAI-compatible endpoint configured on the API server.
+                </span>
               </div>
             ) : null}
 
@@ -812,11 +848,6 @@ function Builder({ populationId }: { populationId: string }) {
           </button>
         </div>
 
-        {matraixFakeReason && d.model.backend === "stub" ? (
-          <p className="small muted" style={{ margin: 0 }}>
-            Defaulting to <strong>stub</strong> pipeline test mode because MatrAIx runtime is unavailable here: {matraixFakeReason}
-          </p>
-        ) : null}
       </div>
 
       {/* 3. QUESTION, PARAMETERS & EXECUTION CUSTOMIZER */}
@@ -1270,6 +1301,38 @@ function Builder({ populationId }: { populationId: string }) {
                       onChange={(e) => patch("persona", { include_socioeconomic: e.target.checked })}
                     />
                     <span>Enrich with TÜİK socioeconomic priors (HBA / SILC / Law 4736)</span>
+                  </label>
+                </div>
+                <div className="field">
+                  <label htmlFor="adv-master-domain">4-Layer Master Persona (84-param domain slice)</label>
+                  <select
+                    id="adv-master-domain"
+                    value={d.persona?.master_domain ?? ""}
+                    onChange={(e) =>
+                      patch("persona", {
+                        master_domain: (e.target.value || null) as NonNullable<typeof d.persona>["master_domain"],
+                      })
+                    }
+                  >
+                    <option value="">Off — core / basic socioeconomic card</option>
+                    <option value="transit_mobility">Urban Transit &amp; Mobility Policy (30 params)</option>
+                    <option value="housing_energy">Housing, Rent &amp; Residential Energy (38 params)</option>
+                    <option value="economy_consumption">Household Inflation, Tax &amp; Consumption (41 params)</option>
+                    <option value="digital_economy">Digital Services, FinTech &amp; e-Devlet (24 params)</option>
+                    <option value="public_services_wellbeing">Municipal Services &amp; Civic Wellbeing (28 params)</option>
+                    <option value="education_career">Education, Youth &amp; Labour Market (32 params)</option>
+                    <option value="full_84">Complete 84-Parameter Master Profile</option>
+                  </select>
+                </div>
+                <div className="field" style={{ justifyContent: "flex-end" }}>
+                  <label className="check">
+                    <input
+                      id="adv-budget-ledger"
+                      type="checkbox"
+                      checked={Boolean(d.persona?.include_budget_ledger)}
+                      onChange={(e) => patch("persona", { include_budget_ledger: e.target.checked })}
+                    />
+                    <span>Pre-compute deterministic TRY/mo budget-shock ledger (neuro-symbolic)</span>
                   </label>
                 </div>
               </div>

@@ -1,0 +1,60 @@
+scenario_id: urban_congestion_parking_001
+version: "1.0.0"
+name: Ankara Central District Tiered Parking & Congestion Tariff
+description: >-
+  A hypothetical urban demand-management policy in central {province_name} (Kızılay, Sıhhiye,
+  Tunalı, Ulus corridors) raising weekday daytime municipal street/park-and-ride parking tariffs
+  by {increase_percentage}% (from {baseline_fare} {currency} to {new_fare} {currency}) while
+  expanding Metro M1–M4 feeder bus frequency.
+location:
+  province_code: "06"
+  province_name: Ankara
+  nuts2_code: TR51
+
+metadata:
+  hypothetical: true
+  source_note: >-
+    Grounded in TÜİK Road Motor Vehicle registrations, Ankara 25-district SES & car ownership
+    gradients, and EGO Bus / Metro M1–M4 ridership statistics.
+  author: SocietyTwin Scenario Engine Module
+  reference_year: 2025
+
+policy:
+  category: urban_mobility
+  type: parking_tariff_hike
+  parameters:
+    baseline_fare: 60.0
+    increase_percentage: 75.0
+    currency: TL/day
+    fare_category: central_weekday_parking
+    effective_date: "2025-10-15"
+    subsidized_exemptions_note: >-
+      Park-and-Ride facilities at peripheral Metro terminals (Batıkent, Koru, Törekent, Şehitler)
+      remain free with a validated EGO transit card boarding.
+
+target_population:
+  minimum_age: 18
+  maximum_age: null
+  province_codes:
+    - "06"
+  adult_only: true
+  required_attributes:
+    - age
+    - province_code
+    - sex
+
+questions:
+  - id: q1_central_commute_shift
+    text: "With central weekday parking tariffs in {province_name} rising from {baseline_fare} to {new_fare} {currency} (+{increase_percentage}%), how would you travel to central Kızılay/Çankaya?"
+    type: single_choice
+    options:
+      - id: continue_driving_and_pay_parking
+        label: "Continue driving directly into the centre and pay the higher parking tariff"
+      - id: park_and_ride_metro_transfer
+        label: "Drive to a peripheral Metro station and transfer via Park-and-Ride"
+      - id: use_public_transit_end_to_end
+        label: "Use EGO bus, Ankaray, Metro, or Başkentray for the entire trip (or have no car)"
+      - id: shift_shopping_or_errands_outside_centre
+        label: "Avoid central corridors for discretionary errands/shopping"
+    allow_other: false
+    ask_rationale: true

@@ -1002,10 +1002,15 @@ def _build_query_sections(
             )
 
     if llm_panel and llm_panel.get("enabled"):
+        is_local_qlora_panel = llm_panel.get("transport") == "local_qlora_choice_scoring"
         sections.append(
             StatisticsSection(
                 id="llm_applicant_panel",
-                title="AI Applicant Panel Decisions & Rationales",
+                title=(
+                    "Local QLoRA Applicant Choices"
+                    if is_local_qlora_panel
+                    else "AI Applicant Panel Decisions & Rationales"
+                ),
                 type="agent_panel",
                 data={
                     "mode": llm_panel.get("mode"),
@@ -1027,8 +1032,14 @@ def _build_query_sections(
                 },
                 unit="agents",
                 caveat=(
-                    f"AI applicant panel simulated {llm_panel.get('completed_agents', 0)}/{llm_panel.get('sample_size', 0)} "
-                    f"sampled personas individually via {llm_panel.get('model')}; decisions are exploratory synthetic rationales."
+                    f"{'Local QLoRA choice panel' if is_local_qlora_panel else 'AI applicant panel'} simulated "
+                    f"{llm_panel.get('completed_agents', 0)}/{llm_panel.get('sample_size', 0)} "
+                    f"sampled personas individually via {llm_panel.get('model')}; "
+                    + (
+                        "discrete action scores are uncalibrated for this domain and no rationale was generated."
+                        if is_local_qlora_panel
+                        else "decisions are exploratory synthetic rationales."
+                    )
                 ),
             )
         )
@@ -1267,8 +1278,13 @@ def summarize_university_query(
         f"Migration: {mig['shifted_to_rival_uni']} shifted to fixed rivals, {mig['dropped_out_of_applying']} dropped out, {mig['newly_attracted']} newly attracted."
     )
     if llm_panel and llm_panel.get("enabled"):
+        panel_label = (
+            "Local QLoRA Applicant Choice Panel"
+            if llm_panel.get("transport") == "local_qlora_choice_scoring"
+            else "AI Applicant Panel"
+        )
         key_findings.append(
-            f"AI Applicant Panel ({llm_panel.get('model')}): {llm_panel.get('completed_agents', 0)}/{llm_panel.get('sample_size', 0)} agents responded; "
+            f"{panel_label} ({llm_panel.get('model')}): {llm_panel.get('completed_agents', 0)}/{llm_panel.get('sample_size', 0)} agents responded; "
             f"target support shifted {llm_panel.get('target_support_baseline', 0)} -> {llm_panel.get('target_support_policy', 0)} "
             f"({llm_panel.get('target_support_delta', 0):+d}), {llm_panel.get('switched_away_count', 0)} switched away, "
             f"{llm_panel.get('newly_attracted_count', 0)} newly attracted."

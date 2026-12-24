@@ -39,6 +39,11 @@ const MOCK_STATUS = {
     },
   ],
   method_b_llm: { available: true, reasons: [] },
+  method_b_qlora: {
+    available: true,
+    adapters: ["university-choice-v1"],
+    reasons: [],
+  },
   presets: {
     academic: ["correlated", "independent"],
     economic: ["reference", "low_resource", "high_resource"],
@@ -116,7 +121,7 @@ const MOCK_CAND_ROW = {
   },
   method_b: {
     status: "generated",
-    method: "method-b-offline-stub",
+    method: "method-b-local-qlora-iterative",
     choice_count: 1,
     choices: [
       {
@@ -130,7 +135,7 @@ const MOCK_CAND_ROW = {
         tuition: 0,
       },
     ],
-    diagnostics: ["artificial offline response, not model execution"],
+    diagnostics: ["iterative local QLoRA choice scoring; no generated rationale"],
   },
   compatibility: {
     approved: false,
@@ -207,9 +212,9 @@ const MOCK_RUN = {
       pair_agreement: { first_choice_agreement: 0.88, mean_top5_overlap: 0.82, mean_jaccard: 0.79 },
     },
     method_b: {
-      transport: "offline_stub",
-      model: null,
-      actual_model_calls: 0,
+      transport: "local_qlora_iterative",
+      model: "qlora/university-choice-v1",
+      actual_model_calls: 240,
       requested: 10,
       completed: 10,
       failed: 0,
@@ -269,8 +274,18 @@ describe("CandidatesV2Page", () => {
     });
 
     await userEvent.click(screen.getByLabelText(/Enable/i));
+    await userEvent.selectOptions(screen.getByLabelText(/Method B execution/i), "qlora");
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Trained adapter/i)).toHaveValue("university-choice-v1");
+    });
     await userEvent.selectOptions(screen.getByLabelText(/Economic scenario/i), "tuition_increase");
     await userEvent.click(screen.getByRole("button", { name: /Run Candidate v2 Pipeline/i }));
+
+    await waitFor(() => {
+      const runCall = v2Mock.mock.calls.find((call) => call[0] === "/candidates-v2/runs" && call[1]?.method === "POST");
+      expect(runCall?.[1]?.body.method_b_mode).toBe("qlora");
+      expect(runCall?.[1]?.body.method_b_model).toBe("qlora/university-choice-v1");
+    });
 
     await waitFor(() => {
       expect(screen.getByText(/Cohort intelligence-v2-abc/i)).toBeInTheDocument();
@@ -289,6 +304,6 @@ describe("CandidatesV2Page", () => {
       expect(screen.getByLabelText(/Selected v2 candidate inspector/i)).toBeInTheDocument();
     });
     expect(screen.getByLabelText(/Selected v2 candidate inspector/i)).toHaveTextContent("Computer Engineering");
-    expect(screen.getByLabelText(/Selected v2 candidate inspector/i)).toHaveTextContent("method-b-offline-stub");
+    expect(screen.getByLabelText(/Selected v2 candidate inspector/i)).toHaveTextContent("method-b-local-qlora-iterative");
   });
 });

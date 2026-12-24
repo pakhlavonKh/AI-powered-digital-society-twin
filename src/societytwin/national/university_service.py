@@ -43,13 +43,18 @@ from scenarios.university.models import UniversityRuleset, UtilityWeights
 from scenarios.university.semester_engine import run_university_simulation
 from scenarios.university_analytics import compute_target_university_analytics
 from scenarios.university_compiler import compile_university_query_with_source
-from scenarios.university_llm import check_university_llm_availability, run_llm_applicant_panel
+from scenarios.university_llm import (
+    check_university_llm_availability,
+    run_llm_applicant_panel,
+    run_local_qlora_applicant_panel,
+)
 from scenarios.university_query import (
     ElasticityPreset,
     PreferenceModelConfig,
     UniversityQuerySpec,
     preset_preference_config,
 )
+from societytwin.national.runner import resolve_local_qlora_spec
 from societytwin.common import canonical_hash, new_id, utc_now
 from societytwin.errors import conflict, invalid, not_found, unavailable
 from societytwin.national.fitting import largest_remainder
@@ -295,7 +300,7 @@ class UniversityQueryPlanRequest(BaseModel):
     cohort_size: int = Field(default=200, ge=20, le=5000)
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
-    execution_mode: Literal["crn", "llm"] = "crn"
+    execution_mode: Literal["crn", "llm", "local_qlora"] = "crn"
     llm_sample_size: int = Field(default=15, ge=5, le=50)
     model: str | None = Field(default=None, max_length=128)
 
@@ -322,7 +327,7 @@ class UniversityQueryRunRequest(BaseModel):
     seed: int = Field(default=42, ge=0, le=MAX_SEED)
     elasticity_preset: ElasticityPreset = "medium"
     preference_config: PreferenceModelConfig | None = None
-    execution_mode: Literal["crn", "llm"] = "crn"
+    execution_mode: Literal["crn", "llm", "local_qlora"] = "crn"
     llm_sample_size: int = Field(default=15, ge=5, le=50)
     model: str | None = Field(default=None, max_length=128)
 
@@ -384,6 +389,12 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
         if req.execution_mode == "llm"
         else (False, None)
     )
+    qlora_spec: tuple[Path | None, str, float, str | None] | None = None
+    if req.execution_mode == "local_qlora":
+        qlora_spec = resolve_local_qlora_spec(Path(service.settings.state_dir), req.model)
+    local_qlora_model = req.model or (
+        f"qlora/{qlora_spec[0].parent.name}" if qlora_spec and qlora_spec[0] else None
+    )
     query_spec, compiler_source = compile_university_query_with_source(
         req.prompt,
         catalog=programs,
@@ -393,7 +404,7 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
         cohort_size=req.cohort_size,
         seed=req.seed,
         model=req.model,
-        force_heuristic=(req.execution_mode == "crn" or not llm_ok),
+        force_heuristic=(req.execution_mode != "llm" or not llm_ok),
         force_llm=(req.execution_mode == "llm" and llm_ok),
     )
     pref_cfg = preset_preference_config(req.elasticity_preset)
@@ -461,10 +472,23 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
                 "message": llm_reason or "Live LLM execution is unavailable in this environment.",
             }
         )
+    if req.execution_mode == "local_qlora" and qlora_spec and qlora_spec[3]:
+        blockers.append(
+            {
+                "code": "university_qlora_unavailable",
+                "message": qlora_spec[3],
+            }
+        )
     if req.execution_mode == "llm" and llm_ok:
         warnings.append(
             f"Live LLM mode ({req.model or 'openai/gpt-4o-mini'}): evaluates a stratified sample of {req.llm_sample_size} synthetic applicants "
             "individually and synthesizes a number-grounded narrative over exact CRN placement statistics."
+        )
+    if req.execution_mode == "local_qlora" and qlora_spec and not qlora_spec[3]:
+        warnings.append(
+            f"Local QLoRA discrete-choice mode ({local_qlora_model or 'configured adapter'}): "
+            f"scores baseline/policy actions for {req.llm_sample_size} synthetic applicants. "
+            "The query compiler and narrative remain deterministic; no rationale is generated."
         )
     eff_preview_size = len(cv2_cohort.candidates) if cv2_cohort is not None else req.cohort_size
     _, preview_scale, preview_scale_stats = _scale_quotas_with_stats(
@@ -489,7 +513,11 @@ def plan_university_query_workbench(service: NationalService, req: UniversityQue
             for p in programs
         }
     )
-    eff_model = (req.model or "openai/gpt-4o-mini") if req.execution_mode == "llm" else None
+    eff_model = (
+        (req.model or "openai/gpt-4o-mini")
+        if req.execution_mode == "llm"
+        else local_qlora_model if req.execution_mode == "local_qlora" else None
+    )
     plan_payload = {
         "query_spec": query_spec.model_dump(mode="json"),
         "preference_config": pref_cfg.model_dump(mode="json"),
@@ -692,6 +720,7 @@ def _scale_quotas_to_cohort(
 
 def execute_university_query_workbench(service: NationalService, req: UniversityQueryRunRequest) -> dict[str, Any]:
     """Execute a compiled/edited university query plan, compute question-aware stats & summary, and persist."""
+    qlora_spec: tuple[Path | None, str, float, str | None] | None = None
     if req.execution_mode == "llm":
         llm_ok, llm_reason = check_university_llm_availability(
             live_execution_enabled=bool(service.settings.live_execution_enabled),
@@ -701,6 +730,13 @@ def execute_university_query_workbench(service: NationalService, req: University
             raise unavailable(
                 "university_llm_unavailable",
                 llm_reason or "Live LLM execution is unavailable in this environment.",
+            )
+    elif req.execution_mode == "local_qlora":
+        qlora_spec = resolve_local_qlora_spec(Path(service.settings.state_dir), req.model)
+        if qlora_spec[3] or qlora_spec[0] is None:
+            raise unavailable(
+                "university_qlora_unavailable",
+                qlora_spec[3] or "No trained local QLoRA adapter is available.",
             )
 
     eff_snapshot = req.snapshot_id or (req.query_spec.snapshot_id if req.query_spec else None)
@@ -726,7 +762,7 @@ def execute_university_query_workbench(service: NationalService, req: University
             cohort_size=req.cohort_size,
             seed=req.seed,
             model=req.model,
-            force_heuristic=(req.execution_mode == "crn"),
+            force_heuristic=(req.execution_mode != "llm"),
             force_llm=(req.execution_mode == "llm"),
         )
 
@@ -1053,6 +1089,26 @@ def execute_university_query_workbench(service: NationalService, req: University
                 "university_llm_failed",
                 errors[0] if errors else "Live LLM applicant panel failed to produce any valid responses.",
             )
+    elif req.execution_mode == "local_qlora" and qlora_spec and qlora_spec[0]:
+        try:
+            llm_panel = run_local_qlora_applicant_panel(
+                query_spec=query_spec,
+                candidates=cohort.candidates,
+                programs=programs,
+                target_program_ids=set(analytics["target_program_ids"]),
+                intervention=active_policy_int,
+                adapter_dir=str(qlora_spec[0]),
+                base_model=qlora_spec[1],
+                temperature=qlora_spec[2],
+                sample_size=req.llm_sample_size,
+                seed=query_spec.seed,
+                max_agents_per_run=service.settings.max_agents_per_run,
+                model=req.model or f"qlora/{qlora_spec[0].parent.name}",
+            )
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            raise unavailable("university_qlora_failed", str(exc)) from exc
+        if llm_panel.get("completed_agents", 0) == 0:
+            raise unavailable("university_qlora_failed", "Local QLoRA produced no applicant decisions.")
 
     summary = summarize_university_query(
         query_spec,
@@ -1066,7 +1122,13 @@ def execute_university_query_workbench(service: NationalService, req: University
         model=req.model,
     )
 
-    eff_model = (req.model or "openai/gpt-4o-mini") if req.execution_mode == "llm" else None
+    eff_model = (
+        (req.model or "openai/gpt-4o-mini")
+        if req.execution_mode == "llm"
+        else (req.model or f"qlora/{qlora_spec[0].parent.name}")
+        if req.execution_mode == "local_qlora" and qlora_spec and qlora_spec[0]
+        else None
+    )
     req_payload = req.model_dump(mode="json")
     result_payload = {
         "analytics": analytics,

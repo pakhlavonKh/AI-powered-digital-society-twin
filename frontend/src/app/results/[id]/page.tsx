@@ -16,8 +16,22 @@ import { fmtDecimal, fmtInt, fmtPct } from "@/lib/format";
 import { useLinkPop, withPop } from "@/lib/population";
 import { useApi } from "@/lib/useApi";
 
-const GROUPS: [string, string][] = [["sex", "Sex"], ["age_group", "Age group"], ["province_code", "Province"], ["marital_status", "Marital status"],
-  ["education_level", "Education"], ["labour_status", "Labour status"], ["urbanicity", "Settlement type"]];
+const GROUPS: [string, string][] = [
+  ["sex", "Sex"],
+  ["age_group", "Age group"],
+  ["province_code", "Province"],
+  ["district_name", "Ankara District"],
+  ["ses_tier", "SES Tier"],
+  ["income_quintile", "Income Quintile"],
+  ["dwelling_tenure", "Dwelling Tenure"],
+  ["car_ownership", "Car Ownership"],
+  ["primary_commute_mode", "Commute Mode"],
+  ["student_status", "Student Status"],
+  ["marital_status", "Marital status"],
+  ["education_level", "Education"],
+  ["labour_status", "Labour status"],
+  ["urbanicity", "Settlement type"],
+];
 
 export default function RunPage() {
   const { id } = useParams<{ id: string }>();

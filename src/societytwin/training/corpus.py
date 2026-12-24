@@ -1554,3 +1554,143 @@ def build_controlled_persona_probe_pairs(
             })
 
     return pairs
+
+
+def build_master_domain_grounding_records(
+    *,
+    tuik_package_dir: Path | str | None = None,
+    cutoff_year: int = 2024,
+    max_records: int = 60,
+    seed: int = 42,
+) -> list[GroundingCorpusRecord]:
+    """Build 4-layer domain-sliced + budget-ledger grounding records for heating & housing scenarios."""
+    from societytwin.enrichment.budget_ledger import compute_personal_budget_shock
+    from societytwin.enrichment.master_persona import enrich_master_persona
+
+    if max_records <= 0:
+        return []
+    rng = np.random.default_rng(int(seed))
+    ref_year = min(2024, int(cutoff_year))
+    provs = [("06", "Ankara"), ("34", "İstanbul"), ("35", "İzmir"), ("16", "Bursa")]
+    sexes = ("female", "male")
+    edus = ("primary", "upper_secondary", "higher_education")
+    records: list[GroundingCorpusRecord] = []
+
+    for idx in range(max_records):
+        pcode, pname = provs[idx % len(provs)]
+        age = int(rng.integers(20, 76))
+        ag = f"{(age // 5) * 5}-{(age // 5) * 5 + 4}"
+        sex = sexes[idx % 2]
+        edu = edus[idx % len(edus)]
+        rec = {
+            "synthetic_id": f"MGR-{pcode}-{idx:04d}",
+            "province_code": pcode,
+            "province_name": pname,
+            "age": age,
+            "age_group": ag,
+            "sex": sex,
+            "marital_status": "married" if age >= 28 else "never_married",
+            "education_level": edu,
+            "urbanicity": "province_district_centre",
+            "reference_year": ref_year,
+        }
+        mp = enrich_master_persona(rec, tuik_package_dir=tuik_package_dir, reference_year=ref_year, seed=int(seed) + idx)
+        vals = mp["values"]
+        card = mp["domain_cards"]["housing_energy"]
+
+        if idx % 2 == 0:
+            # Natural gas winter tariff +30%
+            ledger = compute_personal_budget_shock(
+                vals,
+                parameters=[
+                    {"name": "baseline_tariff", "value": 7.60},
+                    {"name": "tariff_change_percent", "value": 30.0},
+                ],
+                category="utilities_heating",
+                title="Winter Residential Natural Gas Tariff +30%",
+                description="Residential natural gas tariff rises by 30% ahead of January winter heating.",
+            )
+            option_ids = [
+                "maintain_thermostat_comfort",
+                "lower_thermostat_or_heat_fewer_rooms",
+                "cut_non_essential_household_spending",
+                "not_using_natural_gas_heating",
+            ]
+            if not ledger["applicable"]:
+                probs = [0.02, 0.03, 0.02, 0.93]
+            elif ledger["disposable_income_burden_pct"] >= 3.0:
+                probs = [0.05, 0.62, 0.30, 0.03]
+            elif ledger["disposable_income_burden_pct"] >= 1.2:
+                probs = [0.18, 0.56, 0.23, 0.03]
+            else:
+                probs = [0.72, 0.20, 0.05, 0.03]
+            domain = "residential_natural_gas"
+            q_text = "How would your household adapt to a +30% winter piped natural gas tariff adjustment?"
+        else:
+            # Residential lease renewal +45%
+            ledger = compute_personal_budget_shock(
+                vals,
+                parameters=[
+                    {"name": "baseline_tariff", "value": 15000.0},
+                    {"name": "tariff_change_percent", "value": 45.0},
+                ],
+                category="housing",
+                title="Residential Lease Renewal +45%",
+                description="Annual private residential lease renewals reset upward by 45%.",
+            )
+            option_ids = [
+                "renew_current_lease_and_cut_spending",
+                "relocate_to_outer_district_or_smaller_unit",
+                "share_dwelling_or_move_with_family",
+                "owner_or_rent_free_unaffected",
+            ]
+            if not ledger["applicable"]:
+                probs = [0.02, 0.02, 0.02, 0.94]
+            elif ledger["disposable_income_burden_pct"] >= 8.0:
+                probs = [0.22, 0.50, 0.25, 0.03]
+            else:
+                probs = [0.58, 0.28, 0.11, 0.03]
+            domain = "housing_rent_policy"
+            q_text = "What is your household's primary response to a +45% residential lease renewal adjustment?"
+
+        norm_p = _normalize_probs(probs)
+        choice_idx = int(rng.choice(len(option_ids), p=norm_p))
+        choice = option_ids[choice_idx]
+        user_prompt = f"{card}\n\n{ledger['prompt_ledger_block']}\n\nQuestion: {q_text}\nOptions: {', '.join(option_ids)}."
+        records.append(GroundingCorpusRecord(
+            record_id=_stable_record_id(f"master4:{domain}:{pcode}:{idx}:{choice}"),
+            domain=domain,
+            source_year=ref_year,
+            temporal_cutoff_year=int(cutoff_year),
+            province_code=pcode,
+            province_name=pname,
+            stratum_id=f"{pcode}:{domain}:{vals.get('ses_tier')}",
+            system_prompt=_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            district_ablated_prompt=_make_district_ablated_prompt(user_prompt, pname),
+            option_ids=option_ids,
+            empirical_option_probs=norm_p,
+            target_choice=choice,
+            target_confidence=float(np.clip(norm_p[choice_idx], 0.25, 0.94)),
+            uncertainty_reason=f"Grounded in {vals.get('dwelling_tenure')} tenure, {vals.get('heating_fuel')} fuel, and {ledger['disposable_income_burden_pct']}% budget burden.",
+            rationale=f"Deterministic ledger burden {ledger['disposable_income_burden_pct']}% ({ledger['burden_tier']}) yields '{choice}'.",
+            is_abstention_example=False,
+            unavailable_fields=[],
+            persona_attributes={
+                "province_code": pcode,
+                "age": age,
+                "dwelling_tenure": vals.get("dwelling_tenure"),
+                "heating_fuel": vals.get("heating_fuel"),
+                "income_quintile": vals.get("income_quintile"),
+            },
+            provenance={
+                "synthetic": True,
+                "pii_scrubbed": True,
+                "kvkk_article_6_compliant": True,
+                "source_dataset": "tr_master_persona_4layer_plus_budget_ledger",
+                "source_year": ref_year,
+                "template_family": "master_4layer_v1",
+            },
+            template_family="master_4layer_v1",
+        ))
+    return records
