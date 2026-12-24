@@ -6,6 +6,7 @@ from .method_a_engine import shared_decision_input
 
 PERSONA_VERSION='university-persona-v1'
 PROMPT_VERSION='university-decision-v1'
+RANKED_PROMPT_VERSION='university-matraix-decision-v2'
 SCHEMA_VERSION='university-response-v1'
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode('utf8')).hexdigest()
@@ -27,14 +28,30 @@ def shortlist(candidate,programs,scenario,*,size=30,seed=42,decision_date='2026-
     identity=digest({'catalog':shared['catalog_sha256'],'scenario':scenario.model_dump(mode='json'),'candidate':candidate.model_dump(mode='json'),'alternatives':selected,'seed':seed})
     return shared,selected,identity
 
-def render(candidate,shared,selected,shortlist_id):
-    # Lossless canonical candidate projection; no invented demographic dimensions.
-    persona={'version':PERSONA_VERSION,'candidate':candidate.model_dump(mode='json'),'decision_context':shared['decision_context']}
+def render(candidate,shared,selected,shortlist_id,*,external_persona=False):
     system='You are a synthetic university applicant. Rank only supplied programs. Unknown facts remain unknown; do not invent eligibility. Return JSON only.'
+    if external_persona:
+        # The external renderer supplies the profile as the system message.
+        # DecisionInput also embeds the full baseline candidate. Keep only the
+        # task date, scenario effects and response instructions here.
+        ctx = shared['decision_context']
+        context = {key: ctx[key] for key in ('decision_date', 'reference_cycle', 'response_mode', 'response_status')}
+        baseline = candidate.circumstances.annual_education_budget
+        if ctx['effective_budget'] != (baseline.model_dump(mode='json') if baseline else None):
+            context['effective_budget'] = ctx['effective_budget']
+        effective = (ctx['effective_priorities'] or {}).get('weights')
+        if effective != (candidate.priorities.weights if candidate.priorities else None):
+            context['effective_weights'] = effective
+        persona = {'candidate_id': candidate.candidate_id, 'decision_context': context,
+                   'instructions': 'Rank up to 24 supplied programs only. Do not invent missing facts or eligibility. Return JSON only.',
+                   'scope': shared['scope']}
+        system = ''
+    else:
+        persona={'version':PERSONA_VERSION,'candidate':candidate.model_dump(mode='json'),'decision_context':shared['decision_context']}
     user=json.dumps({'persona':persona,'scenario':shared['scenario'],'alternatives':selected,'shortlist_id':shortlist_id,'schema':{'candidate_id':'string','status':'generated or submitted_empty','choices':[{'program_code':'text','position':'one-based integer'}]}},ensure_ascii=False,sort_keys=True,separators=(',',':'))
     return system,user
 
-def parse(raw,candidate,selected,snapshot,cycle,scenario_ref,*,method='method-b-offline-stub'):
+def parse(raw,candidate,selected,snapshot,cycle,scenario_ref,*,method='method-b-offline-stub',prompt_version=PROMPT_VERSION):
     data=json.loads(raw)
     if not isinstance(data,dict) or set(data)!={'candidate_id','status','choices'} or data['candidate_id']!=candidate.candidate_id: raise ValueError('invalid response identity or fields')
     if data['status'] not in ('generated','submitted_empty','no_feasible_alternatives') or not isinstance(data['choices'],list): raise ValueError('invalid decision status')
@@ -43,7 +60,7 @@ def parse(raw,candidate,selected,snapshot,cycle,scenario_ref,*,method='method-b-
     choices=tuple(PreferenceChoice.model_validate(x) for x in data['choices'])
     allowed={x['program']['program_code'] for x in selected}
     if len(choices)>24 or any(x.program_code not in allowed for x in choices): raise ValueError('program outside shortlist or list too long')
-    return PreferenceList(cohort_id=candidate.cohort_id,candidate_id=candidate.candidate_id,snapshot_id=snapshot,decision_cycle=cycle,method=method,method_version=SCHEMA_VERSION,configuration_ref=PROMPT_VERSION,scenario_ref=scenario_ref,status=data['status'],choices=choices,diagnostics=(('artificial offline response, not model execution' if method=='method-b-offline-stub' else 'MatrAIx persona runtime; model identity recorded separately'),'special conditions remain uncertain'))
+    return PreferenceList(cohort_id=candidate.cohort_id,candidate_id=candidate.candidate_id,snapshot_id=snapshot,decision_cycle=cycle,method=method,method_version=SCHEMA_VERSION,configuration_ref=prompt_version,scenario_ref=scenario_ref,status=data['status'],choices=choices,diagnostics=(('artificial offline response, not model execution' if method=='method-b-offline-stub' else 'MatrAIx persona runtime; model identity recorded separately'),'special conditions remain uncertain'))
 
 def stub(candidate,selected):
     choices=[{'program_code':x['program']['program_code'],'position':i+1} for i,x in enumerate(selected[:5])]
@@ -59,17 +76,17 @@ def offline(candidate,programs,scenario,*,size=30,seed=42):
 
 
 def ranked_runtime_decision(candidate,programs,scenario,*,python,matraix_root,mode='offline',size=30,seed=42,model=None,authorized=False,max_prompt_characters=60000,timeout=60,workdir=None):
-    from .matraix_ranked_runtime import invoke
+    from .matraix_ranked_runtime import invoke, PERSONA_VERSION as ranked_persona_version
     shared,selected,shortlist_id=shortlist(candidate,programs,scenario,size=size,seed=seed)
-    system,user=render(candidate,shared,selected,shortlist_id)
+    system,user=render(candidate,shared,selected,shortlist_id,external_persona=True)
     if not selected:
         raw=stub(candidate,selected)
-        envelope=parse(raw,candidate,selected,programs[0]['feature'].snapshot_id,programs[0]['feature'].admission_cycle,scenario.scenario_ref,method='method-b-offline-stub' if mode=='offline' else 'method-b-matraix-persona-runtime')
+        envelope=parse(raw,candidate,selected,programs[0]['feature'].snapshot_id,programs[0]['feature'].admission_cycle,scenario.scenario_ref,prompt_version=RANKED_PROMPT_VERSION,method='method-b-offline-stub' if mode=='offline' else 'method-b-matraix-persona-runtime')
         return envelope,{'mode':'no_feasible_alternatives','model_invoked':False,'shortlist_id':shortlist_id,'catalog_sha256':shared['catalog_sha256'],'prompt_characters':0},raw,selected
     if len(system)+len(user)>max_prompt_characters: raise ValueError('context limit exceeded; select a smaller explicit shortlist')
     fixture=json.loads(stub(candidate,selected)) if mode=='offline' else None
     result=invoke(python=python,matraix_root=matraix_root,candidate=candidate,task=user,mode=mode,fixture_response=fixture,model=model,authorized=authorized,timeout=timeout,workdir=workdir,max_prompt_characters=max_prompt_characters)
     raw=json.dumps(result['response'],ensure_ascii=False)
-    envelope=parse(raw,candidate,selected,programs[0]['feature'].snapshot_id,programs[0]['feature'].admission_cycle,scenario.scenario_ref,method='method-b-offline-stub' if mode=='offline' else 'method-b-matraix-persona-runtime')
-    provenance=dict(result['provenance'],shortlist_id=shortlist_id,catalog_sha256=shared['catalog_sha256'],prompt_sha256=digest([result['persona_system'],user]),prompt_characters=len(result['persona_system'])+len(user),persona_version=PERSONA_VERSION,prompt_version=PROMPT_VERSION,response_schema=SCHEMA_VERSION)
+    envelope=parse(raw,candidate,selected,programs[0]['feature'].snapshot_id,programs[0]['feature'].admission_cycle,scenario.scenario_ref,prompt_version=RANKED_PROMPT_VERSION,method='method-b-offline-stub' if mode=='offline' else 'method-b-matraix-persona-runtime')
+    provenance=dict(result['provenance'],shortlist_id=shortlist_id,catalog_sha256=shared['catalog_sha256'],prompt_sha256=digest([result['persona_system'],user]),prompt_characters=len(result['persona_system'])+len(user),persona_version=ranked_persona_version,prompt_version=RANKED_PROMPT_VERSION,response_schema=SCHEMA_VERSION)
     return envelope,provenance,raw,selected

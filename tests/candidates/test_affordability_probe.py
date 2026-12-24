@@ -33,6 +33,12 @@ def test_live_job_contract_without_inference(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "dummy-credential")
     monkeypatch.setenv("SOCIETYTWIN_ENABLE_LIVE_EXECUTION", "1")
     runtime = probe.matraix_runtime.MatraixRuntime
+    schema = tmp_path / "persona/schema"
+    schema.mkdir(parents=True)
+    probe.save(schema / "dimensions.json", {
+        "schemaVersion": "1.0", "dimensions": [{"id": "age_bracket", "values": ["18-24"]}]
+    })
+    monkeypatch.setattr(runtime, "matraix_root", lambda self: (tmp_path, "fixture"))
     monkeypatch.setattr(runtime, "national_status", lambda self: {"available": True})
     monkeypatch.setattr(probe, "revision", lambda root: "test")
 

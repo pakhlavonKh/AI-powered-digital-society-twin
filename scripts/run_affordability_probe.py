@@ -12,13 +12,12 @@ import yaml
 
 from societytwin.agents import matraix_runtime
 from societytwin.candidates.contracts_v2 import Behavior, CandidateV2
-from societytwin.candidates.matraix_ranked_runtime import persona_document
+from societytwin.candidates.matraix_ranked_runtime import PERSONA_VERSION, overlay_manifest, persona_document
 from societytwin.config import load_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 TASK = ROOT / "experiments/affordability/task"
 MODEL = "openai/gpt-4o-mini"
-SENSITIVITY = {1.0: "Very sensitive", 0.0: "Insensitive"}
 EXPECTED = {"c17": "university_b", "c42": "indifferent"}
 
 
@@ -33,21 +32,6 @@ def candidates():
     return first, first.model_copy(update={
         "candidate_id": "c42", "behavior": Behavior(financial_response_sensitivity=0.0)
     })
-
-
-def project(candidate):
-    doc = persona_document(candidate)
-    # The default loader otherwise exposes different IDs as names in the prompt.
-    doc["display_name"] = "an Ankara university applicant"
-    ceiling = candidate.circumstances.tuition_ceiling
-    doc["dimensions"] = {
-        "dst_applicant": f"{candidate.demographics.age}-year-old university applicant living in Ankara",
-        "dst_tuition_budget": f"{ceiling.currency} {ceiling.amount:,.0f} per year, both offers affordable",
-        "dst_financial_sensitivity": SENSITIVITY[candidate.behavior.financial_response_sensitivity]
-        + " to differences in tuition within budget",
-    }
-    doc["summary"] = "Synthetic university applicant."
-    return doc
 
 
 def save(path, data):
@@ -93,6 +77,7 @@ def run(out, live=False):
     versions = {"twin_base": revision(ROOT), "matraix": revision(upstream)}
     out.mkdir(parents=True, exist_ok=False)
     task = shutil.copytree(TASK, out / "task")
+    catalog = read(upstream / "persona/schema/dimensions.json")
     trials = []
     pair = candidates()
     for person in pair:
@@ -100,7 +85,9 @@ def run(out, live=False):
         folder.mkdir()
         save(folder / "candidate.json", person.model_dump(mode="json"))
         path = folder / "persona.yaml"
-        path.write_text(yaml.safe_dump(project(person), sort_keys=False), encoding="utf-8")
+        document = persona_document(person, catalog=catalog)
+        save(folder / "manifest.json", overlay_manifest(document))
+        path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
         trials.append(dict(trial_id=person.candidate_id, persona_path=str(path),
                            task_dir=str(task), output_dir=str(folder)))
     job = dict(matraix_root=str(runtime.matraix_root()[0]), trials=trials,
@@ -110,6 +97,7 @@ def run(out, live=False):
     save(out / "job.json", job)
     shutil.copyfile(__file__, out / "runner_snapshot.py")
     save(out / "protocol.json", dict(expected=EXPECTED, live_model=MODEL, versions=versions,
+         persona_version=PERSONA_VERSION,
          runtime_python=str(runtime.runtime_python()), launcher_python=sys.version,
          judge_calls=0, rule="Both choices must match. Offline responses are unscored."))
     worker = Path(matraix_runtime.__file__).with_name("matraix_batch.py")
@@ -127,10 +115,13 @@ def run(out, live=False):
         result = read(out / cid / "trial_result.json")
         if not result["ok"] or result["provider_call"] != live:
             raise RuntimeError(f"Invalid trial {cid}, inspect trial_result.json")
-        dimensions = project(person)["dimensions"]
+        dimensions = yaml.safe_load((out / cid / "persona.yaml").read_text(encoding="utf-8"))["dimensions"]
         if not all(value in result["system"] for value in dimensions.values()):
             raise RuntimeError(f"Missing rendered candidate dimensions in {cid}")
-        masked = result["system"].replace(dimensions["dst_financial_sensitivity"], "<sensitivity>")
+        marker = ": " + dimensions["dst_financial_sensitivity"]
+        if result["system"].count(marker) != 1:
+            raise RuntimeError("Expected exactly one rendered financial sensitivity")
+        masked = result["system"].replace(marker, ": <sensitivity>")
         prompts.append((masked, result["user"]))
         choices[cid] = result["answers"][0]["value"]
     if prompts[0] != prompts[1]:
