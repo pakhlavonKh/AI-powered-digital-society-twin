@@ -117,7 +117,7 @@ class Settings:
     age_seeds_enabled: bool = True
     max_calls_per_run: int = 5000
     max_cost_usd_per_run: float | None = None
-    allow_unpriced_live_runs: bool = True
+    allow_unpriced_live_runs: bool = False  # paid calls of unknown cost need an explicit opt-in
 
     def __post_init__(self):
         data = self.repo_root / "data"
@@ -250,7 +250,7 @@ def load_settings() -> Settings:
         max_agents_per_run=_bounded_int("SOCIETYTWIN_MAX_AGENTS", 200, 1, 1000),
         max_calls_per_run=_bounded_int("SOCIETYTWIN_MAX_CALLS", 5000, 1, 5000),
         max_cost_usd_per_run=_optional_float("SOCIETYTWIN_MAX_COST_USD"),
-        allow_unpriced_live_runs=_env_flag("SOCIETYTWIN_ALLOW_UNPRICED_LIVE", True),
+        allow_unpriced_live_runs=_env_flag("SOCIETYTWIN_ALLOW_UNPRICED_LIVE", False),
         age_seeds_path=None if os.environ.get("SOCIETYTWIN_AGE_SEEDS", "").strip().lower() in ("none", "off", "0")
         else _env_path("SOCIETYTWIN_AGE_SEEDS"),
         age_seeds_enabled=os.environ.get("SOCIETYTWIN_AGE_SEEDS", "").strip().lower() not in ("none", "off", "0"),

@@ -294,7 +294,7 @@ def _plan_codes(c, definition) -> set[str]:
     return {b["code"] for b in c.post(f"/api/v2/experiments/{exp['experiment_id']}/plan").json()["blockers"]}
 
 
-def test_plan_blocks_runs_beyond_installation_limits_but_allows_unpriced_live_runs(limited_client):
+def test_plan_blocks_runs_beyond_installation_call_limit_and_unpriced_live_runs(limited_client):
     from societytwin.national.experiments import example_fare_definition
 
     c, pop = limited_client
@@ -308,12 +308,37 @@ def test_plan_blocks_runs_beyond_installation_limits_but_allows_unpriced_live_ru
     live["execution"]["max_calls"] = 5
     live["model"] = {"backend": "matraix", "transport": "live", "model": "anthropic/test-model", "temperature": 0}
     codes = _plan_codes(c, live)
-    assert "price_unknown_for_live_run" not in codes
-    assert "installation_cost_cap_unenforceable" in codes
+    # Default: paid calls of unknown cost are blocked (no price table configured).
+    assert "price_unknown_for_live_run" in codes and "installation_cost_cap_unenforceable" in codes
     stub = example_fare_definition(cid)
     stub["cohort"]["sample_size"] = 5
     stub["execution"]["max_calls"] = 5
     assert not _plan_codes(c, stub)
+
+
+def test_unpriced_live_runs_need_explicit_opt_in(make_settings, tmp_path, monkeypatch):
+    from societytwin.config import Settings, load_settings
+    from tests.conftest import make_client
+    from tests.national.conftest import MAPPING, PACKAGE
+    from societytwin.national.experiments import example_fare_definition
+
+    assert Settings.__dataclass_fields__["allow_unpriced_live_runs"].default is False
+    monkeypatch.delenv("SOCIETYTWIN_ALLOW_UNPRICED_LIVE", raising=False)
+    assert load_settings().allow_unpriced_live_runs is False
+    monkeypatch.setenv("SOCIETYTWIN_ALLOW_UNPRICED_LIVE", "1")
+    assert load_settings().allow_unpriced_live_runs is True
+    package = tmp_path / "data" / "raw" / "tuik_package"
+    shutil.copytree(PACKAGE, package)
+    settings = make_settings(tuik_package_dir=package, tuik_mapping_path=MAPPING, allow_unpriced_live_runs=True)
+    with make_client(settings) as c:
+        assert c.post("/api/v2/controls/build").status_code == 200
+        pop = c.post("/api/v2/populations", json={"synthetic_size": 3000, "seed": 42}).json()["population"]["population_id"]
+        cid = c.post("/api/v2/cohorts", json={"name": "adults", "population_id": pop, "filters": {"adult_only": True}}).json()["cohort_id"]
+        live = example_fare_definition(cid)
+        live["cohort"]["sample_size"] = 5
+        live["execution"]["max_calls"] = 5
+        live["model"] = {"backend": "matraix", "transport": "live", "model": "anthropic/test-model", "temperature": 0}
+        assert "price_unknown_for_live_run" not in _plan_codes(c, live)   # explicit opt-in lifts only this block
 
 
 # ------------------------------------------------------------------------------------------------ calibration visibility
