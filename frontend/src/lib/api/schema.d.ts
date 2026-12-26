@@ -505,6 +505,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/geography/ankara-districts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ankara Districts
+         * @description Return spatial coordinates, 2025 population, 5-tier SES, and EGO transit coverage across Ankara's 25 districts.
+         */
+        get: operations["ankara_districts_api_v2_geography_ankara_districts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/capabilities": {
         parameters: {
             query?: never;
@@ -699,6 +719,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/populations/{population_id}/linked-households": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Linked Households
+         * @description Synthesize and list multi-member linked households with shared dwelling, car, and OECD-equivalised income.
+         */
+        get: operations["linked_households_api_v2_populations__population_id__linked_households_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/validation/accuracy": {
         parameters: {
             query?: never;
@@ -842,6 +882,66 @@ export interface paths {
         get: operations["sample_api_v2_samples__sample_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/personas/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Personas Schema
+         * @description Return the 84-parameter, 4-layer Turkish Master Persona catalog and scenario domain presets.
+         */
+        get: operations["personas_schema_api_v2_personas_schema_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/personas/copula-diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Personas Copula Diagnostics
+         * @description Return WVS Wave 7 Türkiye 6x6 Gaussian copula rank-correlation matrix, Cholesky PSD check, and recovery MAE.
+         */
+        get: operations["personas_copula_diagnostics_api_v2_personas_copula_diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v2/personas/budget-shock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Personas Budget Shock
+         * @description Compute deterministic TRY/month personal budget-shock ledger for one persona under policy parameters.
+         */
+        post: operations["personas_budget_shock_api_v2_personas_budget_shock_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2164,6 +2264,29 @@ export interface components {
             /** Note */
             note: string;
         };
+        /** BudgetShockRequest */
+        BudgetShockRequest: {
+            /** Population Id */
+            population_id: string;
+            /** Synthetic Id */
+            synthetic_id: string;
+            /** Category */
+            category?: string | null;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Parameters */
+            parameters?: {
+                [key: string]: string | number | null;
+            }[];
+        };
         /** BuildCapability */
         BuildCapability: {
             /** Build Id */
@@ -2340,7 +2463,7 @@ export interface components {
              * @default offline
              * @enum {string}
              */
-            method_b_mode: "offline" | "llm";
+            method_b_mode: "offline" | "llm" | "qlora";
             /**
              * Method B Count
              * @default 10
@@ -3553,6 +3676,17 @@ export interface components {
              * @default false
              */
             include_socioeconomic: boolean;
+            /**
+             * Master Domain
+             * @description Opt-in 4-layer (84-parameter) master persona enrichment filtered to a scenario domain.
+             */
+            master_domain?: string | null;
+            /**
+             * Include Budget Ledger
+             * @description Pre-compute deterministic TRY/month personal budget-shock ledger in Python before prompting.
+             * @default false
+             */
+            include_budget_ledger: boolean;
         };
         /** PersonaSnapshot */
         PersonaSnapshot: {
@@ -3867,6 +4001,20 @@ export interface components {
             household_types?: string[] | null;
             /** Urbanicities */
             urbanicities?: string[] | null;
+            /** District Names */
+            district_names?: string[] | null;
+            /** Ses Tiers */
+            ses_tiers?: string[] | null;
+            /** Income Quintiles */
+            income_quintiles?: string[] | null;
+            /** Dwelling Tenures */
+            dwelling_tenures?: string[] | null;
+            /** Car Ownerships */
+            car_ownerships?: string[] | null;
+            /** Primary Commute Modes */
+            primary_commute_modes?: string[] | null;
+            /** Student Statuses */
+            student_statuses?: string[] | null;
             /**
              * Adult Only
              * @description Only records aged 18 or over
@@ -5244,7 +5392,7 @@ export interface components {
              * @default crn
              * @enum {string}
              */
-            execution_mode: "crn" | "llm";
+            execution_mode: "crn" | "llm" | "local_qlora";
             /**
              * Llm Sample Size
              * @default 15
@@ -5321,7 +5469,7 @@ export interface components {
              * @default crn
              * @enum {string}
              */
-            execution_mode: "crn" | "llm";
+            execution_mode: "crn" | "llm" | "local_qlora";
             /**
              * Llm Sample Size
              * @default 15
@@ -7727,6 +7875,38 @@ export interface operations {
             };
         };
     };
+    ankara_districts_api_v2_geography_ankara_districts_get: {
+        parameters: {
+            query?: {
+                reference_year?: number;
+                population_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     capabilities_api_v2_capabilities_get: {
         parameters: {
             query?: never;
@@ -7970,6 +8150,13 @@ export interface operations {
                 household_size_classes?: string[] | null;
                 household_types?: string[] | null;
                 urbanicities?: string[] | null;
+                district_names?: string[] | null;
+                ses_tiers?: string[] | null;
+                income_quintiles?: string[] | null;
+                dwelling_tenures?: string[] | null;
+                car_ownerships?: string[] | null;
+                primary_commute_modes?: string[] | null;
+                student_statuses?: string[] | null;
                 adult_only?: boolean;
             };
             header?: never;
@@ -8018,6 +8205,13 @@ export interface operations {
                 household_size_classes?: string[] | null;
                 household_types?: string[] | null;
                 urbanicities?: string[] | null;
+                district_names?: string[] | null;
+                ses_tiers?: string[] | null;
+                income_quintiles?: string[] | null;
+                dwelling_tenures?: string[] | null;
+                car_ownerships?: string[] | null;
+                primary_commute_modes?: string[] | null;
+                student_statuses?: string[] | null;
                 adult_only?: boolean;
             };
             header?: never;
@@ -8057,6 +8251,40 @@ export interface operations {
             path: {
                 population_id: string;
                 synthetic_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    linked_households_api_v2_populations__population_id__linked_households_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                population_id: string;
             };
             cookie?: never;
         };
@@ -8331,6 +8559,79 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    personas_schema_api_v2_personas_schema_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    personas_copula_diagnostics_api_v2_personas_copula_diagnostics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    personas_budget_shock_api_v2_personas_budget_shock_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetShockRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

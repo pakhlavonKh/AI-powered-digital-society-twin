@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from scenarios.university_llm import check_university_llm_availability, resolve_university_llm_client_spec
 from societytwin.candidates.academic_v2 import AcademicConfig, enrich as enrich_academic
 from societytwin.candidates.compatibility_v2 import SERIALIZED_V2_ROW_SCHEMA_VERSION, to_placement
-from societytwin.candidates.contracts_v2 import CandidateV2, CohortV2, PreferenceList
+from societytwin.candidates.contracts_v2 import CandidateV2, CohortV2, PreferenceChoice, PreferenceList
 from societytwin.candidates.demographics_v2 import FILES as EVIDENCE_FILES
 from societytwin.candidates.demographics_v2 import DemographicConfig, build_cohort
 from societytwin.candidates.economic_v2 import EconomicConfig, enrich_economics
@@ -39,6 +39,7 @@ from societytwin.candidates.method_b_v2 import shortlist as build_method_b_short
 from societytwin.common import canonical_hash, new_id, utc_now
 from societytwin.errors import invalid, not_found, unavailable
 from societytwin.national.rng import MAX_SEED
+from societytwin.national.runner import list_trained_local_qlora_adapters, resolve_local_qlora_spec
 
 if TYPE_CHECKING:
     from societytwin.national.service import NationalService
@@ -142,7 +143,7 @@ class CandidateV2RunRequest(BaseModel):
     additional_grant: float | None = Field(default=None, ge=0.0, le=5_000_000.0)
     response_mode: Literal["circumstances_only", "behavioral_response"] | None = None
     run_method_b: bool = False
-    method_b_mode: Literal["offline", "llm"] = "offline"
+    method_b_mode: Literal["offline", "llm", "qlora"] = "offline"
     method_b_count: int = Field(default=10, ge=1, le=25)
     method_b_shortlist_size: int = Field(default=30, ge=5, le=100)
     method_b_model: str | None = Field(default=None, max_length=128)
@@ -287,6 +288,8 @@ def get_v2_pipeline_status(service: NationalService) -> dict[str, Any]:
         live_execution_enabled=bool(service.settings.live_execution_enabled),
         model=None,
     )
+    qlora_adapters = list_trained_local_qlora_adapters(Path(service.settings.state_dir))
+    _, _, _, qlora_reason = resolve_local_qlora_spec(Path(service.settings.state_dir))
     reasons = [*ev_reasons]
     if reg_reason:
         reasons.append(reg_reason)
@@ -310,6 +313,11 @@ def get_v2_pipeline_status(service: NationalService) -> dict[str, Any]:
         "method_b_llm": {
             "available": llm_ok,
             "reasons": [llm_reason] if llm_reason else [],
+        },
+        "method_b_qlora": {
+            "available": bool(qlora_adapters) and qlora_reason is None,
+            "adapters": qlora_adapters,
+            "reasons": [qlora_reason] if qlora_reason else [],
         },
         "presets": {
             "academic": list(("correlated", "independent")),
@@ -521,6 +529,186 @@ def _run_method_b_live_llm(
     return envelopes, rows, meta
 
 
+def _run_method_b_local_qlora(
+    *,
+    candidates: tuple[CandidateV2, ...],
+    programs: list[dict[str, Any]],
+    scenario: Scenario,
+    snapshot_id: str,
+    shortlist_size: int,
+    seed: int,
+    state_dir: Path,
+    model: str | None,
+) -> tuple[list[PreferenceList], list[dict[str, Any]], dict[str, Any]]:
+    from societytwin.training.corpus import GroundingCorpusRecord
+    from societytwin.training.qlora_inference import LocalQLoRAChoiceScorer
+
+    adapter_dir, base_model, temperature, error = resolve_local_qlora_spec(state_dir, model)
+    if error or adapter_dir is None:
+        raise ValueError(error or "Local QLoRA adapter is unavailable.")
+
+    contexts: dict[str, dict[str, Any]] = {}
+    remaining: dict[str, list[dict[str, Any]]] = {}
+    ranked: dict[str, list[str]] = {}
+    scoring_steps: Counter[str] = Counter()
+    for candidate in candidates:
+        shared, shortlist, shortlist_id = build_method_b_shortlist(
+            candidate,
+            programs,
+            scenario,
+            size=shortlist_size,
+            seed=seed,
+        )
+        _, rendered_user = render_method_b_prompt(candidate, shared, shortlist, shortlist_id)
+        contexts[candidate.candidate_id] = {
+            "candidate": candidate,
+            "shared": shared,
+            "shortlist": shortlist,
+            "shortlist_id": shortlist_id,
+            "prompt_payload": json.loads(rendered_user),
+        }
+        remaining[candidate.candidate_id] = list(shortlist)
+        ranked[candidate.candidate_id] = []
+
+    started = time.perf_counter()
+    system_prompt = (
+        "You are a synthetic university applicant. Choose the most preferred program from the supplied "
+        "remaining options, using only the provided candidate and program information. Return one choice ID "
+        "from the list. Do not invent programs or infer unavailable facts."
+    )
+    with LocalQLoRAChoiceScorer(
+        adapter_dir=adapter_dir,
+        base_model=base_model,
+        temperature=temperature,
+    ) as scorer:
+        for rank_position in range(24):
+            records: list[GroundingCorpusRecord] = []
+            record_contexts: list[tuple[str, dict[str, dict[str, Any]]]] = []
+            for candidate in candidates:
+                candidate_id = candidate.candidate_id
+                options = remaining[candidate_id]
+                if len(ranked[candidate_id]) >= 24 or len(options) < 2:
+                    continue
+                option_map = {
+                    f"choice_{idx + 1:03d}": program
+                    for idx, program in enumerate(options)
+                }
+                context = contexts[candidate_id]
+                prompt_payload = dict(context["prompt_payload"])
+                prompt_payload["ranking_state"] = {
+                    "rank_position": rank_position + 1,
+                    "already_ranked_program_codes": ranked[candidate_id],
+                    "remaining_options": [
+                        {"choice_id": choice_id, "alternative": program}
+                        for choice_id, program in option_map.items()
+                    ],
+                    "instruction": "Select the single most-preferred choice_id among remaining_options.",
+                }
+                prompt_payload["schema"] = {
+                    "choice": "one choice_id from ranking_state.remaining_options",
+                }
+                option_ids = list(option_map)
+                records.append(
+                    GroundingCorpusRecord(
+                        record_id=f"{candidate_id}:rank:{rank_position + 1}",
+                        domain="university_program_preference",
+                        source_year=2026,
+                        temporal_cutoff_year=2026,
+                        province_code="00",
+                        province_name="Unknown",
+                        stratum_id=f"university:{candidate_id}",
+                        system_prompt=system_prompt,
+                        user_prompt=json.dumps(prompt_payload, ensure_ascii=False, sort_keys=True),
+                        district_ablated_prompt=json.dumps(prompt_payload, ensure_ascii=False, sort_keys=True),
+                        option_ids=option_ids,
+                        empirical_option_probs=[1.0 / len(option_ids)] * len(option_ids),
+                        target_choice=option_ids[0],
+                        target_confidence=0.5,
+                        uncertainty_reason="Uncalibrated local QLoRA preference ranking.",
+                        rationale="Ranking inferred from finite-choice option scores.",
+                        is_abstention_example=False,
+                        provenance={"synthetic": True, "method": "local_qlora_iterative"},
+                        template_family="university_method_b_qlora_v1",
+                    )
+                )
+                record_contexts.append((candidate_id, option_map))
+
+            if not records:
+                break
+            probabilities = scorer.score(records)
+            for (candidate_id, option_map), option_probs in zip(record_contexts, probabilities):
+                chosen_id = min(
+                    option_map,
+                    key=lambda key: (
+                        -option_probs[key],
+                        option_map[key]["program"]["program_code"],
+                    ),
+                )
+                chosen_program = option_map[chosen_id]
+                ranked[candidate_id].append(chosen_program["program"]["program_code"])
+                remaining[candidate_id].remove(chosen_program)
+                scoring_steps[candidate_id] += 1
+
+        for candidate in candidates:
+            candidate_id = candidate.candidate_id
+            if len(ranked[candidate_id]) < 24 and len(remaining[candidate_id]) == 1:
+                ranked[candidate_id].append(remaining[candidate_id][0]["program"]["program_code"])
+
+    envelopes: list[PreferenceList] = []
+    rows: list[dict[str, Any]] = []
+    for candidate in candidates:
+        candidate_id = candidate.candidate_id
+        shortlist = contexts[candidate_id]["shortlist"]
+        choices = tuple(
+            PreferenceChoice(program_code=program_code, position=position)
+            for position, program_code in enumerate(ranked[candidate_id], start=1)
+        )
+        status = "generated" if choices else "no_feasible_alternatives"
+        envelopes.append(
+            PreferenceList(
+                cohort_id=candidate.cohort_id,
+                candidate_id=candidate_id,
+                snapshot_id=snapshot_id,
+                decision_cycle=2026,
+                method="method-b-local-qlora",
+                method_version="university-qlora-iterative-v1",
+                configuration_ref="university-decision-v1",
+                scenario_ref=scenario.scenario_ref,
+                status=status,
+                choices=choices,
+                diagnostics=(
+                    "Ordered by iterative local QLoRA Prefix-Trie option probabilities; "
+                    "not calibrated for applicant preference and no rationale was generated.",
+                ),
+            )
+        )
+        rows.append(
+            {
+                "candidate_id": candidate_id,
+                "status": status,
+                "shortlist_size": len(shortlist),
+                "shortlist_id": contexts[candidate_id]["shortlist_id"],
+                "model_called": scoring_steps[candidate_id] > 0,
+                "choice_scoring_steps": scoring_steps[candidate_id],
+                "ranked_count": len(choices),
+                "error": None,
+            }
+        )
+
+    total_steps = sum(scoring_steps.values())
+    return envelopes, rows, {
+        "transport": "local_qlora_iterative",
+        "provider": "local",
+        "model": model or f"qlora/{adapter_dir.parent.name}",
+        "actual_model_calls": total_steps,
+        "requested": len(candidates),
+        "completed": len(candidates),
+        "failed": 0,
+        "usage": {"input_tokens": None, "output_tokens": None, "total_tokens": None},
+        "elapsed_seconds": round(time.perf_counter() - started, 2),
+    }
+
+
 def _serialize_candidate_row(
     cand: CandidateV2,
     pref_a: PreferenceList,
@@ -684,6 +872,13 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
                 "candidate_v2_llm_unavailable",
                 llm_reason or "Live LLM execution is unavailable for Method B.",
             )
+    elif req.run_method_b and req.method_b_mode == "qlora":
+        _, _, _, qlora_reason = resolve_local_qlora_spec(
+            Path(service.settings.state_dir),
+            req.method_b_model,
+        )
+        if qlora_reason:
+            raise unavailable("candidate_v2_qlora_unavailable", qlora_reason)
 
     # Validate stage configs
     try:
@@ -843,7 +1038,7 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
                 "completed": len(b_cands),
                 "failed": 0,
             }
-        else:
+        elif req.method_b_mode == "llm":
             b_envelopes, b_rows, b_meta = _run_method_b_live_llm(
                 candidates=b_cands,
                 programs=b_catalog,
@@ -859,6 +1054,20 @@ def run_v2_pipeline_workbench(service: NationalService, req: CandidateV2RunReque
                     "candidate_v2_llm_failed",
                     first_err or "All Method B Live LLM evaluations failed.",
                 )
+        else:
+            try:
+                b_envelopes, b_rows, b_meta = _run_method_b_local_qlora(
+                    candidates=b_cands,
+                    programs=b_catalog,
+                    scenario=scenario,
+                    snapshot_id=snapshot_id,
+                    shortlist_size=req.method_b_shortlist_size,
+                    seed=req.seed,
+                    state_dir=Path(service.settings.state_dir),
+                    model=req.method_b_model,
+                )
+            except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                raise unavailable("candidate_v2_qlora_failed", str(exc)) from exc
 
         b_vs_a = compare_pairs(prefs_a[: len(b_cands)], b_envelopes)
         for cand, env_b, row_meta in zip(b_cands, b_envelopes, b_rows):

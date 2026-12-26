@@ -104,11 +104,13 @@ export function CandidateV2Studio() {
 
   // Method B controls
   const [runMethodB, setRunMethodB] = useState(false);
-  const [methodBMode, setMethodBMode] = useState<"offline" | "llm">("offline");
+  const [methodBMode, setMethodBMode] = useState<"offline" | "llm" | "qlora">("offline");
   const [methodBCount, setMethodBCount] = useState(10);
   const [methodBShortlist, setMethodBShortlist] = useState(30);
   const [methodBModel, setMethodBModel] = useState("openai/gpt-4o-mini");
+  const [methodBQLoRAAdapter, setMethodBQLoRAAdapter] = useState("");
   const modelTouched = useRef(false);
+  const qloraAdapterTouched = useRef(false);
 
   // Explorer filters
   const [candSearch, setCandSearch] = useState("");
@@ -203,6 +205,17 @@ export function CandidateV2Studio() {
   const methodBLlmReason = status?.method_b_llm && !status.method_b_llm.available
     ? status.method_b_llm.reasons[0] ?? "Live LLM execution unavailable."
     : null;
+  const methodBQLoRAAdapters = status?.method_b_qlora?.adapters ?? [];
+  const methodBQLoRAAvailable = status?.method_b_qlora?.available ?? false;
+  const methodBQLoRAReason = methodBQLoRAAvailable
+    ? null
+    : status?.method_b_qlora?.reasons[0] ?? "No local QLoRA adapter is ready.";
+
+  useEffect(() => {
+    if (!qloraAdapterTouched.current && methodBQLoRAAdapters.length > 0) {
+      setMethodBQLoRAAdapter(methodBQLoRAAdapters[0]);
+    }
+  }, [methodBQLoRAAdapters]);
 
   async function executePipeline() {
     setRunning(true);
@@ -232,7 +245,11 @@ export function CandidateV2Studio() {
         method_b_mode: methodBMode,
         method_b_count: methodBCount,
         method_b_shortlist_size: methodBShortlist,
-        method_b_model: runMethodB && methodBMode === "llm" ? methodBModel.trim() || "openai/gpt-4o-mini" : null,
+        method_b_model: !runMethodB
+          ? null
+          : methodBMode === "llm"
+            ? methodBModel.trim() || "openai/gpt-4o-mini"
+            : methodBMode === "qlora" ? `qlora/${methodBQLoRAAdapter}` : null,
         snapshot_id: snapshotId || null,
       };
       const res = await v2<CandidateV2RunResponse>("/candidates-v2/runs", {
@@ -333,6 +350,9 @@ export function CandidateV2Studio() {
             )}
             <Badge tone={status?.method_b_llm.available ? "info" : "neutral"}>
               Method B LLM: {status?.method_b_llm.available ? "Ready" : "Offline stub only"}
+            </Badge>
+            <Badge tone={methodBQLoRAAvailable ? "info" : "neutral"}>
+              Method B QLoRA: {methodBQLoRAAvailable ? "Ready" : "Unavailable"}
             </Badge>
           </div>
         </div>
@@ -528,7 +548,7 @@ export function CandidateV2Studio() {
 
           <div className="panel stack" style={{ padding: 12, gap: 8 }}>
             <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-              <strong className="small">Stage 6 · Method B Shortlist &amp; LLM</strong>
+              <strong className="small">Stage 6 · Method B Shortlist &amp; Ranking</strong>
               <label className="row small" style={{ gap: 6, cursor: "pointer" }}>
                 <input
                   id="cv2-run-mb"
@@ -545,11 +565,18 @@ export function CandidateV2Studio() {
                 id="cv2-mb-mode"
                 disabled={!runMethodB}
                 value={methodBMode}
-                onChange={(e) => setMethodBMode(e.target.value as "offline" | "llm")}
+                onChange={(e) => setMethodBMode(e.target.value as "offline" | "llm" | "qlora")}
               >
                 <option value="offline">Offline Stub (0 real model calls)</option>
                 <option value="llm" disabled={methodBLlmReason !== null} title={methodBLlmReason ?? undefined}>
                   Live LLM Ranked Runtime{methodBLlmReason ? " — unavailable" : ""}
+                </option>
+                <option
+                  value="qlora"
+                  disabled={!methodBQLoRAAvailable}
+                  title={methodBQLoRAReason ?? undefined}
+                >
+                  Local QLoRA Iterative Ranking{methodBQLoRAAvailable ? "" : " — unavailable"}
                 </option>
               </select>
             </div>
@@ -582,6 +609,35 @@ export function CandidateV2Studio() {
                   }}
                 />
               </div>
+            ) : null}
+            {runMethodB && methodBMode === "qlora" ? (
+              <div className="row" style={{ gap: 6 }}>
+                <label htmlFor="cv2-mb-qlora-adapter" className="small muted">
+                  Trained adapter:
+                </label>
+                <select
+                  id="cv2-mb-qlora-adapter"
+                  className="small"
+                  value={methodBQLoRAAdapter}
+                  disabled={!methodBQLoRAAvailable}
+                  onChange={(e) => {
+                    qloraAdapterTouched.current = true;
+                    setMethodBQLoRAAdapter(e.target.value);
+                  }}
+                >
+                  {methodBQLoRAAdapters.map((adapter) => (
+                    <option key={adapter} value={adapter}>{adapter}</option>
+                  ))}
+                </select>
+                <span className="field-hint">
+                  Builds a ranked list through repeated finite-choice scoring; no rationale is generated.
+                </span>
+              </div>
+            ) : null}
+            {runMethodB && status?.method_b_qlora && !methodBQLoRAAvailable ? (
+              <p className="small muted" style={{ margin: 0 }}>
+                Local QLoRA unavailable: {methodBQLoRAReason}
+              </p>
             ) : null}
             <div className="row" style={{ gap: 8 }}>
               <div className="field" style={{ flex: 1 }}>
@@ -672,7 +728,9 @@ export function CandidateV2Studio() {
           </button>
           <span className="small muted">
             Runs Stages 1–5 deterministically (SHA-256 verified ÖSYM/MEB/YÖK evidence &rarr; 1,814 Ankara programs)
-            {runMethodB ? ` + Method B (${methodBMode === "llm" ? methodBModel : "offline stub"})` : ""}
+            {runMethodB
+              ? ` + Method B (${methodBMode === "llm" ? methodBModel : methodBMode === "qlora" ? methodBQLoRAAdapter : "offline stub"})`
+              : ""}
           </span>
         </div>
       </section>
@@ -1018,8 +1076,14 @@ export function CandidateV2Studio() {
                   <div className="tiles">
                     <StatTile
                       label="Method B Transport"
-                      value={activeRun.summary.method_b.transport === "live_llm_api" ? "Live LLM" : "Offline Stub"}
-                      sub={`Actual model calls: ${activeRun.summary.method_b.actual_model_calls}${activeRun.summary.method_b.model ? ` · ${activeRun.summary.method_b.model}` : ""}`}
+                      value={
+                        activeRun.summary.method_b.transport === "live_llm_api"
+                          ? "Live LLM"
+                          : activeRun.summary.method_b.transport === "local_qlora_iterative"
+                            ? "Local QLoRA"
+                            : "Offline Stub"
+                      }
+                      sub={`${activeRun.summary.method_b.transport === "local_qlora_iterative" ? "Choice-scoring steps" : "Actual model calls"}: ${activeRun.summary.method_b.actual_model_calls}${activeRun.summary.method_b.model ? ` · ${activeRun.summary.method_b.model}` : ""}`}
                     />
                     <StatTile
                       label="Shortlist 1st-Choice Retained"
@@ -1053,7 +1117,7 @@ export function CandidateV2Studio() {
                 </>
               ) : (
                 <Notice tone="info" title="Method B was not enabled for this run">
-                  Check <strong>Enable</strong> under Stage 6 (Offline Stub or Live LLM Ranked Runtime) and re-run to compare
+                  Check <strong>Enable</strong> under Stage 6 (Offline Stub, Live LLM, or Local QLoRA) and re-run to compare
                   independent shortlist retention and ranked lists against Method A.
                 </Notice>
               )}

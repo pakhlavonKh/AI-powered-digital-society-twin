@@ -135,6 +135,8 @@ class CanonicalPersona(BaseModel):
     original_record_hash: str = Field(min_length=8, max_length=128)
     analysis_weight: float = Field(default=1.0, gt=0.0)
     unmapped_fields: dict[str, Any] = Field(default_factory=dict)
+    master_schema_version: str | None = None
+    master_values: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_missing_consistency(self) -> CanonicalPersona:
@@ -144,7 +146,13 @@ class CanonicalPersona(BaseModel):
     def get_attribute_value(self, field_name: str) -> Any:
         for group in (self.demographics, self.socioeconomics, self.behavioral_traits):
             if hasattr(group, field_name):
-                return getattr(group, field_name)
+                val = getattr(group, field_name)
+                if val is not None:
+                    return val
+        if field_name in self.master_values:
+            val = self.master_values[field_name]
+            if val not in (None, "not_applicable"):
+                return val
         return None
 
     def flat_agent_attributes(self) -> dict[str, Any]:
@@ -154,6 +162,9 @@ class CanonicalPersona(BaseModel):
             "cohort_id": self.cohort_id,
             "cohort_type": self.cohort_type,
         }
+        for mk, mv in self.master_values.items():
+            if mv is not None and mv != "not_applicable":
+                out[mk] = mv
         for key in _DIRECT_DEMOGRAPHIC_KEYS + _DIRECT_SOCIOECONOMIC_KEYS + _DIRECT_BEHAVIORAL_KEYS:
             val = self.get_attribute_value(key)
             if val is not None:
@@ -326,6 +337,93 @@ def from_societytwin_persona(
         missing_attributes=missing,
         original_record_hash=raw_payload_hash,
         analysis_weight=weight,
+    )
+
+
+def from_master_enriched_persona(
+    persona: Mapping[str, Any],
+    master_profile: Mapping[str, Any],
+    *,
+    raw_record: Mapping[str, Any] | None = None,
+    cohort_id: str = "tr_synthetic_master_v1",
+    cohort_type: CohortKind = "TR_SYNTHETIC",
+    dataset_name: str = "societytwin_tuik_master_84",
+    dataset_version: str = "1.0",
+    license_info: str = "TÜİK Research Aggregate Derivative",
+) -> CanonicalPersona:
+    """Build a full 84-parameter ``CanonicalPersona`` from ``build_persona`` + ``enrich_master_persona``."""
+    mvals = dict(master_profile.get("values") or {})
+    base = from_societytwin_persona(
+        persona,
+        raw_record={**dict(raw_record or {}), "district_code": mvals.get("district_name") or (raw_record or {}).get("district_code")},
+        enriched={
+            "income_quintile": mvals.get("income_quintile"),
+            "income_band": mvals.get("income_band"),
+            "estimated_monthly_disposable_income_try": mvals.get("estimated_monthly_disposable_income_try"),
+            "car_ownership": mvals.get("car_ownership"),
+            "concession_eligibility": mvals.get("concession_eligibility"),
+        },
+        cohort_id=cohort_id,
+        cohort_type=cohort_type,
+        dataset_name=dataset_name,
+        dataset_version=dataset_version,
+        license_info=license_info,
+    )
+    meta = dict(base.attribute_metadata)
+    missing_set = set(base.missing_attributes)
+    ps = mvals.get("price_sensitivity")
+    btraits = PersonaBehavioralTraits(
+        price_sensitivity=float(ps) if isinstance(ps, (int, float)) else None,
+    )
+    if btraits.price_sensitivity is not None:
+        missing_set.discard("price_sensitivity")
+        meta["price_sensitivity"] = AttributeProvenance(
+            value_status="inferred",
+            source_reference="derived_from_income_strain_hh_size",
+            transformation="monotonic_income_strain_index",
+        )
+    if base.socioeconomics.employment is None and mvals.get("labour_status") not in (None, "not_applicable"):
+        base_soc = base.socioeconomics.model_copy(update={"employment": str(mvals["labour_status"])})
+        missing_set.discard("employment")
+    else:
+        base_soc = base.socioeconomics
+    if base.socioeconomics.household_type is None and mvals.get("household_type") not in (None, "not_applicable"):
+        base_soc = base_soc.model_copy(update={"household_type": str(mvals["household_type"])})
+        missing_set.discard("household_type")
+
+    for attr_entry in master_profile.get("attributes") or []:
+        if not isinstance(attr_entry, Mapping):
+            continue
+        fname = str(attr_entry.get("field") or "")
+        if not fname or fname in meta:
+            continue
+        st_raw = str(attr_entry.get("status") or "")
+        ev_info = dict(attr_entry.get("evidence") or {})
+        ev_code = str(ev_info.get("evidence") or "")
+        if st_raw in ("unavailable", "not_applicable"):
+            v_status: AttributeStatus = "unavailable"
+            missing_set.add(fname)
+        elif ev_code == "DIRECT_SOURCE":
+            v_status = "observed"
+        elif ev_code in ("CONDITIONAL_SOURCE", "RULE_CONSTRAINED"):
+            v_status = "synthetic"
+        else:
+            v_status = "inferred"
+        meta[fname] = AttributeProvenance(
+            value_status=v_status,
+            source_reference=str(ev_info.get("dataset") or "master_persona"),
+            transformation=ev_code or "master_enrichment",
+        )
+
+    return base.model_copy(
+        update={
+            "socioeconomics": base_soc,
+            "behavioral_traits": btraits,
+            "attribute_metadata": meta,
+            "missing_attributes": sorted(missing_set),
+            "master_schema_version": str(master_profile.get("schema_version") or "tr-master-persona-1.0"),
+            "master_values": mvals,
+        }
     )
 
 

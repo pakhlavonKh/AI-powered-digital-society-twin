@@ -389,3 +389,176 @@ def run_llm_applicant_panel(
             for r in agent_rows
         ],
     }
+
+
+def run_local_qlora_applicant_panel(
+    *,
+    query_spec: UniversityQuerySpec,
+    candidates: list[CandidateRecord],
+    programs: list[ProgramOffering],
+    target_program_ids: set[str],
+    intervention: UniversityPolicyIntervention,
+    adapter_dir: str,
+    base_model: str,
+    temperature: float,
+    sample_size: int = 15,
+    seed: int = 42,
+    max_agents_per_run: int = 200,
+    model: str,
+) -> dict[str, Any]:
+    """Score baseline/policy applicant actions locally without generated text."""
+    from societytwin.training.corpus import GroundingCorpusRecord
+    from societytwin.training.qlora_inference import LocalQLoRAChoiceScorer
+
+    started = time.perf_counter()
+    effective_sample = max(1, min(sample_size, max_agents_per_run, len(candidates)))
+    target_programs = [p for p in programs if p.program_id in target_program_ids] or programs
+    rival_programs = [p for p in programs if p.program_id not in target_program_ids]
+    sampled = select_llm_sample_candidates(candidates, target_programs, sample_size=effective_sample, seed=seed)
+
+    is_retention = query_spec.simulation_mode in ("retention", "both") or query_spec.intent == "retention_impact"
+    mode = "retention" if is_retention else "placement"
+    allowed_actions = RETENTION_ACTIONS if is_retention else PLACEMENT_ACTIONS
+    positive_set = TARGET_POSITIVE_RETENTION if is_retention else TARGET_POSITIVE_PLACEMENT
+    target_label = query_spec.focus_university_name or (
+        target_programs[0].university_name if target_programs else "Target University"
+    )
+    policy_levers = intervention.model_dump(mode="json", exclude_none=True)
+    records: list[GroundingCorpusRecord] = []
+    record_contexts: list[tuple[CandidateRecord, str, str | None, str | None, str | None]] = []
+
+    for candidate in sampled:
+        primary_st = next((st for st in ("SAY", "EA", "SÖZ", "DİL", "TYT") if candidate.scores.get(st) is not None), None)
+        primary_score = candidate.scores.get(primary_st) if primary_st else None
+        context = _summarize_target_for_candidate(candidate, target_programs, rival_programs, intervention)
+        applicant = {
+            "candidate_id": candidate.candidate_id,
+            "province_code": candidate.province_code,
+            "age": candidate.age,
+            "income_band": candidate.income_band,
+            "liquid_budget_try": candidate.liquid_budget,
+            "max_affordable_tuition_try": candidate.max_affordable_tuition,
+            "need_aid_grant_try": candidate.need_aid_grant,
+            "scores": candidate.scores,
+        }
+        for phase in ("baseline", "policy"):
+            payload = {
+                "question": query_spec.original_prompt,
+                "mode": mode,
+                "phase": phase,
+                "target_university_name": target_label,
+                "policy_levers": policy_levers,
+                "applicant": applicant,
+                "options_summary": context,
+                "instruction": (
+                    f"Choose exactly one {phase} action from the allowed option IDs. "
+                    "Return only the JSON choice field; do not generate rationale."
+                ),
+            }
+            records.append(
+                GroundingCorpusRecord(
+                    record_id=f"{candidate.candidate_id}:{phase}",
+                    domain=f"university_{mode}_action",
+                    source_year=2026,
+                    temporal_cutoff_year=2026,
+                    province_code=candidate.province_code or "00",
+                    province_name="Unknown",
+                    stratum_id=f"university:{candidate.candidate_id}",
+                    system_prompt=(
+                        "You are scoring a finite choice for a synthetic university applicant. "
+                        f"Choose only one allowed action from {list(allowed_actions)}. "
+                        'Return JSON with a single "choice" field and no prose.'
+                    ),
+                    user_prompt=json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    district_ablated_prompt=json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                    option_ids=list(allowed_actions),
+                    empirical_option_probs=[1.0 / len(allowed_actions)] * len(allowed_actions),
+                    target_choice=allowed_actions[0],
+                    target_confidence=0.5,
+                    uncertainty_reason="Uncalibrated local QLoRA university action score.",
+                    rationale="No generated rationale in local QLoRA discrete-choice mode.",
+                    is_abstention_example=False,
+                    provenance={"synthetic": True, "phase": phase, "model": model},
+                    template_family="university_action_qlora_v1",
+                )
+            )
+            record_contexts.append((candidate, phase, primary_st, primary_score, target_label))
+
+    with LocalQLoRAChoiceScorer(
+        adapter_dir=adapter_dir,
+        base_model=base_model,
+        temperature=temperature,
+    ) as scorer:
+        probabilities = scorer.score(records) if records else []
+
+    results_by_candidate: dict[str, dict[str, Any]] = {}
+    for (candidate, phase, primary_st, primary_score, _), action_probs in zip(record_contexts, probabilities):
+        chosen = max(allowed_actions, key=lambda action: action_probs[action])
+        row = results_by_candidate.setdefault(
+            candidate.candidate_id,
+            {
+                "ok": True,
+                "candidate_id": candidate.candidate_id,
+                "province_code": candidate.province_code,
+                "income_band": candidate.income_band,
+                "liquid_budget": candidate.liquid_budget,
+                "max_affordable_tuition": candidate.max_affordable_tuition,
+                "primary_score_type": primary_st,
+                "primary_score": primary_score,
+                "baseline_action": None,
+                "policy_action": None,
+                "baseline_action_probability": None,
+                "policy_action_probability": None,
+                "chosen_program": None,
+                "confidence": None,
+                "rationale": None,
+                "error": None,
+                "input_tokens": None,
+                "output_tokens": None,
+            },
+        )
+        row[f"{phase}_action"] = chosen
+        row[f"{phase}_action_probability"] = round(float(action_probs[chosen]), 6)
+
+    agent_rows = list(results_by_candidate.values())
+    completed = agent_rows
+    baseline_counts = Counter(row["baseline_action"] for row in completed)
+    policy_counts = Counter(row["policy_action"] for row in completed)
+    base_positive = sum(1 for row in completed if row["baseline_action"] in positive_set)
+    policy_positive = sum(1 for row in completed if row["policy_action"] in positive_set)
+    return {
+        "enabled": True,
+        "mode": mode,
+        "provider": "local",
+        "model": model,
+        "transport": "local_qlora_choice_scoring",
+        "output_kind": "discrete_choices_without_generated_rationale",
+        "sample_size": len(sampled),
+        "completed_agents": len(completed),
+        "failed_agents": 0,
+        "actual_model_calls": len(records),
+        "allowed_actions": list(allowed_actions),
+        "baseline_counts": {action: baseline_counts.get(action, 0) for action in allowed_actions},
+        "policy_counts": {action: policy_counts.get(action, 0) for action in allowed_actions},
+        "target_support_baseline": base_positive,
+        "target_support_policy": policy_positive,
+        "target_support_delta": policy_positive - base_positive,
+        "switched_away_count": sum(
+            1 for row in completed
+            if row["baseline_action"] in positive_set and row["policy_action"] not in positive_set
+        ),
+        "newly_attracted_count": sum(
+            1 for row in completed
+            if row["baseline_action"] not in positive_set and row["policy_action"] in positive_set
+        ),
+        "usage": {
+            "input_tokens": None,
+            "output_tokens": None,
+            "total_tokens": None,
+            "elapsed_seconds": round(time.perf_counter() - started, 2),
+        },
+        "agents": [
+            {key: value for key, value in row.items() if key != "ok"}
+            for row in agent_rows
+        ],
+    }

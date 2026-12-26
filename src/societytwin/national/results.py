@@ -19,8 +19,12 @@ from societytwin.uncertainty.bootstrap import mrp_poststratify, rao_wu_bootstrap
 
 MIN_GROUP_PERSONAS = 10
 MIN_ADEQUATE_PERSONAS = 15
-GROUPABLE = ("province_code", "sex", "age_group", "marital_status", "education_level", "labour_status",
-             "household_size_class", "household_type", "urbanicity")
+GROUPABLE = (
+    "province_code", "sex", "age_group", "marital_status", "education_level", "labour_status",
+    "household_size_class", "household_type", "urbanicity",
+    "district_name", "ses_tier", "income_quintile", "dwelling_tenure", "car_ownership",
+    "primary_commute_mode", "student_status",
+)
 INFERENCE_NOTE = ("Descriptive results of a synthetic, persona-conditioned AI experiment. Shares estimate the cohort's eligible "
                   "synthetic population under this model and prompt; they are not predictions of real behaviour and do not "
                   "identify causal effects. Intervals reflect persona sampling only.")

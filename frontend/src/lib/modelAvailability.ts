@@ -7,6 +7,7 @@ export const MODEL_PRESETS = [
   "gemini/gemini-2.5-flash",
   "vllm/Qwen/Qwen3-4B",
   "ollama/qwen3:4b",
+  "ollama/llama3.2:1b",
 ];
 
 type ModelCapabilities = Pick<Capabilities, "provider_key_present" | "model_provider_configured">;

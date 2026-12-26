@@ -11,6 +11,7 @@ def main():
     render_persona_template,default_templates_dir=templating.render_persona_template,templating.default_templates_dir
     with tempfile.TemporaryDirectory(prefix='method-b-persona-') as tmp:
         path=Path(tmp)/'persona.yaml';path.write_text(yaml.safe_dump(job['persona'],allow_unicode=True,sort_keys=False),encoding='utf8')
+        path.with_name('manifest.json').write_text(json.dumps(job['manifest']), encoding='utf8')
         persona=load_persona(path)
         system=render_persona_template(default_templates_dir()/'persona_system.md.j2',persona)
         user=job['task']

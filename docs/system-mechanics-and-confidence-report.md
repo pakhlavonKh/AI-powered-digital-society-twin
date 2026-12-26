@@ -1,5 +1,7 @@
 # SocietyTwin: System Mechanics, Algorithms, "Predictions," and Confidence Level Report
 
+> **Superseded:** This report reflects an earlier repository state and contains outdated claims about model training and uncertainty methods. Use the current [Full System Flow, Experiments, Training, and Confidence report](system-overview-and-confidence-report.md) for the current implementation.
+
 > **Scope & Purpose:** This technical report explains how **SocietyTwin** works end-to-end as currently implemented in this repository, how it produces simulated/counterfactual outcomes, which mathematical and computational algorithms power each subsystem, what every "confidence" metric in the codebase actually measures, and whether any models were trained or calibrated. Every statement, parameter, and equation below is grounded directly in the current source code and documentation.
 
 ---
