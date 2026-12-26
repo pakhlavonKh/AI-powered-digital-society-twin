@@ -97,16 +97,18 @@ test("a cohort is saved, sampled with a seed, and its personas show visible and 
   await heading(page, "Persona Explorer");
   await expect(page.locator(".persona-card2")).toHaveCount(20);
   await expect(page.locator(".persona-card2").first()).toContainText("Adult");
-  await page.getByRole("link", { name: "View details" }).first().click();
+  await page.getByRole("link", { name: "View 84-param profile" }).first().click();
   await expect(page.getByText("This is a fictional synthetic resident generated from aggregate statistics.")).toBeVisible();
-  const visible = page.getByRole("region", { name: "Model-visible attributes" });
+  // The baseline record (model-visible vs hidden attributes) is in a collapsible panel since the 84-parameter profile.
+  await page.locator("summary", { hasText: "Core Population Record" }).click();
+  const visible = page.getByRole("region", { name: /model-visible attributes/i });
   await expect(visible).toContainText("Sex");
   await expect(page.getByText(/age: Hidden by default/)).toBeVisible();
 });
 
 test("the experiment builder compiles or loads a template and reviews a plan before confirmed stub run", async ({ page }) => {
   await page.goto("/experiments/new");
-  await expect(page.getByLabel("Execution Engine:")).toHaveValue("stub:fake");
+  await expect(page.getByLabel("Execution Engine:")).toHaveValue("pipeline");  // offline stub backend, relabelled "Deterministic Pipeline (No AI)"
   await page.getByRole("button", { name: /Customize Question & Templates/ }).click();
   await page.getByRole("button", { name: "Load Template" }).click();
   await expect(page.getByText(/Loaded template/)).toBeVisible();
@@ -171,7 +173,7 @@ test("validation and data sources report fit, coverage and missingness without s
 
 test("pipeline-test free-text experiments and /university scenario links work end-to-end", async ({ page }) => {
   await page.goto("/experiments/new");
-  await page.getByLabel("Execution Engine:").selectOption("stub:fake");
+  await page.getByLabel("Execution Engine:").selectOption("pipeline");
   await page.getByLabel("Policy simulation prompt").fill("In your own words explain how residents in Ankara react to bus fares");
   await page.getByRole("button", { name: "Compile & review plan" }).click();
   await expect(page.getByRole("heading", { name: "Reviewed execution plan" })).toBeVisible();
