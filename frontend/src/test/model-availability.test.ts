@@ -18,6 +18,10 @@ describe("configured live model presets", () => {
     expect(configuredModelPresets(modelCapabilities({ vllm: true, ollama: false }))).toEqual([
       "vllm/Qwen/Qwen3-4B",
     ]);
+    expect(configuredModelPresets(modelCapabilities({ ollama: true }))).toEqual([
+      "ollama/qwen3:4b",
+      "ollama/llama3.2:1b",
+    ]);
   });
 
   it("does not invent a default when no provider is configured", () => {

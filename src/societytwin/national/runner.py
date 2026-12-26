@@ -289,8 +289,6 @@ class LocalQLoRABackend:
         return f"Local Turkish QLoRA Prefix-Trie adapter ({ad_name} on {self.base_model}; zero external API cost)."
 
     def run(self, requests: list[CallRequest]) -> list[CallResult]:
-        import gc
-
         if not requests:
             return []
         if self.err or self.adapter_dir is None:
@@ -312,20 +310,9 @@ class LocalQLoRABackend:
                 for _ in requests
             ]
 
-        import torch
-        from peft import PeftModel
-
         from societytwin.training.corpus import GroundingCorpusRecord
-        from societytwin.training.qlora_trainer import (
-            QLoRATrainingConfig,
-            _prepare_qlora_model_and_tokenizer,
-            score_causal_lm_choices,
-        )
-        from societytwin.uncertainty.calibration import softmax
+        from societytwin.training.qlora_inference import LocalQLoRAChoiceScorer
 
-        t0 = time.perf_counter()
-        use_4bit = bool(torch.cuda.is_available())
-        cfg = QLoRATrainingConfig(base_model=self.base_model, load_in_4bit=use_4bit, max_seq_len=768)
         uniform = [1.0 / len(ids)] * len(ids)
         records = [
             GroundingCorpusRecord(
@@ -353,29 +340,18 @@ class LocalQLoRABackend:
             for r in requests
         ]
 
-        base_m, tok, _ = _prepare_qlora_model_and_tokenizer(cfg)
-        peft_m = PeftModel.from_pretrained(base_m, str(self.adapter_dir), local_files_only=True)
-        try:
-            scored = score_causal_lm_choices(
-                peft_m,
-                tok,
-                records,
-                max_seq_len=768,
-                enable_thinking=cfg.enable_thinking,
-            )
-        finally:
-            del peft_m, base_m
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-
-        per_lat = round(((time.perf_counter() - t0) * 1000.0) / max(1, len(requests)), 3)
+        t0 = time.perf_counter()
         eff_t = self.definition.model.temperature_scale or self.default_temp
-        raw_logits = scored["raw_logits"]
+        with LocalQLoRAChoiceScorer(
+            adapter_dir=self.adapter_dir,
+            base_model=self.base_model,
+            temperature=eff_t,
+        ) as scorer:
+            probabilities = scorer.score(records)
+        per_lat = round(((time.perf_counter() - t0) * 1000.0) / max(1, len(requests)), 3)
         out: list[CallResult] = []
-        for idx, r in enumerate(requests):
-            probs_arr = softmax(raw_logits[idx : idx + 1, : len(ids)], temperature=eff_t)[0].tolist()
-            probs_map = {oid: round(float(v), 6) for oid, v in zip(ids, probs_arr)}
+        for r, probs in zip(requests, probabilities):
+            probs_map = {oid: round(float(probs[oid]), 6) for oid in ids}
             if self.definition.model.temperature > 0.0:
                 digest = hashlib.sha256(
                     f"{r.key}\0{r.sample_index}\0{r.paraphrase_index}\0{self.definition.model.seed}".encode()

@@ -1,0 +1,59 @@
+scenario_id: residential_natural_gas_001
+version: "1.0.0"
+name: Ankara Winter Residential Natural Gas Tariff Adjustment
+description: >-
+  A hypothetical winter heating tariff adjustment for residential piped natural gas consumers in
+  {province_name}: the standard residential cubic-meter tariff changes by {increase_percentage}%
+  (from {baseline_fare} {currency} to {new_fare} {currency}) ahead of peak January heating demand.
+location:
+  province_code: "06"
+  province_name: Ankara
+  nuts2_code: TR51
+
+metadata:
+  hypothetical: true
+  source_note: >-
+    Anchored to Başkentgaz / BOTAŞ residential natural gas unit tariff benchmarks and MGM Ankara
+    January winter temperature normals (0.4 °C) with TÜİK provincial heating-fuel shares.
+  author: SocietyTwin Scenario Engine Module
+  reference_year: 2025
+
+policy:
+  category: utilities_heating
+  type: tariff_adjustment
+  parameters:
+    baseline_fare: 7.60
+    increase_percentage: 30.0
+    currency: TL/m3
+    fare_category: residential_heating
+    effective_date: "2025-11-01"
+    subsidized_exemptions_note: >-
+      Households heating with solid fuel or electric heaters have zero direct piped-gas tariff change;
+      social-assistance households may apply for seasonal Ministry winter heating support.
+
+target_population:
+  minimum_age: 18
+  maximum_age: null
+  province_codes:
+    - "06"
+  adult_only: true
+  required_attributes:
+    - age
+    - province_code
+    - sex
+
+questions:
+  - id: q1_heating_adaptation
+    text: "If residential piped natural gas tariffs in {province_name} rise by {increase_percentage}% (from {baseline_fare} to {new_fare} {currency}), how would your household primarily adapt this winter?"
+    type: single_choice
+    options:
+      - id: maintain_thermostat_comfort
+        label: "Maintain current indoor heating temperature and absorb the higher bill"
+      - id: lower_thermostat_or_heat_fewer_rooms
+        label: "Lower combi/central thermostat settings or heat fewer rooms during the day"
+      - id: cut_non_essential_household_spending
+        label: "Keep heating steady for children/elders and cut discretionary food/leisure spending"
+      - id: not_using_natural_gas_heating
+        label: "Unaffected directly (household does not use piped natural gas for primary heating)"
+    allow_other: false
+    ask_rationale: true

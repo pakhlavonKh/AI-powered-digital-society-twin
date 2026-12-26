@@ -1,0 +1,58 @@
+scenario_id: housing_rent_cap_001
+version: "1.0.0"
+name: Ankara Residential Lease Renewal Benchmark & Tenant Relief Policy
+description: >-
+  A hypothetical urban housing market scenario in {province_name} where annual residential lease
+  renewals reset upward by {increase_percentage}% (benchmark 2+1 apartment rent moving from
+  {baseline_fare} {currency} to {new_fare} {currency}) following the removal of statutory rent caps.
+location:
+  province_code: "06"
+  province_name: Ankara
+  nuts2_code: TR51
+
+metadata:
+  hypothetical: true
+  source_note: >-
+    Grounded in TÜİK Housing Stock & Tenure distributions (owner-occupied vs. tenant shares) and
+    12-month CPI lease-renewal ceiling dynamics in metropolitan Ankara districts.
+  author: SocietyTwin Scenario Engine Module
+  reference_year: 2025
+
+policy:
+  category: housing
+  type: lease_renewal_shock
+  parameters:
+    baseline_fare: 15000.0
+    increase_percentage: 45.0
+    currency: TL/mo
+    fare_category: private_residential_lease
+    effective_date: "2025-09-01"
+    subsidized_exemptions_note: >-
+      Owner-occupiers and rent-free family/lodging residents face zero direct rent outflow change.
+
+target_population:
+  minimum_age: 18
+  maximum_age: null
+  province_codes:
+    - "06"
+  adult_only: true
+  required_attributes:
+    - age
+    - province_code
+    - sex
+
+questions:
+  - id: q1_housing_response
+    text: "Under a {increase_percentage}% annual residential rent adjustment in {province_name} (benchmark lease rising from {baseline_fare} to {new_fare} {currency}), what is your household's most likely response?"
+    type: single_choice
+    options:
+      - id: renew_current_lease_and_cut_spending
+        label: "Renew current lease and compress non-housing household consumption"
+      - id: relocate_to_outer_district_or_smaller_unit
+        label: "Search for a lower-rent flat in an outer district or downsize dwelling rooms"
+      - id: share_dwelling_or_move_with_family
+        label: "Co-reside with family relatives or add housemates to split housing costs"
+      - id: owner_or_rent_free_unaffected
+        label: "No direct rent impact (owner-occupied or rent-free family dwelling)"
+    allow_other: false
+    ask_rationale: true

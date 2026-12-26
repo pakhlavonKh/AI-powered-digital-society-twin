@@ -5,9 +5,12 @@ const LISTS: [keyof Filters, string][] = [
   ["province_codes", "province"], ["age_groups", "age_group"], ["sexes", "sex"], ["marital_statuses", "marital"],
   ["education_levels", "education"], ["labour_statuses", "labour"], ["household_size_classes", "household_size"],
   ["household_types", "household_type"], ["urbanicities", "urbanicity"],
+  ["district_names", "district"], ["ses_tiers", "ses_tier"], ["income_quintiles", "income_quintile"],
+  ["dwelling_tenures", "dwelling_tenure"], ["car_ownerships", "car_ownership"],
+  ["primary_commute_modes", "primary_commute_mode"], ["student_statuses", "student_status"],
 ];
 
-export const FILTER_FIELDS: { key: keyof Filters; field: string; label: string }[] = [
+export const FILTER_FIELDS: { key: keyof Filters; field: string; label: string; enriched?: boolean }[] = [
   { key: "sexes", field: "sex", label: "Sex" },
   { key: "marital_statuses", field: "marital_status", label: "Marital status" },
   { key: "education_levels", field: "education_level", label: "Education" },
@@ -15,6 +18,13 @@ export const FILTER_FIELDS: { key: keyof Filters; field: string; label: string }
   { key: "household_size_classes", field: "household_size_class", label: "Household size" },
   { key: "household_types", field: "household_type", label: "Household type" },
   { key: "urbanicities", field: "urbanicity", label: "Settlement type" },
+  { key: "district_names", field: "district_name", label: "Ankara District (İlçe)", enriched: true },
+  { key: "ses_tiers", field: "ses_tier", label: "SES Tier (Master Layer 1)", enriched: true },
+  { key: "income_quintiles", field: "income_quintile", label: "Income Quintile (Master Layer 1)", enriched: true },
+  { key: "dwelling_tenures", field: "dwelling_tenure", label: "Dwelling Tenure (Master Layer 1)", enriched: true },
+  { key: "car_ownerships", field: "car_ownership", label: "Car Ownership (Master Layer 2)", enriched: true },
+  { key: "primary_commute_modes", field: "primary_commute_mode", label: "Primary Commute Mode (Master Layer 2)", enriched: true },
+  { key: "student_statuses", field: "student_status", label: "Student Enrollment (Master Layer 1)", enriched: true },
 ];
 
 export function filtersFromParams(params: URLSearchParams): Filters {

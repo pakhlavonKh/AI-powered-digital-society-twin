@@ -60,6 +60,13 @@ class PopulationFilter(BaseModel):
     household_size_classes: list[str] | None = Field(default=None, min_length=1)
     household_types: list[str] | None = Field(default=None, min_length=1)
     urbanicities: list[str] | None = Field(default=None, min_length=1)
+    district_names: list[str] | None = Field(default=None, min_length=1)
+    ses_tiers: list[str] | None = Field(default=None, min_length=1)
+    income_quintiles: list[str] | None = Field(default=None, min_length=1)
+    dwelling_tenures: list[str] | None = Field(default=None, min_length=1)
+    car_ownerships: list[str] | None = Field(default=None, min_length=1)
+    primary_commute_modes: list[str] | None = Field(default=None, min_length=1)
+    student_statuses: list[str] | None = Field(default=None, min_length=1)
     adult_only: bool = Field(default=False, description=f"Only records aged {ADULT_AGE} or over")
 
     @field_validator("province_codes")
@@ -91,6 +98,24 @@ class PopulationFilter(BaseModel):
         if bad:
             raise ValueError(f"unknown {attribute} values {bad}")
         return sorted(set(value))
+
+    @field_validator("district_names", "ses_tiers", "income_quintiles", "dwelling_tenures", "car_ownerships",
+                     "primary_commute_modes", "student_statuses")
+    @classmethod
+    def _enriched_categories(cls, value, info):
+        if value is None:
+            return value
+        from societytwin.enrichment.master_persona import ENRICHED_FILTER_VOCABULARIES
+
+        attribute = ENRICHED_FILTER_FIELDS[info.field_name]
+        allowed = {c["code"] for c in ENRICHED_FILTER_VOCABULARIES[attribute]["categories"]} | {UNAVAILABLE}
+        bad = [v for v in value if v not in allowed]
+        if bad:
+            raise ValueError(f"unknown {attribute} values {bad}")
+        return sorted(set(value))
+
+    def has_enriched_filters(self) -> bool:
+        return any(getattr(self, k) for k in ENRICHED_FILTER_FIELDS)
 
     def normalized(self) -> dict:
         return self.model_dump(exclude_none=True, exclude_defaults=True)
@@ -128,6 +153,15 @@ class PopulationFilter(BaseModel):
 FILTER_FIELDS = {"sexes": "sex", "marital_statuses": "marital_status", "education_levels": "education_level",
                  "labour_statuses": "labour_status", "household_size_classes": "household_size_class",
                  "household_types": "household_type", "urbanicities": "urbanicity"}
+ENRICHED_FILTER_FIELDS = {
+    "district_names": "district_name",
+    "ses_tiers": "ses_tier",
+    "income_quintiles": "income_quintile",
+    "dwelling_tenures": "dwelling_tenure",
+    "car_ownerships": "car_ownership",
+    "primary_commute_modes": "primary_commute_mode",
+    "student_statuses": "student_status",
+}
 
 
 @dataclass
@@ -136,13 +170,46 @@ class LoadedPopulation:
     table: pa.Table
     validation: dict | None
     directory: Path
+    _enriched_cache: dict[str, dict[str, str]] | None = None
 
     @property
     def population_id(self) -> str:
         return self.manifest["population_id"]
 
-    def filtered(self, spec: PopulationFilter) -> pa.Table:
-        return self.table.filter(spec.mask(self.table))
+    def enriched_tags_for_row(self, rec: dict, *, tuik_package_dir: Path | None = None, repo_root: Path | None = None) -> dict[str, str]:
+        if self._enriched_cache is None:
+            self._enriched_cache = {}
+        sid = str(rec["synthetic_id"])
+        cached = self._enriched_cache.get(sid)
+        if cached is not None:
+            return cached
+        from societytwin.enrichment.master_persona import extract_enriched_filter_tags
+
+        tags = extract_enriched_filter_tags(
+            rec,
+            tuik_package_dir=tuik_package_dir,
+            repo_root=repo_root,
+            reference_year=self.manifest["reference_year"],
+            seed=self.manifest["seed"],
+        )
+        self._enriched_cache[sid] = tags
+        return tags
+
+    def filtered(self, spec: PopulationFilter, *, tuik_package_dir: Path | None = None, repo_root: Path | None = None) -> pa.Table:
+        base = self.table.filter(spec.mask(self.table))
+        if not spec.has_enriched_filters() or base.num_rows == 0:
+            return base
+        rows = base.to_pylist()
+        active_checks = [
+            (col_name, set(getattr(spec, flt_key)))
+            for flt_key, col_name in ENRICHED_FILTER_FIELDS.items()
+            if getattr(spec, flt_key)
+        ]
+        keep: list[bool] = []
+        for row in rows:
+            tags = self.enriched_tags_for_row(row, tuik_package_dir=tuik_package_dir, repo_root=repo_root)
+            keep.append(all(tags.get(col) in wanted for col, wanted in active_checks))
+        return base.filter(pa.array(keep, type=pa.bool_()))
 
     def columns(self) -> dict[str, list]:
         return {name: self.table[name].to_pylist() for name in COLUMNS}

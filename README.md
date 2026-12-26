@@ -197,6 +197,7 @@ Details and justifications: [docs/architecture.md](docs/architecture.md).
 | [Research workbench](docs/research-workbench.md) | Local UI and API setup, configuration, the historical Ankara workbench, gated execution |
 | [University simulation UI](docs/university-simulation-ui.md) | University program, candidate, scenario, results and comparison dashboard on the registry and placement APIs (fixture demo optional) |
 | [Nationwide ÖSYM 2025 registry](docs/university-national-dataset.md) | Local-only national import, startup, simulation workflow, data-quality analysis, licensing limits |
+| [Full system flow and confidence report](docs/system-overview-and-confidence-report.md) | End-to-end data, candidate, university, experiment, training and uncertainty explanation; distinguishes measured evidence from assumptions |
 | [MatrAIx simulation experiment](experiments/matraix_simulation/README.md) | Setup and running of the Ankara proof-of-concept experiment |
 | [Experiment results](experiments/matraix_simulation/EXPERIMENT_RESULTS.md) | Results of the two-persona A/B run (gpt-4o) |
 

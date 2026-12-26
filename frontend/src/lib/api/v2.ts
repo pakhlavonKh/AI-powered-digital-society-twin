@@ -129,7 +129,62 @@ export type Persona = {
     reference_year: number; source_years: Record<string, number>; source_ids: string[] };
   population_weight: number;
 };
-export type RecordDetail = { record: RecordRow; persona: Persona; profile: Profile; evidence_levels: Record<string, string>; label: string };
+export type MasterPersonaLayer = "core" | "behavior" | "overlay" | "context";
+export type MasterPersonaAttribute = {
+  field: string; label: string; layer: MasterPersonaLayer; group: string; dtype: string; unit: string | null;
+  value: string | number | boolean | null; display: string;
+  status: "available" | "hidden" | "unavailable" | "not_applicable"; reason: string | null;
+  domains: string[];
+  evidence: { evidence: string; dataset?: string; source_year?: number | null; geo_level?: string };
+};
+export type MasterPersonaHighlights = {
+  district_or_settlement: string; ses_tier: string; income_quintile: string; household: string;
+  occupation_or_role: string; primary_commute: string; car_ownership: string; life_satisfaction: string;
+};
+export type MasterPersonaProfile = {
+  schema_version: string; synthetic_id: string; province_code: string; province_name: string; district_name: string | null;
+  total_parameters: number; populated_parameters: number;
+  layer_counts: Record<MasterPersonaLayer, number>;
+  layer_titles: Record<MasterPersonaLayer, string>;
+  domain_labels: Record<string, string>;
+  tuik_package_loaded: boolean;
+  values: Record<string, string | number | boolean | null>;
+  attributes: MasterPersonaAttribute[];
+  layers: Record<MasterPersonaLayer, MasterPersonaAttribute[]>;
+  expenditure_shares: {
+    food: number; housing_and_energy: number; transport: number; restaurant_and_hotel: number;
+    clothing: number; communication: number; recreation_and_other: number;
+  };
+  highlights: MasterPersonaHighlights;
+  domain_cards: Record<string, string>;
+};
+export type MasterPersonaSchemaCatalog = {
+  schema_version: string; total_parameters: number;
+  layer_counts: Record<MasterPersonaLayer, number>;
+  layer_titles: Record<MasterPersonaLayer, string>;
+  domain_labels: Record<string, string>;
+  domain_parameter_counts: Record<string, number>;
+  parameters: {
+    field: string; label: string; layer: MasterPersonaLayer; group: string; dtype: string;
+    unit: string | null; default_evidence: string; dataset: string; domains: string[];
+  }[];
+};
+export type LinkedHouseholdMember = {
+  synthetic_id: string; age: number; age_group: string; sex: string; marital_status: string;
+  household_role: string; labour_status: string; student_status: string;
+};
+export type LinkedHousehold = {
+  household_id: string; province_code: string; province_name: string; district_name: string | null;
+  household_type: string; household_size: number; adult_count: number; minor_count: number;
+  shared_dwelling_tenure: string; shared_dwelling_rooms: string;
+  shared_heating_system: string; shared_heating_fuel: string; shared_car_ownership: boolean;
+  pooled_monthly_income_try: number; oecd_equivalence_scale: number; equivalised_monthly_income_try: number;
+  members: LinkedHouseholdMember[];
+};
+export type RecordDetail = {
+  record: RecordRow; persona: Persona; master_persona?: MasterPersonaProfile;
+  linked_household?: LinkedHousehold | null; profile: Profile; evidence_levels: Record<string, string>; label: string;
+};
 
 export type ProvinceCoverage = {
   province_code: string; province_name: string; nuts3_code: string; nuts2_code: string; nuts1_code: string; nuts1_name: string;
@@ -138,6 +193,19 @@ export type ProvinceCoverage = {
 };
 export type Geography = { classification: string; provinces: ProvinceCoverage[]; controls_status: string;
   provinces_with_population_controls: number; province_count: number };
+
+export type AnkaraDistrictItem = {
+  district_name: string; lat: number; lon: number; svg_x: number; svg_y: number;
+  zone: "metropolitan_core" | "suburban_corridor" | "outer_rural";
+  total_population: number; urban_share_pct: number; ses_average_score: number;
+  ses_upper_ab_pct: number; ses_middle_c_pct: number; ses_lower_de_pct: number;
+  transit_corridors: string[]; synthetic_records: number; represented_population: number;
+};
+export type AnkaraDistrictsAtlas = {
+  schema_version: string; province_code: string; province_name: string; reference_year: number;
+  district_count: number; total_official_population: number; ses_min: number; ses_max: number;
+  districts: AnkaraDistrictItem[];
+};
 
 export type EnvironmentPoint = { period: string; year: number | null; value: number | null; value_status: string; observation_type: string };
 export type EnvironmentIndicator = { indicator_id: string; label: string; label_tr: string | null; unit: string; value: number | null;
@@ -156,7 +224,9 @@ export type Environment = {
 export type Filters = {
   province_codes?: string[]; age_min?: number; age_max?: number; age_groups?: string[]; sexes?: string[]; marital_statuses?: string[];
   education_levels?: string[]; labour_statuses?: string[]; household_size_classes?: string[]; household_types?: string[];
-  urbanicities?: string[]; adult_only?: boolean;
+  urbanicities?: string[]; district_names?: string[]; ses_tiers?: string[]; income_quintiles?: string[];
+  dwelling_tenures?: string[]; car_ownerships?: string[]; primary_commute_modes?: string[]; student_statuses?: string[];
+  adult_only?: boolean;
 };
 
 export type CohortSampleSummary = { sample_id: string; config: SampleConfig; selected: number; created_at: string };
@@ -176,8 +246,11 @@ export type Sample = {
 };
 export type SamplePersona = { persona_id: string; synthetic_id: string; province_code: string; province_name: string;
   model_visible: Record<string, string>; eligibility: Persona["eligibility"]; persona_card_sha256: string;
-  attributes: Record<string, string>; inclusion_probability: number; analysis_weight: number };
-export type SamplePersonas = { sample_id: string; population_id: string; total: number; offset: number; limit: number; items: SamplePersona[]; template_version: string };
+  attributes: Record<string, string>; master_highlights?: MasterPersonaHighlights;
+  master_populated_parameters?: number; master_total_parameters?: number;
+  inclusion_probability: number; analysis_weight: number };
+export type SamplePersonas = { sample_id: string; population_id: string; total: number; offset: number; limit: number; items: SamplePersona[]; template_version: string;
+  master_schema?: { schema_version: string; total_parameters: number; layer_counts: Record<MasterPersonaLayer, number>; domain_parameter_counts: Record<string, number> } };
 
 export type ExperimentDefinition = {
   title: string;
@@ -188,7 +261,7 @@ export type ExperimentDefinition = {
   environment: { province_code: string | null; context_indicators: string[] };
   cohort: { cohort_id: string; sample_size: number; sampling_method: string; seed: number; strata_field?: string | null };
   model: {
-    backend: "stub" | "matraix" | "native_async";
+    backend: "stub" | "matraix" | "native_async" | "local_qlora";
     transport: "fake" | "live";
     model?: string | null;
     temperature: number;
@@ -206,6 +279,8 @@ export type ExperimentDefinition = {
   persona?: {
     visible_fields?: string[] | null;
     include_socioeconomic?: boolean;
+    include_budget_ledger?: boolean;
+    master_domain?: "transit_mobility" | "housing_energy" | "economy_consumption" | "digital_economy" | "public_services_wellbeing" | "education_career" | "full_84" | null;
     field_selection?: {
       schema_version?: "persona-field-selection-1";
       allowlist: string[];
@@ -429,7 +504,7 @@ export type Overview = {
 export type Capabilities = {
   backends: Record<
     "stub" | "matraix_fake" | "matraix_live" | "native_async_fake" | "native_async_live" | "calibrated_logit" | "local_qlora",
-    { available: boolean; reasons: string[]; note?: string }
+    { available: boolean; reasons: string[]; note?: string; adapters?: string[] }
   >;
   university_llm?: { available: boolean; reasons: string[] };
   provider_key_present: Record<string, boolean>; model_provider_configured?: Record<string, boolean>;
@@ -868,7 +943,7 @@ export type SnapshotUniversityItem = {
   program_count: number;
 };
 
-export type UniversityExecutionMode = "crn" | "llm";
+export type UniversityExecutionMode = "crn" | "llm" | "local_qlora";
 
 export type UniversityQueryPlanResponse = {
   plan_hash: string;
@@ -979,6 +1054,7 @@ export type CandidateV2Status = {
     verification_status: string;
   }[];
   method_b_llm: { available: boolean; reasons: string[] };
+  method_b_qlora?: { available: boolean; reasons: string[]; adapters?: string[] };
   presets: {
     academic: string[];
     economic: string[];

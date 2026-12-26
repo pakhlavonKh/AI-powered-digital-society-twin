@@ -50,7 +50,7 @@ export function FilterPanel({ filters, onChange, provinces, caps, title = "Filte
           <input id="flt-amax" type="number" min={0} max={120} value={filters.age_max ?? ""} onChange={(e) => set({ age_max: e.target.value === "" ? undefined : Number(e.target.value) })} /></div>
       </div>
       <p className="field-hint" style={{ margin: 0 }}>Single-year age is assumed uniform within the observed five-year band (90+ is top-coded at 90).</p>
-      {FILTER_FIELDS.map(({ key, field, label }) => {
+      {FILTER_FIELDS.filter((f) => !f.enriched).map(({ key, field, label }) => {
         const vocab = caps?.vocabularies[field];
         if (!vocab) return null;
         const off = available !== undefined && !available.has(field);
@@ -68,6 +68,31 @@ export function FilterPanel({ filters, onChange, provinces, caps, title = "Filte
           </fieldset>
         );
       })}
+      <details open={FILTER_FIELDS.some((f) => f.enriched && ((filters[f.key] as string[] | undefined)?.length ?? 0) > 0)}>
+        <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.9rem" }}>
+          4-Layer Enriched Filters (District, SES, Income, Mobility)
+        </summary>
+        <div className="stack" style={{ marginTop: 8 }}>
+          {FILTER_FIELDS.filter((f) => f.enriched).map(({ key, field, label }) => {
+            const vocab = caps?.vocabularies[field];
+            if (!vocab) return null;
+            const districtOff = field === "district_name" && selectedProvince !== "" && selectedProvince !== "06";
+            return (
+              <fieldset key={key} disabled={districtOff}>
+                <legend>{label}{districtOff ? " · Ankara (06) only" : ""}</legend>
+                <div className="checks" style={field === "district_name" ? { maxHeight: 160, overflowY: "auto" } : undefined}>
+                  {vocab.categories.map((c) => (
+                    <label className="check" key={c.code} title={c.label_tr ?? undefined}>
+                      <input type="checkbox" checked={((filters[key] as string[] | undefined) ?? []).includes(c.code)} onChange={() => toggle(key, c.code)} />
+                      {c.label_en}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            );
+          })}
+        </div>
+      </details>
     </section>
   );
 }

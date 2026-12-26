@@ -78,6 +78,16 @@ class ScenarioPromptRequest(BaseModel):
     save: bool = Field(default=True, description="Whether to register and save the generated scenario to catalog")
 
 
+class BudgetShockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    population_id: str = Field(min_length=1, max_length=160)
+    synthetic_id: str = Field(min_length=1, max_length=160)
+    category: str | None = Field(default=None, max_length=64)
+    title: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=4000)
+    parameters: list[dict[str, str | float | int | None]] = Field(default_factory=list, max_length=20)
+
+
 def _filters(
     province_codes: Annotated[list[str] | None, Query()] = None,
     age_min: Annotated[int | None, Query(ge=0, le=120)] = None,
@@ -90,13 +100,23 @@ def _filters(
     household_size_classes: Annotated[list[str] | None, Query()] = None,
     household_types: Annotated[list[str] | None, Query()] = None,
     urbanicities: Annotated[list[str] | None, Query()] = None,
+    district_names: Annotated[list[str] | None, Query()] = None,
+    ses_tiers: Annotated[list[str] | None, Query()] = None,
+    income_quintiles: Annotated[list[str] | None, Query()] = None,
+    dwelling_tenures: Annotated[list[str] | None, Query()] = None,
+    car_ownerships: Annotated[list[str] | None, Query()] = None,
+    primary_commute_modes: Annotated[list[str] | None, Query()] = None,
+    student_statuses: Annotated[list[str] | None, Query()] = None,
     adult_only: bool = False,
 ) -> PopulationFilter:
     try:
         return PopulationFilter(province_codes=province_codes, age_min=age_min, age_max=age_max, age_groups=age_groups, sexes=sexes,
                                 marital_statuses=marital_statuses, education_levels=education_levels, labour_statuses=labour_statuses,
                                 household_size_classes=household_size_classes, household_types=household_types,
-                                urbanicities=urbanicities, adult_only=adult_only)
+                                urbanicities=urbanicities, district_names=district_names, ses_tiers=ses_tiers,
+                                income_quintiles=income_quintiles, dwelling_tenures=dwelling_tenures,
+                                car_ownerships=car_ownerships, primary_commute_modes=primary_commute_modes,
+                                student_statuses=student_statuses, adult_only=adult_only)
     except ValueError as exc:
         raise WorkbenchError("invalid", "invalid_filter", "Invalid population filter", [str(exc)]) from exc
 
@@ -123,6 +143,15 @@ def build_router() -> APIRouter:
     @r.get("/overview", tags=["national"])
     def overview(s: S):
         return s.overview()
+
+    @r.get("/geography/ankara-districts", tags=["geography"],
+           description="Return spatial coordinates, 2025 population, 5-tier SES, and EGO transit coverage across Ankara's 25 districts.")
+    def ankara_districts(
+        s: S,
+        reference_year: Annotated[int, Query(ge=2000, le=2100)] = 2025,
+        population_id: str | None = None,
+    ):
+        return s.ankara_districts(reference_year=reference_year, population_id=population_id)
 
     @r.get("/capabilities", tags=["national"])
     def capabilities(s: S):
@@ -184,6 +213,16 @@ def build_router() -> APIRouter:
     def record(population_id: str, synthetic_id: str, s: S, visible_fields: Annotated[list[str] | None, Query()] = None):
         return s.record(population_id, synthetic_id, visible_fields)
 
+    @r.get("/populations/{population_id}/linked-households", tags=["population"],
+           description="Synthesize and list multi-member linked households with shared dwelling, car, and OECD-equivalised income.")
+    def linked_households(
+        population_id: str,
+        s: S,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 25,
+    ):
+        return s.linked_households(population_id, offset=offset, limit=limit)
+
     @r.get("/validation/accuracy", tags=["validation"],
            description="Held-out accuracy benchmarks (population and survey) from the latest local report; 'unavailable' if none.")
     def accuracy(s: S):
@@ -231,6 +270,28 @@ def build_router() -> APIRouter:
     @r.get("/samples/{sample_id}", tags=["cohorts"])
     def sample(sample_id: str, s: S):
         return s.sample(sample_id)
+
+    @r.get("/personas/schema", tags=["personas"],
+           description="Return the 84-parameter, 4-layer Turkish Master Persona catalog and scenario domain presets.")
+    def personas_schema(s: S):
+        return s.persona_schema()
+
+    @r.get("/personas/copula-diagnostics", tags=["personas"],
+           description="Return WVS Wave 7 Türkiye 6x6 Gaussian copula rank-correlation matrix, Cholesky PSD check, and recovery MAE.")
+    def personas_copula_diagnostics(s: S):
+        return s.copula_diagnostics()
+
+    @r.post("/personas/budget-shock", tags=["personas"],
+            description="Compute deterministic TRY/month personal budget-shock ledger for one persona under policy parameters.")
+    def personas_budget_shock(body: BudgetShockRequest, s: S):
+        return s.persona_budget_shock(
+            body.population_id,
+            body.synthetic_id,
+            body.parameters,
+            category=body.category,
+            title=body.title,
+            description=body.description,
+        )
 
     @r.get("/samples/{sample_id}/personas", tags=["personas"])
     def sample_personas(sample_id: str, s: S, offset: Annotated[int, Query(ge=0)] = 0,

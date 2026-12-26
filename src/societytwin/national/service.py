@@ -15,6 +15,15 @@ from pathlib import Path
 from societytwin.common import canonical_hash, new_id, redact, sha256_bytes, utc_now
 from societytwin.agents.baselines import compare_three_engines
 from societytwin.agents.router import NativeRouterBackend, render_paraphrased_prompts
+from societytwin.enrichment.budget_ledger import compute_personal_budget_shock
+from societytwin.enrichment.master_persona import (
+    ENRICHED_FILTER_VOCABULARIES,
+    MASTER_SCHEMA_VERSION,
+    build_ankara_districts_atlas,
+    enrich_master_persona,
+    master_persona_schema_catalog,
+    resolve_tuik_data_dir,
+)
 from societytwin.enrichment.socioeconomic import (
     enrich_resident_socioeconomic,
     load_provincial_socioeconomic_table,
@@ -145,6 +154,32 @@ class NationalService:
                 "package_dir_present": self.settings.tuik_package_dir.is_dir(), "builder_version": BUILDER_VERSION}
 
     # ================================================================ geography / environment
+    def ankara_districts(self, reference_year: int = 2025, population_id: str | None = None) -> dict:
+        counts: dict[str, tuple[int, float]] = {}
+        ref_yr = reference_year
+        if population_id:
+            loaded = self._load(population_id)
+            ref_yr = int(loaded.manifest.get("reference_year") or reference_year)
+            ank_table = loaded.filtered(
+                PopulationFilter(province_codes=["06"]),
+                tuik_package_dir=self.settings.tuik_package_dir,
+                repo_root=self.settings.repo_root,
+            )
+            for row in ank_table.to_pylist():
+                dname = loaded.enriched_tags_for_row(
+                    row,
+                    tuik_package_dir=self.settings.tuik_package_dir,
+                    repo_root=self.settings.repo_root,
+                ).get("district_name") or "unavailable"
+                prev_n, prev_w = counts.get(dname, (0, 0.0))
+                counts[dname] = (prev_n + 1, prev_w + float(row.get("population_weight") or 0.0))
+        return build_ankara_districts_atlas(
+            tuik_package_dir=self.settings.tuik_package_dir,
+            repo_root=self.settings.repo_root,
+            reference_year=ref_yr,
+            district_record_counts=counts,
+        )
+
     def geography(self, reference_year: int = 2025, population_id: str | None = None) -> dict:
         try:
             store = self.store()
@@ -226,7 +261,7 @@ class NationalService:
 
     def summary(self, population_id: str, spec: PopulationFilter) -> dict:
         loaded = self._load(population_id)
-        table = loaded.filtered(spec)
+        table = loaded.filtered(spec, tuik_package_dir=self.settings.tuik_package_dir, repo_root=self.settings.repo_root)
         m = loaded.manifest
         return {
             "population_id": population_id, "filters": spec.normalized(), "records": table.num_rows,
@@ -241,7 +276,7 @@ class NationalService:
 
     def records(self, population_id: str, spec: PopulationFilter, sort: str, direction: str, offset: int, limit: int) -> dict:
         loaded = self._load(population_id)
-        table = loaded.filtered(spec)
+        table = loaded.filtered(spec, tuik_package_dir=self.settings.tuik_package_dir, repo_root=self.settings.repo_root)
         try:
             items = page(table, sort, direction, offset, limit)
         except ValueError as exc:
@@ -249,7 +284,60 @@ class NationalService:
         return {"items": items, "total_matching": table.num_rows, "offset": offset, "limit": limit, "sort": sort,
                 "direction": direction, "filters": spec.normalized(), "label": loaded.manifest["label"]}
 
+    def persona_budget_shock(self, population_id: str, synthetic_id: str, parameters: list[dict], category: str | None = None, title: str = "", description: str = "") -> dict:
+        loaded = self._load(population_id)
+        rec = loaded.record(synthetic_id)
+        if rec is None:
+            raise not_found("unknown_record", f"No record {synthetic_id} in {population_id}")
+        master = enrich_master_persona(
+            rec,
+            tuik_package_dir=self.settings.tuik_package_dir,
+            repo_root=self.settings.repo_root,
+            reference_year=loaded.manifest["reference_year"],
+            seed=loaded.manifest["seed"],
+        )
+        return compute_personal_budget_shock(
+            master["values"],
+            parameters=parameters,
+            category=category,
+            title=title,
+            description=description,
+        )
+
+    def persona_schema(self) -> dict:
+        return master_persona_schema_catalog()
+
+    def copula_diagnostics(self) -> dict:
+        from societytwin.empirical.copula_calibration import fit_empirical_turkish_copula
+
+        return fit_empirical_turkish_copula(str(self.settings.repo_root))
+
+    def linked_households(self, population_id: str, offset: int = 0, limit: int = 25) -> dict:
+        from societytwin.households.linked_synthesis import get_population_linked_households
+
+        loaded = self._load(population_id)
+        synth = get_population_linked_households(
+            loaded,
+            tuik_package_dir=self.settings.tuik_package_dir,
+            repo_root=self.settings.repo_root,
+        )
+        items = synth["households"][offset:offset + limit]
+        return {
+            "schema_version": synth["schema_version"],
+            "population_id": population_id,
+            "total_residents": synth["total_residents"],
+            "total_households": synth["total_households"],
+            "mean_household_size": synth["mean_household_size"],
+            "minors_living_alone": synth["minors_living_alone"],
+            "type_distribution": synth["type_distribution"],
+            "offset": offset,
+            "limit": limit,
+            "items": items,
+        }
+
     def record(self, population_id: str, synthetic_id: str, visible_fields: list[str] | None = None) -> dict:
+        from societytwin.households.linked_synthesis import get_population_linked_households
+
         loaded = self._load(population_id)
         rec = loaded.record(synthetic_id)
         if rec is None:
@@ -259,8 +347,21 @@ class NationalService:
         except ValueError as exc:
             raise invalid("invalid_persona_fields", str(exc)) from exc
         profile = loaded.manifest["profiles"][rec["provenance_profile"]]
-        return {"record": rec, "persona": persona, "profile": profile,
-                "evidence_levels": Evidence.DESCRIPTIONS, "label": loaded.manifest["label"]}
+        master = enrich_master_persona(
+            rec,
+            tuik_package_dir=self.settings.tuik_package_dir,
+            repo_root=self.settings.repo_root,
+            reference_year=loaded.manifest["reference_year"],
+            seed=loaded.manifest["seed"],
+        )
+        hh_synth = get_population_linked_households(
+            loaded,
+            tuik_package_dir=self.settings.tuik_package_dir,
+            repo_root=self.settings.repo_root,
+        )
+        linked_hh = hh_synth["by_member"].get(synthetic_id)
+        return {"record": rec, "persona": persona, "master_persona": master, "linked_household": linked_hh,
+                "profile": profile, "evidence_levels": Evidence.DESCRIPTIONS, "label": loaded.manifest["label"]}
 
     def accuracy_report(self) -> dict:
         """Latest locally generated accuracy report (git-ignored), condensed for the Validation page."""
@@ -445,7 +546,7 @@ class NationalService:
     # ================================================================ cohorts
     def preview_cohort(self, population_id: str, spec: PopulationFilter) -> dict:
         loaded = self._load(population_id)
-        table = loaded.filtered(spec)
+        table = loaded.filtered(spec, tuik_package_dir=self.settings.tuik_package_dir, repo_root=self.settings.repo_root)
         minors = sum(1 for a in table["age"].to_pylist() if a < ADULT_AGE)
         return {"population_id": population_id, "filters": spec.normalized(), "eligible_records": table.num_rows,
                 "eligible_weighted_population": float(sum(table["population_weight"].to_pylist())) if table.num_rows else 0.0,
@@ -493,7 +594,11 @@ class NationalService:
         if c["status"] != "valid":
             raise conflict("stale_cohort", c["status_detail"])
         loaded = self._load(c["population_id"])
-        table = loaded.filtered(PopulationFilter(**c["filters"]))
+        table = loaded.filtered(
+            PopulationFilter(**c["filters"]),
+            tuik_package_dir=self.settings.tuik_package_dir,
+            repo_root=self.settings.repo_root,
+        )
         config = request.model_dump()
         config_hash = canonical_hash({"cohort": c["definition_hash"], "population": c["population_content_sha256"], **config})
         existing = self.db.sample_by_config(cohort_id, config_hash)
@@ -501,7 +606,20 @@ class NationalService:
             return existing
         ids = table["synthetic_id"].to_pylist()
         weights = table["population_weight"].to_pylist()
-        strata = table[request.strata_field].to_pylist() if request.strata_field else None
+        if request.strata_field:
+            if request.strata_field in table.column_names:
+                strata = table[request.strata_field].to_pylist()
+            else:
+                strata = [
+                    loaded.enriched_tags_for_row(
+                        row,
+                        tuik_package_dir=self.settings.tuik_package_dir,
+                        repo_root=self.settings.repo_root,
+                    ).get(request.strata_field)
+                    for row in table.to_pylist()
+                ]
+        else:
+            strata = None
         try:
             result = draw(ids, weights, request, strata)
         except SamplingError as exc:
@@ -522,6 +640,7 @@ class NationalService:
         loaded = self._load(s["population_id"])
         members = s["members"][offset:offset + limit]
         personas = []
+        schema_meta = master_persona_schema_catalog()
         for m in members:
             rec = loaded.record(m["synthetic_id"])
             if rec is None:
@@ -530,12 +649,28 @@ class NationalService:
                 p = build_persona(rec, loaded.manifest, visible_fields)
             except ValueError as exc:
                 raise invalid("invalid_persona_fields", str(exc)) from exc
+            master = enrich_master_persona(
+                rec,
+                tuik_package_dir=self.settings.tuik_package_dir,
+                repo_root=self.settings.repo_root,
+                reference_year=loaded.manifest["reference_year"],
+                seed=loaded.manifest["seed"],
+            )
             personas.append({**{k: p[k] for k in ("persona_id", "synthetic_id", "province_code", "province_name", "model_visible",
                                                   "eligibility", "persona_card_sha256")},
                              "attributes": {a["field"]: a["display"] for a in p["attributes"]},
+                             "master_highlights": master["highlights"],
+                             "master_populated_parameters": master["populated_parameters"],
+                             "master_total_parameters": master["total_parameters"],
                              "inclusion_probability": m["inclusion_probability"], "analysis_weight": m["analysis_weight"]})
         return {"sample_id": sample_id, "population_id": s["population_id"], "total": len(s["members"]), "offset": offset,
-                "limit": limit, "items": personas, "template_version": TEMPLATE_VERSION}
+                "limit": limit, "items": personas, "template_version": TEMPLATE_VERSION,
+                "master_schema": {
+                    "schema_version": MASTER_SCHEMA_VERSION,
+                    "total_parameters": schema_meta["total_parameters"],
+                    "layer_counts": schema_meta["layer_counts"],
+                    "domain_parameter_counts": schema_meta["domain_parameter_counts"],
+                }}
 
     # ================================================================ experiments
     def create_experiment(self, definition: ExperimentDefinition) -> dict:
@@ -600,13 +735,45 @@ class NationalService:
         return out, notes
 
     def _prepare_persona_prompt(self, d: ExperimentDefinition, rec: dict, p: dict, code: str, loaded, store: ControlStore | None) -> tuple[dict, str, str, list[str], dict]:
-        """Prepare optional socioeconomic persona card and merged environment context consistently for plan & execute."""
+        """Prepare optional socioeconomic or 4-layer master persona card and merged environment context."""
         context, notes = self._context(store, code, loaded.manifest["reference_year"], d.environment.context_indicators)
         member_extra: dict = {}
         persona_out = p
-        if getattr(d.persona, "include_socioeconomic", False):
+        master_dom = getattr(d.persona, "master_domain", None)
+        use_ledger = bool(getattr(d.persona, "include_budget_ledger", False))
+        resolved_tuik = resolve_tuik_data_dir(self.settings.tuik_package_dir, self.settings.repo_root)
+        active_tuik_dir = resolved_tuik or self.settings.tuik_package_dir
+        master_obj: dict | None = None
+        if master_dom or use_ledger:
+            master_obj = enrich_master_persona(
+                rec,
+                tuik_package_dir=active_tuik_dir,
+                repo_root=self.settings.repo_root,
+                reference_year=loaded.manifest["reference_year"],
+                seed=loaded.manifest["seed"],
+            )
+        if master_dom and master_obj is not None:
+            mvals = master_obj["values"]
+            member_extra = {
+                "income_quintile": mvals.get("income_quintile"),
+                "income_band": mvals.get("income_band"),
+                "ses_score": mvals.get("ses_score"),
+                "car_ownership": mvals.get("car_ownership"),
+                "occupation_or_student_status": (
+                    "retired_senior"
+                    if mvals.get("concession_eligibility") == "65plus_free_law_4736"
+                    else ("student" if mvals.get("student_status") != "not_student" else mvals.get("labour_status"))
+                ),
+                "concession_eligible": mvals.get("concession_eligibility") in ("65plus_free_law_4736", "student_concession"),
+                "district_name": mvals.get("district_name"),
+                "primary_commute_mode": mvals.get("primary_commute_mode"),
+                "price_sensitivity": mvals.get("price_sensitivity"),
+            }
+            card = master_obj["domain_cards"].get(master_dom) or master_obj["domain_cards"]["transit_mobility"]
+            persona_out = {**p, "socioeconomic_card": card}
+        elif getattr(d.persona, "include_socioeconomic", False):
             se_table = load_provincial_socioeconomic_table(
-                str(self.settings.tuik_package_dir),
+                str(active_tuik_dir),
                 reference_year=loaded.manifest["reference_year"],
             )
             prov_stats = se_table.get(str(code).zfill(2))
@@ -632,12 +799,24 @@ class NationalService:
             ])
             persona_out = {**p, "socioeconomic_card": card}
             econ_ctx = province_economic_prompt_context(
-                self.settings.tuik_package_dir,
+                active_tuik_dir,
                 code,
                 reference_year=loaded.manifest["reference_year"],
             )
             seen_ids = {c["indicator_id"] for c in context}
             context = [*context, *(c for c in econ_ctx if c["indicator_id"] not in seen_ids)]
+        if use_ledger and master_obj is not None:
+            ledger = compute_personal_budget_shock(
+                master_obj["values"],
+                parameters=[sp.model_dump() for sp in d.scenario.parameters],
+                title=d.scenario.title,
+                description=d.scenario.description,
+            )
+            member_extra["budget_shock_try"] = ledger["monthly_delta_try"]
+            member_extra["budget_burden_pct"] = ledger["disposable_income_burden_pct"]
+            existing_extra = persona_out.get("socioeconomic_card")
+            merged_card = f"{existing_extra}\n\n{ledger['prompt_ledger_block']}" if existing_extra else ledger["prompt_ledger_block"]
+            persona_out = {**persona_out, "socioeconomic_card": merged_card}
         system, user = render_prompts(d, persona_out, context, geo.province(code).name)
         return persona_out, system, user, notes, member_extra
 
@@ -987,8 +1166,14 @@ class NationalService:
             param_issues = scenario_parameter_issues(d)
             if param_issues:
                 raise RuntimeError(f"Scenario parameter inconsistency during execution: {' '.join(param_issues)}")
+            etags = loaded.enriched_tags_for_row(
+                rec,
+                tuik_package_dir=self.settings.tuik_package_dir,
+                repo_root=self.settings.repo_root,
+            )
             members[rec["synthetic_id"]] = {
-                **{f: rec.get(f) for f in GROUPABLE},
+                **etags,
+                **{f: rec.get(f, etags.get(f)) for f in GROUPABLE},
                 "age": rec.get("age"),
                 **member_extra,
                 "analysis_weight": m["analysis_weight"],
@@ -1064,7 +1249,13 @@ class NationalService:
                 epistemic_conf = None
         cohort_row = self.db.cohort(plan["cohort_id"])
         poststrat_frame = (
-            build_target_poststrat_frame(loaded.filtered(PopulationFilter(**cohort_row["filters"])))
+            build_target_poststrat_frame(
+                loaded.filtered(
+                    PopulationFilter(**cohort_row["filters"]),
+                    tuik_package_dir=self.settings.tuik_package_dir,
+                    repo_root=self.settings.repo_root,
+                )
+            )
             if cohort_row is not None
             else None
         )
@@ -1205,12 +1396,27 @@ class NationalService:
         members = {}
         for m in sample["members"]:
             rec = loaded.record(m["synthetic_id"])
-            members[m["synthetic_id"]] = {**{f: rec.get(f) for f in GROUPABLE}, "analysis_weight": m["analysis_weight"]}
+            etags = loaded.enriched_tags_for_row(
+                rec,
+                tuik_package_dir=self.settings.tuik_package_dir,
+                repo_root=self.settings.repo_root,
+            )
+            members[m["synthetic_id"]] = {
+                **etags,
+                **{f: rec.get(f, etags.get(f)) for f in GROUPABLE},
+                "analysis_weight": m["analysis_weight"],
+            }
         finals = self.db.responses(run_id, final_only=True)
         eff_reps = max(1, d.execution.repetitions * getattr(d.model, "paraphrase_variants", 1))
         cohort_row = self.db.cohort(plan["cohort_id"])
         poststrat_frame = (
-            build_target_poststrat_frame(loaded.filtered(PopulationFilter(**cohort_row["filters"])))
+            build_target_poststrat_frame(
+                loaded.filtered(
+                    PopulationFilter(**cohort_row["filters"]),
+                    tuik_package_dir=self.settings.tuik_package_dir,
+                    repo_root=self.settings.repo_root,
+                )
+            )
             if cohort_row is not None
             else None
         )
@@ -1272,7 +1478,9 @@ class NationalService:
         local_providers = {p: bool(os.environ.get(f"{p.upper()}_BASE_URL")) for p in ("vllm", "ollama")}
         model_provider_configured = {**keys, "google": keys["gemini"], **local_providers}
         native_live_reasons = ([] if self.settings.live_execution_enabled else ["Disabled (SOCIETYTWIN_ENABLE_LIVE_EXECUTION is not set)."])
-        local_qlora_adapters = list_trained_local_qlora_adapters(Path(self.settings.state_dir))
+        local_qlora_state_dir = Path(self.settings.state_dir)
+        local_qlora_adapters = list_trained_local_qlora_adapters(local_qlora_state_dir)
+        _, _, _, local_qlora_reason = resolve_local_qlora_spec(local_qlora_state_dir)
         uni_llm_ok, uni_llm_reason = check_university_llm_availability(
             live_execution_enabled=self.settings.live_execution_enabled,
             model="gemini/gemini-2.5-flash" if (keys.get("gemini") and not keys.get("openai")) else "openai/gpt-4o-mini",
@@ -1283,8 +1491,9 @@ class NationalService:
                              "native_async_fake": {"available": True, "reasons": []},
                              "native_async_live": {"available": self.settings.live_execution_enabled and (any(keys.values()) or any(local_providers.values())),
                                                    "reasons": native_live_reasons + ([] if (any(keys.values()) or any(local_providers.values())) else ["Configure an API key or a local model endpoint in VLLM_BASE_URL / OLLAMA_BASE_URL."])},
-                             "local_qlora": {"available": bool(local_qlora_adapters), "adapters": local_qlora_adapters,
-                                             "reasons": [] if local_qlora_adapters else ["No trained local QLoRA adapter checkpoint found under state_dir/gpu_benchmarks."]},
+                             "local_qlora": {"available": bool(local_qlora_adapters) and local_qlora_reason is None,
+                                             "adapters": local_qlora_adapters,
+                                             "reasons": [local_qlora_reason] if local_qlora_reason else []},
                              "matraix_fake": {"available": status["available"], "reasons": status["reasons"]},
                              "matraix_live": {"available": not live_reasons and any(keys.values()), "reasons": live_reasons
                                               + ([] if any(keys.values()) else ["No provider key in the server environment."])}},
@@ -1297,7 +1506,8 @@ class NationalService:
                 "constraint_rules": [r.as_dict() for r in RULES],
                 "dependency_model": dependency_graph(), "tolerances": ValidationTolerances().__dict__,
                 "tolerance_justification": ValidationTolerances().justification(),
-                "vocabularies": {k: v.as_dict() for k, v in VOCABULARIES.items()}, "evidence_levels": Evidence.DESCRIPTIONS,
+                "vocabularies": {**{k: v.as_dict() for k, v in VOCABULARIES.items()}, **ENRICHED_FILTER_VOCABULARIES},
+                "evidence_levels": Evidence.DESCRIPTIONS,
                 "persona_fields": {"all": list(PERSON_FIELDS), "default_visible": list(DEFAULT_VISIBLE)},
                 "groupable": list(GROUPABLE)}
 

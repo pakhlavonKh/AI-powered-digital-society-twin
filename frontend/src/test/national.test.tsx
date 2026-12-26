@@ -70,9 +70,9 @@ describe("province map", () => {
 
 describe("national filters", () => {
   it("round-trip through the URL and keep other parameters", () => {
-    const params = filtersToParams({ province_codes: ["06"], adult_only: true, sexes: ["female"], age_min: 18, age_max: 34 }, new URLSearchParams("pop=p1"));
+    const params = filtersToParams({ province_codes: ["06"], adult_only: true, sexes: ["female"], age_min: 18, age_max: 34, district_names: ["Çankaya"], ses_tiers: ["A_Aplus"] }, new URLSearchParams("pop=p1"));
     expect(params.get("pop")).toBe("p1");
-    expect(filtersFromParams(params)).toEqual({ province_codes: ["06"], adult_only: true, sexes: ["female"], age_min: 18, age_max: 34 });
+    expect(filtersFromParams(params)).toEqual({ province_codes: ["06"], adult_only: true, sexes: ["female"], age_min: 18, age_max: 34, district_names: ["Çankaya"], ses_tiers: ["A_Aplus"] });
     expect(describeFilters({ province_codes: ["06"], adult_only: true }, () => "Ankara")).toBe("Ankara · adults (18+)");
     expect(describeFilters({}, () => "")).toBe("All records");
   });

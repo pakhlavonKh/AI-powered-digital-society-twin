@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { AnkaraDistrictMap } from "@/components/national/AnkaraDistrictMap";
 import { CalibrationWarning } from "@/components/national/Calibration";
 import { DistributionChart, PopulationPyramid } from "@/components/national/charts";
 import { GenerateForm, PopulationGate, useCapabilities, useLabels } from "@/components/national/common";
@@ -85,6 +86,21 @@ function Explorer({ populationId }: { populationId: string }) {
               <p className="small muted">{s.weighting} Fields not listed have no source table for that province and stay unavailable.</p>
             </section>
           </div>
+        ) : null}
+        {(!province || province === "06") && (s?.provinces.some((p) => p.province_code === "06") || province === "06") ? (
+          <AnkaraDistrictMap
+            populationId={populationId}
+            selectedDistricts={filters.district_names ?? []}
+            onSelectDistrict={(dname) => {
+              const cur = filters.district_names ?? [];
+              const nextDist = cur.includes(dname) ? cur.filter((x) => x !== dname) : [dname];
+              setFilters({
+                ...filters,
+                province_codes: ["06"],
+                district_names: nextDist.length ? nextDist : undefined,
+              });
+            }}
+          />
         ) : null}
         {province && env.data ? (
           <section className="card stack" aria-labelledby="env-h">
