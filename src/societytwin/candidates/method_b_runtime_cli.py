@@ -5,7 +5,8 @@ from pathlib import Path
 from .contracts_v2 import CohortV2
 from .method_a_engine import Scenario,load_features,catalog_hash
 from .method_a_stabilization import stabilize_catalog
-from .method_b_v2 import shortlist,parse,ranked_runtime_decision,PERSONA_VERSION,PROMPT_VERSION,SCHEMA_VERSION
+from .method_b_v2 import shortlist,parse,ranked_runtime_decision,RANKED_PROMPT_VERSION as PROMPT_VERSION,SCHEMA_VERSION
+from .matraix_ranked_runtime import PERSONA_VERSION
 from .method_b_store import open_run,request_identity,save,replay
 from .method_a_v2 import fingerprint
 
@@ -24,13 +25,16 @@ def main():
     original_mode=json.loads(manifest_file.read_text(encoding='utf8'))['mode'] if a.mode=='replay' and manifest_file.exists() else a.mode
     runtime_root=Path(a.matraix_root).resolve()
     runtime_parts=[Path(__file__).with_name('matraix_ranked_worker.py'),Path(__file__).with_name('method_b_v2.py'),runtime_root/'environment/agents/matraix/agents/persona/loader.py',runtime_root/'environment/agents/matraix/agents/persona/templating.py',runtime_root/'environment/agents/matraix/agents/persona/templates/persona_system.md.j2',runtime_root/'packages/playground/src/playground/model_client.py']
+    runtime_parts.extend([Path(__file__).with_name('matraix_ranked_runtime.py'),
+                          runtime_root/'src/matraix/persona_dimension_catalog.py',
+                          runtime_root/'persona/schema/dimensions.json'])
     runtime_fingerprint={str(path):fingerprint(path) for path in runtime_parts}
     manifest={'schema':'method-b-run-v1','candidate_ids':[x.candidate_id for x in requested],'cohort_sha256':fingerprint(a.input),'cohort_id':co.manifest.cohort_id,'registry_sha256':fingerprint(a.registry),'guide_sha256':fingerprint(a.guide),'catalog_sha256':catalog_hash(cat),'snapshot':a.snapshot,'scenario':scenario.model_dump(mode='json'),'size':a.shortlist_size,'seed':a.seed,'mode':original_mode,'model':a.model,'temperature':0.0,'persona':PERSONA_VERSION,'prompt':PROMPT_VERSION,'response_schema':SCHEMA_VERSION,'runtime_fingerprint':runtime_fingerprint,'runtime_python':str(Path(a.runtime_python).resolve()),'matraix_root':str(Path(a.matraix_root).resolve()),'max_prompt_characters':a.max_prompt_characters}
     root=open_run(a.run_dir,manifest,resume=a.resume);completed=0;replayed=0;failed=0;prompts=[]
     for candidate in requested:
         shared,selected,sid=shortlist(candidate,cat,scenario,size=a.shortlist_size,seed=a.seed)
         req=request_identity(candidate=candidate,scenario=scenario,selected=selected,persona_version=PERSONA_VERSION,prompt_version=PROMPT_VERSION,schema_version=SCHEMA_VERSION,model=a.model,temperature=0.0,mode=original_mode,runtime_fingerprint=runtime_fingerprint)
-        validator=lambda raw, _cand=candidate, _sel=selected:parse(raw,_cand,_sel,a.snapshot,2026,scenario.scenario_ref,method='method-b-offline-stub' if original_mode=='offline' else 'method-b-matraix-persona-runtime')
+        validator=lambda raw, _cand=candidate, _sel=selected:parse(raw,_cand,_sel,a.snapshot,2026,scenario.scenario_ref,prompt_version=PROMPT_VERSION,method='method-b-offline-stub' if original_mode=='offline' else 'method-b-matraix-persona-runtime')
         path=root/'results'/f'{candidate.candidate_id}.json'
         try:
             if path.exists():

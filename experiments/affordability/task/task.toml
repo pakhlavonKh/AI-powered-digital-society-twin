@@ -1,0 +1,12 @@
+version = "1.0"
+artifacts = ["/app/output"]
+
+[task]
+name = "societytwin/ankara-tuition-v1"
+
+[metadata]
+type = "survey"
+domain = "education"
+
+[environment]
+definition = "application/shared-survey-form"
