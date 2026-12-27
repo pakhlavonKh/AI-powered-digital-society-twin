@@ -1063,6 +1063,37 @@ def enrich_master_persona(
         household_size = 2 + stream.weighted_index(cumulative((0.52, 0.33, 0.15)))
         household_role = "housemate"
 
+    # Respect IPU-linked core record household_type and household_size_class when already populated
+    rec_ht_raw = record.get("household_type")
+    rec_hsz_raw = record.get("household_size_class")
+    if rec_ht_raw in ("one_person", "nuclear_family", "extended_family", "non_family_multi_person") and rec_hsz_raw:
+        rec_sz = 10 if str(rec_hsz_raw) == "10+" else int(str(rec_hsz_raw))
+        if rec_ht_raw == "one_person" and age >= 18:
+            household_type = "one_person"
+            household_size = 1
+            household_role = "single_adult"
+        elif rec_ht_raw == "extended_family":
+            household_type = "extended_family"
+            household_size = max(3, rec_sz)
+            household_role = "dependent_minor" if age < 18 else ("elder_relative" if age >= 62 else ("spouse_or_partner" if marital == "married" else "adult_child_or_student"))
+        elif rec_ht_raw == "non_family_multi_person" and age >= 18:
+            household_type = "multi_person_no_family"
+            household_size = max(2, rec_sz)
+            household_role = "housemate"
+        elif rec_ht_raw == "nuclear_family":
+            if rec_sz <= 2 and marital == "married" and age >= 18:
+                household_type = "nuclear_couple_only"
+                household_size = 2
+                household_role = "spouse_or_partner"
+            elif rec_sz <= 2 or marital in ("divorced", "widowed"):
+                household_type = "nuclear_lone_parent"
+                household_size = max(2, rec_sz)
+                household_role = "dependent_minor" if age < 18 else ("lone_parent" if marital in ("divorced", "widowed") or age >= 30 else "adult_child_or_student")
+            else:
+                household_type = "nuclear_couple_with_children"
+                household_size = max(3, rec_sz)
+                household_role = "dependent_minor" if age < 18 else ("spouse_or_partner" if marital == "married" else "adult_child_or_student")
+
     # --- 5. SES Tier, Income Quintile & Financial Strain (District-anchored in Ankara!)
     ses_tiers = ("A_Aplus", "B", "C1_C2", "D", "E")
     base_ses_probs = list((dist_entry["ses_tier_probs"] if dist_entry else pstats.get("ses_tier_probs")) or (0.13, 0.17, 0.37, 0.19, 0.14))

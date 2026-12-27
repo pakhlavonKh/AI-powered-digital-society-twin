@@ -9,10 +9,16 @@ root table (province × age group × sex) for a year not after the reference yea
    the seed. Cells that receive no record are collapsed into the nearest allocated band of the same
    sex for weighting, and every collapse is recorded.
 2. **Exact age**: uniform within the five-year band (ASSUMED); the open 90+ band is top-coded at 90.
-3. **Attributes**, in dependency order, from ``model.ATTRIBUTES`` (see that module for evidence levels). Attributes
-   published per province by sex only (marital status, education) are fitted by IPF per sex; when national age seeds
-   are supplied (``age_seeds``) the IPF starts from the national age × sex × category structure instead of a flat
-   seed, so the age relationship is kept while the province margins are matched exactly (see ``age_seeds``).
+3. **Attributes**, in dependency order, from ``model.ATTRIBUTES`` (see that module for evidence levels):
+   - Marital status & education: fitted by IPF per sex; when national age seeds are supplied (``age_seeds``)
+     the IPF starts from the national age × sex × category structure instead of a flat seed.
+   - Labour status: when ``age_seeds`` carries 4-way Eurostat/TÜİK HLFS seeds (``national-age-seeds-2``),
+     fitted per province via 2-way IPF over ``(age_band × sex × ISCED)`` rows against the province's observed
+     15+ HLFS employment, unemployment, and inactivity shares (``REGIONAL_SURVEY_INFERENCE``), and drawn
+     conditionally on ``(age, sex, education_level)``.
+   - Household type & household size class: when ``age_seeds`` v2 and provincial ``households_size_and_types``
+     context exist, assigned jointly via quota-guided kinship roster partitioning and Iterative Proportional
+     Updating (IPU) without altering raked person weights (``REGIONAL_SURVEY_INFERENCE``).
 4. **Weights**: design weight = cell population ÷ cell records; then raking to every province-level
    control table used, so weighted estimates reproduce the controls up to the reported tolerance.
 
@@ -29,13 +35,13 @@ from dataclasses import dataclass, field
 from societytwin.common import canonical_hash, utc_now
 from societytwin.national import GENERATOR_VERSION
 from societytwin.national import geography as geo
-from societytwin.national.age_seeds import AgeSeeds
+from societytwin.national.age_seeds import EDUCATION_TO_ISCED, ISCED_GROUPS, LABOUR_BANDS, AgeSeeds, _labour_band
 from societytwin.national.constraints import RULES, structural_zero
 from societytwin.national.controls import TABLE_KINDS, ControlStore, Selection
 from societytwin.national.dependencies import DependencyRegistry, RegistryError, load_registry
 from societytwin.national.fitting import Margin, ipf_2d, largest_remainder, rake
-from societytwin.national.model import METHOD_TEXT, NOT_MODELLED, compatibility_attributes, dependency_graph
 from societytwin.national.marital import transferred_conditionals
+from societytwin.national.model import METHOD_TEXT, NOT_MODELLED, compatibility_attributes, dependency_graph
 from societytwin.national.rng import STREAM_VERSION, Stream, cumulative
 from societytwin.national.vocab import AGE_GROUPS, NOT_APPLICABLE, TOP_CODE_AGE, VOCABULARIES, Evidence, band_bounds
 
@@ -99,6 +105,219 @@ def _root(store: ControlStore, p: geo.Province, year: int) -> Selection | None:
     return sel if sel and sel.geo_level == "province" else None
 
 
+def _provincial_hlfs_rates(store: ControlStore, p: geo.Province, year: int) -> dict | None:
+    """Latest <= year observed provincial HLFS rates from ControlStore.context (if loaded)."""
+    wanted = {
+        "labor_force_indicators_employment_rate": "emp",
+        "labor_force_indicators_unemployment_rate": "unemp",
+        "labor_force_indicators_labor_force_participation_rate": "lfpr",
+    }
+    latest: dict[str, tuple[int, float, str]] = {}
+    for row in store.context_for(p):
+        if row.geo_level != "province" or row.geo_code != p.code or row.is_projection or row.value is None:
+            continue
+        key = wanted.get(row.indicator_id)
+        if key is None:
+            continue
+        yr = row.period_end
+        if yr > year:
+            continue
+        prev = latest.get(key)
+        if prev is None or yr > prev[0]:
+            latest[key] = (yr, float(row.value), row.source_id)
+    if "emp" not in latest or "unemp" not in latest:
+        return None
+    emp_pct = latest["emp"][1]
+    unemp_pct = latest["unemp"][1]
+    lfpr_pct = latest["lfpr"][1] if "lfpr" in latest else None
+    p_emp = max(0.02, min(0.88, emp_pct / 100.0))
+    if lfpr_pct is not None:
+        p_unemp = max(0.002, min(0.35, (lfpr_pct / 100.0) * (unemp_pct / 100.0)))
+    else:
+        u_r = max(0.005, min(0.50, unemp_pct / 100.0))
+        p_unemp = max(0.002, min(0.35, p_emp * (u_r / (1.0 - u_r))))
+    p_nilf = max(0.02, 1.0 - p_emp - p_unemp)
+    tot = p_emp + p_unemp + p_nilf
+    return {
+        "shares": (p_emp / tot, p_unemp / tot, p_nilf / tot),
+        "employment_rate_pct": emp_pct,
+        "unemployment_rate_pct": unemp_pct,
+        "lfpr_pct": lfpr_pct,
+        "year": latest["emp"][0],
+        "source_id": latest["emp"][2],
+    }
+
+
+def _seeded_labour_conditionals(
+    store: ControlStore,
+    p: geo.Province,
+    year: int,
+    root_counts: dict,
+    edu_info: dict,
+    seeds: AgeSeeds,
+) -> dict:
+    """Fit 4-way ``(age_band × sex × ISCED -> labour_status)`` via IPF to provincial HLFS 15+ rates."""
+    codes = VOCABULARIES["labour_status"].codes
+    min_age = 15
+    hlfs_ctx = _provincial_hlfs_rates(store, p, year)
+
+    # Compute expected 15+ population mass per (labour_band, sex, isced) in province p
+    edu_cond = edu_info.get("conditionals") or {}
+    edu_codes = edu_info.get("codes") or VOCABULARIES["education_level"].codes
+    edu_single = edu_info.get("provenance", {}).get("single_year_rows", False)
+
+    row_keys: list[tuple[str, str, str]] = []
+    row_masses: list[float] = []
+    seed_matrix: list[list[float]] = []
+
+    mass_acc: dict[tuple[str, str, str], float] = {}
+    for band in AGE_GROUPS:
+        if _universe_fraction(band, min_age) <= 0:
+            continue
+        ages = [a for a in _band_ages(band) if a >= min_age]
+        if not ages:
+            continue
+        for sex in SEXES:
+            cell_pop = root_counts.get((band, sex), 0.0)
+            if cell_pop <= 0:
+                continue
+            per_age_pop = cell_pop / len(_band_ages(band))
+            for a in ages:
+                lband = _labour_band(a)
+                if lband is None:
+                    continue
+                ew = edu_cond.get((band, sex, a) if edu_single else (band, sex))
+                if ew and math.fsum(ew) > 0:
+                    ew_tot = math.fsum(ew)
+                    isced_shares = dict.fromkeys(ISCED_GROUPS, 0.0)
+                    unk_share = 0.0
+                    for c_code, w_val in zip(edu_codes, ew):
+                        grp = EDUCATION_TO_ISCED.get(c_code)
+                        if grp is not None:
+                            isced_shares[grp] += w_val / ew_tot
+                        else:
+                            unk_share += w_val / ew_tot
+                    known_tot = sum(isced_shares.values())
+                    if known_tot > 0 and unk_share > 0:
+                        for g in ISCED_GROUPS:
+                            isced_shares[g] /= known_tot
+                else:
+                    # Fallback to national ISCED shares at age a
+                    nat_edu = seeds.row("education_level", sex, a, ("primary", "upper_secondary", "higher_education")) or [0.45, 0.30, 0.25]
+                    nt = sum(nat_edu) or 1.0
+                    isced_shares = {"ED0-2": nat_edu[0] / nt, "ED3_4": nat_edu[1] / nt, "ED5-8": nat_edu[2] / nt}
+
+                for g in ISCED_GROUPS:
+                    mass_acc[(lband, sex, g)] = mass_acc.get((lband, sex, g), 0.0) + per_age_pop * isced_shares[g]
+
+    def _rep_age(lb: str) -> int:
+        return 78 if lb == "75+" else int(lb.split("-")[0]) + 2
+
+    for lband in LABOUR_BANDS:
+        ra = _rep_age(lband)
+        for sex in SEXES:
+            for g in ISCED_GROUPS:
+                m_val = mass_acc.get((lband, sex, g), 0.0)
+                if m_val <= 0:
+                    continue
+                base_probs = seeds.labour_row(sex, ra, g, codes) or [0.48, 0.05, 0.47]
+                row_keys.append((lband, sex, g))
+                row_masses.append(m_val)
+                seed_matrix.append([max(1e-8, m_val * float(bp)) for bp in base_probs])
+
+    total_15plus = math.fsum(row_masses)
+    cond: dict[tuple, list[float]] = {}
+    diagnostics: dict = {"age_seed": dict(seeds.provenance("labour_status"))}
+
+    if hlfs_ctx is not None and total_15plus > 0 and row_keys:
+        col_targets = [total_15plus * s for s in hlfs_ctx["shares"]]
+        fit = ipf_2d(row_masses, col_targets, seed_matrix)
+        diagnostics["ipf"] = {
+            "converged": fit.converged,
+            "iterations": fit.iterations,
+            "max_abs_residual": fit.max_abs_residual,
+            "column_scale": fit.column_scale,
+            "rows": "age_band_x_sex_x_isced",
+            "seed": "national_hlfs_4way_seed",
+            "provincial_target_shares": {c: round(s, 6) for c, s in zip(codes, hlfs_ctx["shares"])},
+        }
+        fitted_rows = fit.table
+    else:
+        fitted_rows = seed_matrix
+        diagnostics["ipf"] = {"converged": True, "iterations": 0, "max_abs_residual": 0.0, "column_scale": 1.0,
+                              "rows": "age_band_x_sex_x_isced", "seed": "national_hlfs_4way_seed_unscaled"}
+
+    by_band_sex_acc: dict[tuple[str, str], list[float]] = {}
+    for (lband, sex, g), r_vec in zip(row_keys, fitted_rows):
+        cond[(lband, sex, g)] = list(r_vec)
+        agg = by_band_sex_acc.setdefault((lband, sex), [0.0] * len(codes))
+        for j, v in enumerate(r_vec):
+            agg[j] += v
+    for (lband, sex), agg in by_band_sex_acc.items():
+        cond[(lband, sex, None)] = agg
+
+    # Populate missing zero-mass cells (e.g. tiny single-sex builds) directly from seed
+    for lband in LABOUR_BANDS:
+        ra = _rep_age(lband)
+        for sex in SEXES:
+            for g in ISCED_GROUPS:
+                if (lband, sex, g) not in cond:
+                    cond[(lband, sex, g)] = list(seeds.labour_row(sex, ra, g, codes) or [0.48, 0.05, 0.47])
+            if (lband, sex, None) not in cond:
+                cond[(lband, sex, None)] = list(seeds.row("labour_status", sex, ra, codes) or [0.48, 0.05, 0.47])
+
+    limitations = [
+        f"The 4-way relationship of labour status with age, sex, and educational attainment is transferred from the "
+        f"national {seeds.calibration_year} Eurostat/TÜİK Household Labour Force Survey seed "
+        f"({seeds.provenance('labour_status')['dataset']}).",
+    ]
+    if hlfs_ctx is not None:
+        limitations.append(
+            f"Fitted by 2-way IPF to {p.name}'s {hlfs_ctx['year']} published HLFS headline rates "
+            f"(employment_rate={hlfs_ctx['employment_rate_pct']:.2f}%, unemployment_rate={hlfs_ctx['unemployment_rate_pct']:.2f}%); "
+            "provincial HLFS targets are sample-survey rates with 95% CIs over non-institutional private households, not ADNKS person counts."
+        )
+        src_ids = [hlfs_ctx["source_id"]]
+        geo_lvl, geo_cd, src_yr = "province", p.code, hlfs_ctx["year"]
+    else:
+        limitations.append(
+            "No provincial labor_force_indicators context was loaded for this province; national HLFS age × sex × ISCED rates are used unscaled."
+        )
+        src_ids = []
+        geo_lvl, geo_cd, src_yr = "country", "TR", seeds.calibration_year
+
+    return {
+        "selection": None,
+        "seeded_custom": True,
+        "conditionals": cond,
+        "min_age": min_age,
+        "codes": codes,
+        "provenance": {
+            "evidence": Evidence.REGIONAL_SURVEY_INFERENCE,
+            "table_id": None,
+            "method": "ipf_hlfs_age_sex_education",
+            "method_text": (
+                "Two-way IPF of national 4-way Eurostat/TÜİK HLFS (age × sex × ISCED × labour_status) seed against "
+                "provincial fitted age × sex × ISCED population and provincial TÜİK HLFS 15+ employment/unemployment rates."
+            ),
+            "geo_level": geo_lvl,
+            "geo_code": geo_cd,
+            "source_year": src_yr,
+            "source_ids": src_ids,
+            "conditioning": ["age", "sex", "education_level"],
+            "unobserved_joint_with": ["marital_status", "urbanicity"],
+            "universe_min_age": min_age,
+            "universe_note": "Residents aged 15 and over (HLFS non-institutional private-household survey inference)",
+            "outside_universe": f"'{NOT_APPLICABLE}' below age {min_age} ({Evidence.RULE_CONSTRAINED})",
+            "structural_zeros": False,
+            "single_year_rows": False,
+            "age_seed": diagnostics["age_seed"],
+            "limitations": limitations,
+            "diagnostics": diagnostics,
+        },
+    }
+
+
 def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_counts: dict,
                   seeds: AgeSeeds | None = None) -> dict:
     """For one attribute and province: chosen source, per (age_group, sex) category weights, and provenance."""
@@ -110,7 +329,7 @@ def _conditionals(spec, store: ControlStore, p: geo.Province, year: int, root_co
         meta = sel.meta
         min_age = meta.universe_min_age
         counts = sel.counts()
-        cond: dict[tuple[str, str], list[float]] = {}
+        cond: dict[tuple, list[float]] = {}
         diagnostics: dict = {}
         use_seed = False
         if option.method == "conditional_age_sex":
@@ -274,6 +493,9 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
     columns: dict[str, list] = {c: [] for c in COLUMNS}
     profiles: dict[str, dict] = {}
     allocation_report, calibration_report = [], []
+    use_v2_enrichment = age_seeds is not None and age_seeds.supports("labour_status")
+    ipu_household_active = False
+
     for code in sorted(roots):
         p = geo.province(code)
         n = province_counts[code]
@@ -293,6 +515,10 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
                                     if strategy and spec.attribute == 'marital_status' else
                                     _conditionals(spec, store, p, config.reference_year, root_counts, age_seeds))
                     for spec in attributes}
+            if use_v2_enrichment and attr["labour_status"]["selection"] is None:
+                attr["labour_status"] = _seeded_labour_conditionals(
+                    store, p, config.reference_year, root_counts, attr["education_level"], age_seeds
+                )
         except RegistryError as exc:
             raise GenerationError(str(exc)) from exc
         profile_id = f"prov-{code}"
@@ -321,12 +547,33 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
                     columns["sex"].append(sex)
                     columns["reference_year"].append(config.reference_year)
                     columns["provenance_profile"].append(profile_id)
+                    drawn_record: dict[str, str | None] = {}
                     for name, info in attr.items():
-                        columns[name].append(_draw(name, info, band, sex, age, attr_streams[name], attr_cum))
+                        val = _draw(name, info, band, sex, age, attr_streams[name], attr_cum, drawn_record)
+                        drawn_record[name] = val
+                        columns[name].append(val)
                     columns["design_weight"].append(0.0)
                     columns["population_weight"].append(0.0)
         end = len(columns["synthetic_id"])
         cal = _weights(columns, start, end, root_targets, attr, config, code)
+        if (
+            use_v2_enrichment
+            and attr["household_type"]["selection"] is None
+            and attr["household_size_class"]["selection"] is None
+        ):
+            from societytwin.households.ipu_linker import assign_province_household_attributes
+
+            hh_prov = assign_province_household_attributes(
+                columns, start, end, code, config.reference_year, store, config.seed
+            )
+            if hh_prov is not None:
+                ipu_household_active = True
+                profiles[profile_id]["fields"]["household_type"] = hh_prov["household_type"]
+                profiles[profile_id]["fields"]["household_size_class"] = hh_prov["household_size_class"]
+                for h_field in ("household_type", "household_size_class"):
+                    sy = hh_prov[h_field].get("source_year")
+                    if sy is not None:
+                        profiles[profile_id]["source_years"][h_field] = sy
         calibration_report.append(cal)
         allocation_report.append({"province_code": code, "province_name": p.name, "records": n,
                                   "population": math.fsum(root_counts.values()), "root_year": root.year,
@@ -345,13 +592,34 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
         scope = manifest["scope"]["scope_code"]
         manifest["population_id"] = (f"pop-{scope}-{config.reference_year}-n{config.synthetic_size}-s{config.seed}-"
                                      f"as{age_seeds.calibration_year}-{manifest['content_sha256'][:8]}")
+        seeded_nodes = ["marital_status", "education_level"] + (["labour_status"] if use_v2_enrichment else [])
         for node in manifest["dependency_model"]["nodes"]:
-            if node["id"] in ("marital_status", "education_level"):
+            if node["id"] in seeded_nodes:
                 node["age_seed"] = identity
         for edge in manifest["dependency_model"]["edges"]:
             if edge["from"] == "age_group" and edge["to"] in ("marital_status", "education_level"):
                 edge["basis"] = (f"National {age_seeds.calibration_year} age × sex structure (Eurostat/TÜİK) as the IPF seed; "
                                  "fitted to the province's sex × category table. Province age pattern not observed.")
+        if use_v2_enrichment:
+            manifest["dependency_model"]["edges"].append({
+                "from": "education_level",
+                "to": "labour_status",
+                "basis": (f"National {age_seeds.calibration_year} 4-way Eurostat/TÜİK HLFS (age × sex × ISCED × labour_status) "
+                          "seed fitted via IPF to provincial TÜİK HLFS 15+ rates."),
+            })
+            manifest["dependency_model"]["methods"]["ipf_hlfs_age_sex_education"] = (
+                "Two-way IPF of national 4-way Eurostat/TÜİK HLFS seed against provincial fitted age × sex × ISCED population "
+                "and provincial TÜİK HLFS 15+ employment/unemployment rates."
+            )
+        if ipu_household_active:
+            manifest["dependency_model"]["edges"].extend([
+                {"from": "marital_status", "to": "household_type", "basis": "Quota-guided kinship roster partitioning + IPU"},
+                {"from": "household_type", "to": "household_size_class", "basis": "Joint household composition × size IPU roster"},
+            ])
+            manifest["dependency_model"]["methods"]["ipu_household_person_linkage"] = (
+                "Quota-guided kinship household reconstruction calibrated jointly to provincial household composition, "
+                "mean household size, and person-level demographic margins via Iterative Proportional Updating (IPU)."
+            )
     if strategy:
         identity = {'strategy': strategy.model_dump(mode='json'), 'registry_version': registry.registry_version,
                     'registry_sha256': registry.fingerprint}
@@ -378,7 +646,25 @@ def generate(store: ControlStore, config: GenerationConfig, *, registry: Depende
     return GeneratedPopulation(columns, manifest, profiles, timings)
 
 
-def _draw(name: str, info: dict, band: str, sex: str, age: int, stream: Stream, cache: dict):
+def _draw(name: str, info: dict, band: str, sex: str, age: int, stream: Stream, cache: dict,
+          drawn_record: dict[str, str | None] | None = None):
+    if info.get("seeded_custom"):
+        if age < info["min_age"]:
+            return NOT_APPLICABLE
+        lband = _labour_band(age)
+        if lband is None:
+            return NOT_APPLICABLE
+        edu_val = (drawn_record or {}).get("education_level")
+        isced = EDUCATION_TO_ISCED.get(str(edu_val or ""))
+        key = (name, lband, sex, isced)
+        cum = cache.get(key)
+        if cum is None:
+            weights = info["conditionals"].get((lband, sex, isced)) or info["conditionals"].get((lband, sex, None))
+            cum = cumulative(weights) if weights and math.fsum(weights) > 0 else None
+            cache[key] = cum
+        if cum is None:
+            return None
+        return info["codes"][stream.weighted_index(cum)]
     if info["selection"] is None:
         return None
     if age < info["min_age"]:

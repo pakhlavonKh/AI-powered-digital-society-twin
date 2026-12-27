@@ -458,3 +458,187 @@ def summarize(report: dict) -> dict:
     return {"constraint_violations": report["constraint_violations"], "status_counts": statuses,
             "provinces": len(report["provinces"]),
             "margins_not_calibrated": sum(len(c.get("margins_not_calibrated", [])) for c in report.get("calibration", []))}
+
+
+def validate_socioeconomic_and_household_joints(
+    columns: dict[str, list],
+    manifest: dict,
+    *,
+    store: ControlStore | None = None,
+    tuik_package_dir: str | None = None,
+    eurostat_raw_dir: str | None = None,
+    eval_year: int = 2025,
+) -> dict:
+    """Comprehensive joint-distribution, working-age employment, copula, and IPU household consistency validator.
+
+    Evaluates:
+    1. Held-out official 3-way ``age × sex × labour_status`` and 4-way ``age × sex × ISCED × labour_status`` TVDs
+       against Eurostat/TÜİK HLFS (``eval_year``, strictly held out from calibration year 2023);
+    2. Provincial HLFS 15+ employment & unemployment rate fit across all covered provinces in ``store``;
+    3. Working-age (26–64) employment distribution & ``socioeconomic.py`` non-collapse verification;
+    4. Multivariate Spearman rank-correlation recovery against empirical Turkish WVS Wave 7 + EBRD LiTS IV copula;
+    5. Household ``type × size`` joint TVD, provincial composition/size TVDs, IPU convergence, and hard kinship
+       invariants (0 minors alone, 0 spousal age gaps >25y, 0 parent-child age gaps <15y, 0 structural zeros).
+    """
+    from collections import Counter
+    from pathlib import Path
+
+    import numpy as np
+
+    from societytwin.config import REPO_ROOT_DEFAULT
+    from societytwin.empirical.copula_calibration import (
+        _normal_score_age,
+        _normal_score_education,
+        _normal_score_employment,
+        _normal_score_hh_size,
+        _spearman_matrix,
+        fit_socioeconomic_joint_copula,
+    )
+    from societytwin.enrichment.socioeconomic import enrich_population_socioeconomic
+    from societytwin.households.linked_synthesis import synthesize_linked_households
+    from societytwin.national.generator import _provincial_hlfs_rates
+    from societytwin.survey.report import population_metrics
+    from societytwin.validation.dependencies import NATIONAL_HOUSEHOLD_TYPE_SIZE_2025
+
+    n = len(columns["synthetic_id"])
+    seed = int(manifest.get("seed", 42))
+    ref_year = int(manifest.get("reference_year", eval_year))
+    t_dir = Path(tuik_package_dir) if tuik_package_dir else (REPO_ROOT_DEFAULT / "data" / "raw" / "tuik_package")
+    if not t_dir.is_dir():
+        t_dir = REPO_ROOT_DEFAULT / "tuik_province_data"
+    e_dir = Path(eurostat_raw_dir) if eurostat_raw_dir else (REPO_ROOT_DEFAULT / "data" / "raw" / "eurostat")
+
+    # 1. Held-out Eurostat 3-way & 4-way joints (marital, education, labour)
+    heldout_eurostat = population_metrics(columns, e_dir, {}, str(eval_year)) if e_dir.is_dir() else {}
+
+    # 2. Provincial HLFS rate recovery across covered provinces
+    prov_hlfs_tvds: list[float] = []
+    if store is not None and any(x is not None for x in columns["labour_status"]):
+        by_prov: dict[str, list[int]] = {}
+        for i, c in enumerate(columns["province_code"]):
+            if columns["age"][i] >= 15 and columns["labour_status"][i] in ("employed", "unemployed", "not_in_labour_force"):
+                by_prov.setdefault(c, []).append(i)
+        for code, idxs in sorted(by_prov.items()):
+            if len(idxs) < 25:
+                continue
+            ctx = _provincial_hlfs_rates(store, geo.province(code), ref_year)
+            if ctx is None:
+                continue
+            w_tot = math.fsum(columns["population_weight"][i] for i in idxs)
+            if w_tot <= 0:
+                continue
+            syn_s = tuple(
+                math.fsum(columns["population_weight"][i] for i in idxs if columns["labour_status"][i] == k) / w_tot
+                for k in ("employed", "unemployed", "not_in_labour_force")
+            )
+            ref_s = ctx["shares"]
+            prov_hlfs_tvds.append(0.5 * sum(abs(a - b) for a, b in zip(syn_s, ref_s)))
+
+    # 3. Working-age (26-64) employment & socioeconomic enrichment audit + Copula correlation recovery
+    records = [{k: columns[k][i] for k in columns} for i in range(n)]
+    enriched = enrich_population_socioeconomic(records, t_dir if t_dir.is_dir() else None, reference_year=ref_year, seed=seed)
+    adults_26_64 = [r for r in enriched if 26 <= int(r["age"]) <= 64]
+    occ_counts = Counter(r["occupation_or_student_status"] for r in adults_26_64)
+    n_26_64 = max(1, len(adults_26_64))
+    working_age_shares = {k: round(occ_counts[k] / n_26_64, 4) for k in ("employed", "unemployed", "not_in_labour_force")}
+
+    adults_18 = [r for r in enriched if int(r["age"]) >= 18]
+    copula_mae: float | None = None
+    edu_inc_rho: float | None = None
+    emp_inc_rho: float | None = None
+    if len(adults_18) >= 50:
+        sim_mat = np.asarray(
+            [
+                (
+                    _normal_score_age(r["age"]),
+                    _normal_score_education(r.get("education_level")),
+                    _normal_score_employment(r.get("labour_status")),
+                    _normal_score_hh_size(r.get("household_size")),
+                    float(r["income_quintile"]),
+                )
+                for r in adults_18
+            ],
+            dtype=np.float64,
+        )
+        sim_sp = _spearman_matrix(sim_mat)
+        ref_cop = fit_socioeconomic_joint_copula(str(REPO_ROOT_DEFAULT))
+        ref_sp = np.asarray(ref_cop["spearman_matrix"], dtype=np.float64)
+        inc_mae = float(np.mean(np.abs(sim_sp[4, :4] - ref_sp[4, :4])))
+        copula_mae = round(inc_mae, 4)
+        edu_inc_rho = round(float(sim_sp[1, 4]), 4)
+        emp_inc_rho = round(float(sim_sp[2, 4]), 4)
+
+    # 4. IPU Linked Household & Person-Household Consistency Audit
+    hh_synth = synthesize_linked_households(records, tuik_package_dir=t_dir if t_dir.is_dir() else None, reference_year=ref_year, seed=seed)
+    hhs = hh_synth["households"]
+    member_ids = [m["synthetic_id"] for h in hhs for m in h["members"]]
+    bijection_ok = len(member_ids) == n and set(member_ids) == set(columns["synthetic_id"])
+    size_matches_roster = all(h["household_size"] == len(h["members"]) for h in hhs)
+
+    # Structural zero check & 2D type × size conditional TVD against NATIONAL_HOUSEHOLD_TYPE_SIZE_2025
+    structural_violations = 0
+    by_type_sz: dict[str, dict[str, float]] = {t: {} for t in NATIONAL_HOUSEHOLD_TYPE_SIZE_2025}
+    for h in hhs:
+        ct = h["canonical_household_type"]
+        sz = h["household_size"]
+        sb = "7+" if sz >= 7 else str(sz)
+        hw = float(h.get("household_weight", 1.0))
+        if (ct == "one_person" and sz != 1) or (ct in ("nuclear_family", "non_family_multi_person") and sz < 2) or (ct == "extended_family" and sz < 3):
+            structural_violations += 1
+        if ct in by_type_sz:
+            by_type_sz[ct][sb] = by_type_sz[ct].get(sb, 0.0) + hw
+
+    type_cond_tvds: dict[str, float] = {}
+    for ct, ref_d in NATIONAL_HOUSEHOLD_TYPE_SIZE_2025.items():
+        tot_ct = sum(by_type_sz[ct].values())
+        if tot_ct > 0:
+            type_cond_tvds[ct] = round(
+                0.5 * sum(abs((by_type_sz[ct].get(sb, 0.0) / tot_ct) - p_ref) for sb, p_ref in ref_d.items()),
+                4,
+            )
+
+    ipu_type_tvds = [rep["household_type_tvd_weighted"] for rep in hh_synth["ipu_diagnostics"].values()]
+    ipu_size_tvds = [rep["household_size_tvd_weighted"] for rep in hh_synth["ipu_diagnostics"].values()]
+    ipu_person_tvds = [rep["person_age_sex_tvd_weighted"] for rep in hh_synth["ipu_diagnostics"].values()]
+
+    return {
+        "population_id": manifest.get("population_id"),
+        "evaluation_year": eval_year,
+        "heldout_eurostat_joints": {
+            "marital_by_age_tvd": heldout_eurostat.get("marital_by_age", {}).get("weighted_tvd"),
+            "education_by_age_tvd": heldout_eurostat.get("education_by_age", {}).get("mean_tvd"),
+            "education_by_age_level_adjusted_tvd": heldout_eurostat.get("education_by_age", {}).get("level_adjusted_mean_tvd"),
+            "labour_3way_age_sex_tvd": heldout_eurostat.get("labour_by_age", {}).get("weighted_tvd_3way_age_sex_labour"),
+            "labour_4way_age_sex_isced_tvd": heldout_eurostat.get("labour_by_age", {}).get("weighted_tvd_4way_age_sex_isced_labour"),
+        },
+        "provincial_hlfs_fit": {
+            "evaluated_provinces": len(prov_hlfs_tvds),
+            "mean_tvd_weighted": round(float(np.mean(prov_hlfs_tvds)), 5) if prov_hlfs_tvds else None,
+            "max_tvd_weighted": round(float(np.max(prov_hlfs_tvds)), 5) if prov_hlfs_tvds else None,
+        },
+        "working_age_26_64_audit": {
+            "records_26_64": len(adults_26_64),
+            "shares": working_age_shares,
+            "misclassification_collapse_detected": working_age_shares["employed"] < 0.25,
+        },
+        "socioeconomic_copula_audit": {
+            "income_predictor_spearman_mae": copula_mae,
+            "education_income_spearman": edu_inc_rho,
+            "employment_income_spearman": emp_inc_rho,
+        },
+        "ipu_household_consistency_audit": {
+            "total_households": hh_synth["total_households"],
+            "mean_household_size_records": hh_synth["mean_household_size"],
+            "mean_household_size_weighted": hh_synth["weighted_mean_household_size"],
+            "resident_roster_bijection": bijection_ok,
+            "size_matches_roster_count": size_matches_roster,
+            "minors_living_alone": hh_synth["minors_living_alone"],
+            "spousal_age_gap_violations_over_25y": hh_synth["spousal_age_gap_violations_over_25y"],
+            "parent_child_age_gap_violations_under_15y": hh_synth["parent_child_age_gap_violations_under_15y"],
+            "structural_zero_violations": structural_violations,
+            "mean_ipu_household_type_tvd_weighted": round(float(np.mean(ipu_type_tvds)), 5) if ipu_type_tvds else None,
+            "mean_ipu_household_size_tvd_weighted": round(float(np.mean(ipu_size_tvds)), 5) if ipu_size_tvds else None,
+            "mean_ipu_person_age_sex_tvd_weighted": round(float(np.mean(ipu_person_tvds)), 5) if ipu_person_tvds else None,
+            "conditional_size_given_type_tvd_vs_national_2025": type_cond_tvds,
+        },
+    }

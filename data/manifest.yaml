@@ -175,6 +175,72 @@ datasets:
       - Same survey as the education seed (temporal hold-out, not an independent source)
     held_out: true
     roles: {development: [2024], evaluation: [2025]}
+  - id: eurostat:lfsa_egaed:TR
+    source: Eurostat (data supplied by TÜİK from the Household Labour Force Survey)
+    title: null
+    title_en: Employed persons by educational attainment level, sex and age (thousands, Türkiye)
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/lfsa_egaed?geo=TR&sinceTimePeriod=2018
+    identifier: lfsa_egaed (updated 2026-12-10)
+    publication_date: null
+    retrieval_date: '2026-12-26'
+    reference_year: [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    geography: Türkiye (national)
+    province_coverage: []
+    variables: [age_band, sex, isced11_group, thousand_persons]
+    units: [thousand persons]
+    licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
+    file: data/raw/eurostat/lfsa_egaed_TR.json
+    checksum: sha256:fea3168dfa47c74206184de24b95f03a7715b9219db7035bde6b76391f8ac73a
+    transformations:
+      - 2023 only -> national 4-way age x sex x ISCED x labour_status seed; 2024 development and 2025 held-out evaluation
+    limitations:
+      - Sample survey of private households; ISCED groups only (0-2, 3-4, 5-8); 75+ covered via lfsa_pganws
+    held_out: true
+    roles: {calibration: [2023], development: [2024], evaluation: [2025]}
+  - id: eurostat:lfsa_agaed:TR
+    source: Eurostat (data supplied by TÜİK from the Household Labour Force Survey)
+    title: null
+    title_en: Active population (labour force) by educational attainment level, sex and age (thousands, Türkiye)
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/lfsa_agaed?geo=TR&sinceTimePeriod=2018
+    identifier: lfsa_agaed (updated 2026-12-10)
+    publication_date: null
+    retrieval_date: '2026-12-26'
+    reference_year: [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    geography: Türkiye (national)
+    province_coverage: []
+    variables: [age_band, sex, isced11_group, thousand_persons]
+    units: [thousand persons]
+    licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
+    file: data/raw/eurostat/lfsa_agaed_TR.json
+    checksum: sha256:7c2068c903bb6226f2e50900300c775351cc98a3336cecc4c90bb79c1b1b0f32
+    transformations:
+      - 2023 only -> unemployed = max(0, active - employed), inactive = max(0, pop - active); 2024 dev, 2025 evaluation
+    limitations:
+      - Sample survey of private households; ISCED groups only (0-2, 3-4, 5-8)
+    held_out: true
+    roles: {calibration: [2023], development: [2024], evaluation: [2025]}
+  - id: eurostat:lfsa_pganws:TR
+    source: Eurostat (data supplied by TÜİK from the Household Labour Force Survey)
+    title: null
+    title_en: Population in private households by sex, age, citizenship and labour status (thousands, Türkiye)
+    url: https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data/lfsa_pganws?geo=TR&sinceTimePeriod=2018
+    identifier: lfsa_pganws (updated 2026-12-10)
+    publication_date: null
+    retrieval_date: '2026-12-26'
+    reference_year: [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    geography: Türkiye (national)
+    province_coverage: []
+    variables: [age_band, sex, citizenship, wstatus, thousand_persons]
+    units: [thousand persons]
+    licence: Eurostat reuse policy (Commission Decision 2011/833/EU), reuse with acknowledgement
+    file: data/raw/eurostat/lfsa_pganws_TR.json
+    checksum: sha256:1f0d203b6c323946c79334b7c611206d0325c689799f33356ea2b4d4903048ba
+    transformations:
+      - 2023 only -> direct age x sex x labour_status seed including Y70-74 and Y_GE75; 2024 dev, 2025 evaluation
+    limitations:
+      - Sample survey of non-institutional private households
+    held_out: true
+    roles: {calibration: [2023], development: [2024], evaluation: [2025]}
   - id: tuik_pkg:agricultural_land_by_province
     source: TÜİK (Turkish Statistical Institute), TÜİK Veri Portalı; team province package
     title: İllere Göre Tarım Alanları (2020-2025)

@@ -873,6 +873,7 @@ def evaluate_household_size_type(
 
     # If no separate household records, check if resident records carry household attributes
     sample_records: list[dict[str, Any]] = []
+    resident_person_unit = False
     if hh_records:
         sample_records = hh_records
     else:
@@ -880,6 +881,7 @@ def evaluate_household_size_type(
         for r in records:
             if r.get("household_type") is not None and r.get("household_size_class") is not None:
                 sample_records.append(r)
+        resident_person_unit = bool(sample_records)
 
     if not sample_records:
         return JointCheckResult(
@@ -903,13 +905,14 @@ def evaluate_household_size_type(
             ),
         )
 
-    # We have household records -> evaluate against national proxy and structural zeros
+    # We have household records (or IPU-linked resident records) -> evaluate against national proxy and structural zeros
     scope: ReferenceAvailabilityScope = "national_proxy"
     scope_label = "national proxy, not Ankara-observed"
 
     structural_violations: list[str] = []
     counters: dict[str, Counter[str]] = {t: Counter() for t in NATIONAL_HOUSEHOLD_TYPE_SIZE_2025}
     weighted: dict[str, Counter[str]] = {t: Counter() for t in NATIONAL_HOUSEHOLD_TYPE_SIZE_2025}
+    person_hh_equiv: dict[str, dict[str, float]] = {t: {} for t in NATIONAL_HOUSEHOLD_TYPE_SIZE_2025}
 
     evaluated_records = 0
     evaluated_weighted = 0.0
@@ -917,17 +920,20 @@ def evaluate_household_size_type(
     for rec in sample_records:
         ht = str(rec.get("household_type", "")).strip()
         hs = str(rec.get("household_size_class", "")).strip()
-        w = float(rec.get("household_weight", rec.get("population_weight", 1.0)))
+        w_raw = float(rec.get("household_weight", rec.get("population_weight", 1.0)))
 
         # Coarsen size into '1', '2', '3', '4', '5', '6', '7+'
         if hs in ("7", "8", "9", "10+", "7+"):
             hs_coarse = "7+"
+            sz_num = 10.0 if hs == "10+" else (7.5 if hs == "7+" else float(int(hs)))
         elif hs in ("1", "2", "3", "4", "5", "6"):
             hs_coarse = hs
+            sz_num = float(int(hs))
         else:
             try:
                 num = int(hs)
                 hs_coarse = "7+" if num >= 7 else str(num)
+                sz_num = float(max(1, num))
             except ValueError:
                 continue
 
@@ -948,10 +954,20 @@ def evaluate_household_size_type(
         elif ht == "non_family_multi_person" and hs_coarse == "1":
             structural_violations.append("non_family_multi_person household with size 1 (must be >= 2)")
 
-        counters[ht][hs_coarse] += 1
+        # When input rows are person-unit records, convert person incidence to household-unit mass (1 / household_size)
+        w = (w_raw / sz_num) if resident_person_unit else w_raw
+        if resident_person_unit:
+            person_hh_equiv[ht][hs_coarse] = person_hh_equiv[ht].get(hs_coarse, 0.0) + (1.0 / sz_num)
+        else:
+            counters[ht][hs_coarse] += 1
         weighted[ht][hs_coarse] += w
         evaluated_records += 1
         evaluated_weighted += w
+
+    if resident_person_unit:
+        for ht, eq_map in person_hh_equiv.items():
+            for hs_c, eq_cnt in eq_map.items():
+                counters[ht][hs_c] = max(1, int(round(eq_cnt))) if eq_cnt >= 0.5 else 0
 
     if structural_violations:
         return JointCheckResult(
@@ -1127,55 +1143,172 @@ def evaluate_age_education(
 
 
 # -----------------------------------------------------------------------------
-# Check 5: Age × Employment (Unverified Empirical Joint)
+# Check 5: Age × Sex × Employment (Unverified when None; HLFS National Proxy when Modelled)
 # -----------------------------------------------------------------------------
+
+# Official TÜİK Youth in Statistics 2025 (Table 10, HLFS 2025, 15+ non-institutional population)
+NATIONAL_LABOUR_BROAD_AGE_SEX_2025: dict[tuple[str, str], dict[str, float]] = {
+    ("male", "15-24"): {"employed": 0.5300, "unemployed": 0.0703, "not_in_labour_force": 0.3997},
+    ("male", "25+"): {"employed": 0.6930, "unemployed": 0.0442, "not_in_labour_force": 0.2628},
+    ("female", "15-24"): {"employed": 0.2670, "unemployed": 0.0758, "not_in_labour_force": 0.6572},
+    ("female", "25+"): {"employed": 0.3310, "unemployed": 0.0339, "not_in_labour_force": 0.6351},
+}
+
 
 def evaluate_age_employment(
     records: list[dict[str, Any]],
     tolerances: CalibrationTolerances,
 ) -> JointCheckResult:
-    """Evaluate age × employment relationship.
+    """Evaluate age × sex × employment relationship.
 
-    Per Phase 1 & 4 protocols:
-    - Provincial tables publish headline survey rates only without person-level joint distribution.
-    - Status is strictly not_evaluable (unverified). Benchmark is never invented.
+    - When ``labour_status`` is unmodelled (``None`` / ``UNAVAILABLE``): strictly ``not_evaluable``
+      under ``unverified_relationships`` (zero invented benchmarks).
+    - When ``labour_status`` is synthesized (e.g. v2 HLFS IPF): evaluated under ``supported_joint_checks``
+      against the 2025 TÜİK HLFS broad-age × sex national proxy benchmark, checking under-15 structural
+      zeros and guarding against working-age (26–64) ``not_in_labour_force`` misclassification collapse.
     """
     check_id = "joint_age_employment"
-    scope: ReferenceAvailabilityScope = "unverified_no_reference"
-    scope_label = "unverified (no empirical reference)"
 
-    evaluated_records = len(records)
-    evaluated_weighted = sum(float(r.get("population_weight", 1.0)) for r in records)
-
-    # Check if any records claim employment status
     has_status = any(r.get("labour_status") not in (None, "", "UNAVAILABLE") for r in records)
-
     if not has_status:
-        reason = (
-            "Empirical person-level labour force status is not modelled in baseline generator (marked UNAVAILABLE "
-            "in dependency registry); TÜİK provincial labour indicators publish aggregate headline survey rates "
-            "only without age-conditional joint counts. Benchmark not invented per validation protocol."
+        evaluated_records = len(records)
+        evaluated_weighted = sum(float(r.get("population_weight", 1.0)) for r in records)
+        return JointCheckResult(
+            check_id=check_id,
+            name="Age × Employment Status Joint Distribution",
+            dimensions=("age", "labour_status"),
+            category="unverified_relationships",
+            status="not_evaluable",
+            scope="unverified_no_reference",
+            scope_label="unverified (no empirical reference)",
+            reason=(
+                "Empirical person-level labour force status is not modelled in baseline generator (marked UNAVAILABLE "
+                "in dependency registry); TÜİK provincial labour indicators publish aggregate headline survey rates "
+                "only without age-conditional joint counts. Benchmark not invented per validation protocol."
+            ),
+            evaluated_records=evaluated_records,
+            evaluated_weighted_total=evaluated_weighted,
+            notes=(
+                "TÜİK HLFS provides headline provincial LFPR/employment/unemployment rates only (TR51/NUTS-2 only for details).",
+                "Person-level labour status is marked UNAVAILABLE in dependency_registry.yaml.",
+            ),
         )
+
+    scope: ReferenceAvailabilityScope = "national_proxy"
+    scope_label = "national proxy, not Ankara-observed"
+    structural_violations: list[str] = []
+    counters: dict[tuple[str, str], Counter[str]] = {k: Counter() for k in NATIONAL_LABOUR_BROAD_AGE_SEX_2025}
+    weighted: dict[tuple[str, str], Counter[str]] = {k: Counter() for k in NATIONAL_LABOUR_BROAD_AGE_SEX_2025}
+    evaluated_records = 0
+    evaluated_weighted = 0.0
+    working_age_26_64 = 0
+    working_age_employed = 0
+
+    for rec in records:
+        age = rec.get("age")
+        if age is None:
+            ag = str(rec.get("age_group", ""))
+            low, _ = band_bounds(ag) if ag in AGE_GROUPS else (None, None)
+            age = low if low is not None else 0
+        ls = rec.get("labour_status")
+        w = float(rec.get("population_weight", 1.0))
+        if age < 15:
+            if ls not in (None, NOT_APPLICABLE, "not_applicable"):
+                structural_violations.append(f"Child age {age} has invalid labour_status {ls!r} (must be not_applicable).")
+            continue
+        if ls not in ("employed", "unemployed", "not_in_labour_force"):
+            continue
+        sex = "male" if str(rec.get("sex", "male")).lower() == "male" else "female"
+        b_band = _broad_age_band(age)
+        if not b_band:
+            continue
+        counters[(sex, b_band)][str(ls)] += 1
+        weighted[(sex, b_band)][str(ls)] += w
+        evaluated_records += 1
+        evaluated_weighted += w
+        if 26 <= age <= 64:
+            working_age_26_64 += 1
+            if ls == "employed":
+                working_age_employed += 1
+
+    if structural_violations:
+        return JointCheckResult(
+            check_id=check_id,
+            name="Sex × Age × Employment Status Joint Distribution",
+            dimensions=("sex", "age_band", "labour_status"),
+            category="supported_joint_checks",
+            status="fail",
+            scope=scope,
+            scope_label=scope_label,
+            reason=f"Structural zero violation: {len(structural_violations)} children < 15 carry adult labour force status.",
+            reference_dataset_id="tuik_hlfs_broad_age_sex_2025",
+            reference_geography="TR",
+            reference_year=2025,
+            reference_title="TÜİK İstatistiklerle Gençlik 2025 (Table 10, HLFS 2025) labour status by age and sex",
+            evaluated_records=evaluated_records,
+            evaluated_weighted_total=evaluated_weighted,
+            structural_zero_violations=tuple(structural_violations[:20]),
+        )
+
+    evals: list[ConditioningGroupEvaluation] = []
+    failed_reasons: list[str] = []
+    for (s, b), ref_dist in NATIONAL_LABOUR_BROAD_AGE_SEX_2025.items():
+        g_eval = _evaluate_slice_against_distribution(
+            group_key=f"sex={s}|age_band={b}",
+            dimensions={"sex": s, "age_band": b},
+            observed_counter=counters[(s, b)],
+            observed_weighted_counter=weighted[(s, b)],
+            reference_distribution=ref_dist,
+            alpha=tolerances.familywise_alpha,
+        )
+        evals.append(g_eval)
+        if g_eval.status == "fail":
+            failed_reasons.append(f"Group ({s}, {b}): {g_eval.reason}")
+
+    if working_age_26_64 >= 20 and (working_age_employed / working_age_26_64) < 0.25:
+        failed_reasons.append(
+            f"Working-age (26-64) employment collapse: only {working_age_employed}/{working_age_26_64} "
+            f"({100 * working_age_employed / working_age_26_64:.1f}%) adults aged 26-64 are employed."
+        )
+
+    overall_tvd_rec = sum(e.tvd_records * e.records_in_group for e in evals) / max(1, evaluated_records)
+    overall_tvd_wt = sum(e.tvd_weighted * e.weighted_in_group for e in evals) / max(1.0, evaluated_weighted)
+    max_z = max(abs(e.max_abs_z or 0.0) for e in evals)
+    max_pp = max(e.max_abs_pp_records for e in evals)
+
+    if failed_reasons:
+        status: CheckStatus = "fail"
+        reason = "Age-sex conditional employment failure against HLFS National Proxy: " + " | ".join(failed_reasons)
     else:
+        status = "pass"
         reason = (
-            "Empirical person-level age × employment joint distribution is unobserved in provincial TÜİK tables; "
-            "benchmark not invented per validation protocol."
+            f"Sex × age × labour_status joint distribution is consistent with TÜİK HLFS 2025 national proxy: "
+            f"overall TVD={overall_tvd_rec:.4f}, working-age (26-64) employment={100 * working_age_employed / max(1, working_age_26_64):.1f}%."
         )
 
     return JointCheckResult(
         check_id=check_id,
-        name="Age × Employment Status Joint Distribution",
-        dimensions=("age", "labour_status"),
-        category="unverified_relationships",
-        status="not_evaluable",
+        name="Sex × Age × Employment Status Joint Distribution",
+        dimensions=("sex", "age_band", "labour_status"),
+        category="supported_joint_checks",
+        status=status,
         scope=scope,
         scope_label=scope_label,
         reason=reason,
+        reference_dataset_id="tuik_hlfs_broad_age_sex_2025",
+        reference_geography="TR",
+        reference_year=2025,
+        reference_title="TÜİK İstatistiklerle Gençlik 2025 (Table 10, HLFS 2025) labour status by age and sex",
         evaluated_records=evaluated_records,
         evaluated_weighted_total=evaluated_weighted,
+        overall_tvd_records=overall_tvd_rec,
+        overall_tvd_weighted=overall_tvd_wt,
+        max_abs_z=max_z,
+        max_abs_pp_deviation=max_pp,
+        conditioning_evaluations=tuple(evals),
         notes=(
-            "TÜİK HLFS provides headline provincial LFPR/employment/unemployment rates only (TR51/NUTS-2 only for details).",
-            "Person-level labour status is marked UNAVAILABLE in dependency_registry.yaml.",
+            "Benchmark derived from TÜİK Household Labour Force Statistics 2025 (15-24 vs 25+ by sex).",
+            "Tagged as national proxy: provincial IPF adjusts overall province employment/unemployment levels.",
         ),
     )
 
@@ -1263,12 +1396,13 @@ def validate_dependencies(
 
     # 3. Partition checks into the three required sections
     supported_joint_checks: list[JointCheckResult] = [check_age_mat, check_sex_age_mat]
-    unverified_relationships: list[JointCheckResult] = [check_edu, check_emp]
+    unverified_relationships: list[JointCheckResult] = [check_edu]
 
-    if check_hh.category == "supported_joint_checks":
-        supported_joint_checks.append(check_hh)
-    else:
-        unverified_relationships.append(check_hh)
+    for dyn_check in (check_emp, check_hh):
+        if dyn_check.category == "supported_joint_checks":
+            supported_joint_checks.append(dyn_check)
+        else:
+            unverified_relationships.append(dyn_check)
 
     # Metadata extraction
     pop_id = str(manifest.get("population_id", f"pop-custom-n{n_records}"))

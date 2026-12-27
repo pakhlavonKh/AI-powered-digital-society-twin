@@ -36,13 +36,14 @@ from societytwin.survey.metrics import METRIC_DEFINITIONS, cramers_v, distributi
 
 REPORT_VERSION = "accuracy-report-1"
 MARITAL = ("never_married", "married", "divorced", "widowed")
+LABOUR = ("employed", "unemployed", "not_in_labour_force")
 ISCED = ("ED0-2", "ED3_4", "ED5-8")
-EVAL_DATASETS = ("demo_pjanmarsta", "edat_lfse_03")
+EVAL_DATASETS = ("demo_pjanmarsta", "edat_lfse_03", "lfsa_pganws", "lfsa_egaed", "lfsa_agaed")
 EDU_AGE = {"20-24": ["20-24"], "25-29": ["25-29"], "30-34": ["30-34"], "35-44": ["35-39", "40-44"],
            "45-54": ["45-49", "50-54"], "55-64": ["55-59", "60-64"]}
 YEARS_OF_SCHOOLING = {"illiterate": 0, "literate_no_diploma": 2, "primary": 5, "basic_8yr": 8, "lower_secondary": 8,
                       "upper_secondary": 12, "higher_education": 15, "masters": 17.5, "doctorate": 21}
-TARGETS = {"marital_tvd": 0.05, "education_tvd": 0.05, "impossible_personas": 0, "survey_mae_pp": 3.0,
+TARGETS = {"marital_tvd": 0.05, "education_tvd": 0.05, "labour_tvd": 0.05, "impossible_personas": 0, "survey_mae_pp": 3.0,
            "province_survey_tvd": 0.05}
 
 
@@ -106,6 +107,59 @@ def eurostat_education(raw_dir: Path, year: str) -> dict | None:
             continue
         out[({"M": "male", "F": "female"}[key[pos["sex"]]], key[pos["age"]][1:])][key[pos["isced11"]]] = v
     return dict(out)
+
+
+def eurostat_labour(raw_dir: Path, year: str) -> dict | None:
+    """Held-out Eurostat/TÜİK HLFS 3-way (sex × age_band) and 4-way (sex × age_band × ISCED) labour distributions."""
+    got_w = _load(raw_dir, "lfsa_pganws")
+    if got_w is None:
+        return None
+    dims_w, vals_w = got_w
+
+    def _ws(sex: str, age_code: str, ws: str) -> float:
+        key = {"freq": "A", "unit": "THS_PER", "sex": sex, "citizen": "TOTAL", "age": age_code, "wstatus": ws,
+               "geo": "TR", "time": year}
+        v = vals_w.get(tuple(key[d] for d in dims_w))
+        return max(float(v), 0.0) if v is not None else 0.0
+
+    by_sex_age: dict[tuple[str, str], dict[str, float]] = {}
+    for code, sex in seeds_mod.SEX_CODES.items():
+        for band in seeds_mod.LABOUR_BANDS:
+            age_code = "Y_GE75" if band == "75+" else f"Y{band}"
+            pop = _ws(code, age_code, "POP")
+            emp = min(pop, _ws(code, age_code, "EMP"))
+            ina = min(max(pop - emp, 0.0), _ws(code, age_code, "INAC"))
+            une_obs = _ws(code, age_code, "UNE")
+            une = une_obs if une_obs > 0 else max(pop - emp - ina, 0.0)
+            if emp + une + ina > 0:
+                by_sex_age[(sex, band)] = {"employed": emp, "unemployed": une, "not_in_labour_force": ina}
+
+    by_sex_age_isced: dict[tuple[str, str, str], dict[str, float]] = {}
+    got_p = _load(raw_dir, "lfsa_pgaed")
+    got_e = _load(raw_dir, "lfsa_egaed")
+    got_a = _load(raw_dir, "lfsa_agaed")
+    if got_p and got_e and got_a:
+        dims_p, vals_p = got_p
+        dims_e, vals_e = got_e
+        dims_a, vals_a = got_a
+
+        def _ea(vals: dict, dims: list[str], sex: str, age_code: str, isced: str) -> float:
+            key = {"freq": "A", "unit": "THS_PER", "sex": sex, "age": age_code, "isced11": isced, "geo": "TR", "time": year}
+            v = vals.get(tuple(key[d] for d in dims))
+            return max(float(v), 0.0) if v is not None else 0.0
+
+        for code, sex in seeds_mod.SEX_CODES.items():
+            for band in seeds_mod.LFS_BANDS:
+                for g in ISCED:
+                    pop = _ea(vals_p, dims_p, code, f"Y{band}", g)
+                    act = min(pop, _ea(vals_a, dims_a, code, f"Y{band}", g))
+                    emp = min(act, _ea(vals_e, dims_e, code, f"Y{band}", g))
+                    une = max(act - emp, 0.0)
+                    ina = max(pop - act, 0.0)
+                    if emp + une + ina > 0:
+                        by_sex_age_isced[(sex, band, g)] = {"employed": emp, "unemployed": une, "not_in_labour_force": ina}
+
+    return {"by_sex_age": by_sex_age, "by_sex_age_isced": by_sex_age_isced}
 
 
 # ------------------------------------------------------------------------------------------------ population metrics
@@ -216,6 +270,55 @@ def population_metrics(cols: dict, raw_dir: Path, tuik_indicators: dict, year: s
                                  "disagree on attainment LEVELS at ages 20–64. The adjusted TVD rescales the LFS table to the "
                                  "register's group totals (IPF), isolating the age structure; the raw TVD includes the source gap."),
             "source_gap_20_64": source_gap, "cells": raw_cells}
+    # held-out labour_status × age × sex and 4-way labour_status × age × sex × ISCED (Eurostat/TÜİK HLFS)
+    lref = eurostat_labour(raw_dir, year)
+    has_synth_labour = any(x in LABOUR for x in cols.get("labour_status", ()))
+    if lref is None:
+        out["labour_by_age"] = {"status": "unavailable", "reason": "lfsa_pganws not downloaded"}
+    elif not has_synth_labour:
+        out["labour_by_age"] = {"status": "unavailable", "reason": "Population has no synthesized labour_status (unseeded flat build)."}
+    else:
+        syn_sa: dict = defaultdict(lambda: dict.fromkeys(LABOUR, 0.0))
+        syn_sai: dict = defaultdict(lambda: dict.fromkeys(LABOUR, 0.0))
+        for s, a, e, ls, wi in zip(cols["sex"], cols["age"], cols["education_level"], cols["labour_status"], w):
+            if ls not in LABOUR or a < 15:
+                continue
+            lband = "75+" if a >= 75 else f"{(a // 5) * 5}-{(a // 5) * 5 + 4}"
+            syn_sa[(s, lband)][ls] += wi
+            grp = seeds_mod.EDUCATION_TO_ISCED.get(str(e or ""))
+            if grp in ISCED and lband in seeds_mod.LFS_BANDS:
+                syn_sai[(s, lband, grp)][ls] += wi
+        sa_cells, sa_tot, sa_tvd = [], 0.0, 0.0
+        for (s, b), r in sorted(lref["by_sex_age"].items()):
+            sv = syn_sa.get((s, b))
+            if not sv or sum(sv.values()) <= 0:
+                continue
+            rv = [r[k] for k in LABOUR]
+            met = distribution_metrics(rv, [sv[k] for k in LABOUR])
+            rn = sum(rv)
+            sa_tot += rn
+            sa_tvd += rn * met["tvd"]
+            sa_cells.append({"sex": s, "band": b, "tvd": met["tvd"]})
+        sai_tvds, sai_tot, sai_wt_tvd = [], 0.0, 0.0
+        for (s, b, g), r in sorted(lref["by_sex_age_isced"].items()):
+            sv = syn_sai.get((s, b, g))
+            if not sv or sum(sv.values()) <= 0:
+                continue
+            rv = [r[k] for k in LABOUR]
+            met = distribution_metrics(rv, [sv[k] for k in LABOUR])
+            rn = sum(rv)
+            sai_tot += rn
+            sai_wt_tvd += rn * met["tvd"]
+            sai_tvds.append(met["tvd"])
+        out["labour_by_age"] = {
+            "status": "measured",
+            "source": f"Eurostat lfsa_pganws + lfsa_egaed/agaed {year} (TÜİK HLFS, held-out from 2023 seed)",
+            "weighted_tvd_3way_age_sex_labour": (sa_tvd / sa_tot) if sa_tot > 0 else None,
+            "weighted_tvd_4way_age_sex_isced_labour": (sai_wt_tvd / sai_tot) if sai_tot > 0 else None,
+            "mean_tvd_4way_cells": float(np.mean(sai_tvds)) if sai_tvds else None,
+            "cells_3way": len(sa_cells),
+            "cells_4way": len(sai_tvds),
+        }
     return out | _independent(cols, tuik_indicators)
 
 

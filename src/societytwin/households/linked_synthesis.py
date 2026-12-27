@@ -1,11 +1,14 @@
-"""Deterministic Linked Multi-Member Household Synthesizer (`tr-linked-households-v1`).
+"""Deterministic IPU-Calibrated Linked Multi-Member Household Synthesizer (`tr-linked-households-v2`).
 
 Partitions synthetic resident records within each province (and Ankara district)
-into coherent multi-member household units (`LHH-<prov>-<idx>`) enforcing:
+into coherent multi-member household units (`LHH-<prov>-<idx>`) via quota-guided
+kinship reconstruction and Iterative Proportional Updating (IPU — Ye et al., 2009):
 1. Zero minors (<18) living alone: every minor co-resides with >= 1 adult guardian.
-2. Married spousal pairing within realistic age differences, nuclear children attached
-   to adult parents, and elders (60+) integrated into extended families where eligible.
-3. Shared intra-household physical & economic environment: one shared `dwelling_tenure`,
+2. Bounded spousal age pairing (|age_m - age_f| <= 20) and biological parent-child age gaps
+   (max_parent_age - child_age >= 15), including co-resident unmarried adult children (18–35).
+3. Exact provincial household composition and size distribution matching + joint person+household
+   IPU weight calibration (`household_weight`, `ipu_diagnostics`).
+4. Shared intra-household physical & economic environment: one shared `dwelling_tenure`,
    `heating_system`, `heating_fuel`, `shared_car_ownership`, pooled household monthly
    disposable TRY, and OECD-modified equivalised monthly income (`1 + 0.5*(A-1) + 0.3*C`).
 """
@@ -13,27 +16,61 @@ into coherent multi-member household units (`LHH-<prov>-<idx>`) enforcing:
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from societytwin.enrichment.master_persona import enrich_master_persona
+from societytwin.enrichment.master_persona import enrich_master_persona, resolve_tuik_data_dir
+from societytwin.households.ipu_linker import (
+    COMPOSITION_TO_CANONICAL_TYPE,
+    ipu_calibrate_household_weights,
+    load_provincial_household_csv_table,
+    partition_province_residents,
+    reconstruct_provincial_household_targets,
+    size_to_class,
+)
 from societytwin.national.rng import Stream
+
+_DEFAULT_PROVINCE_HH_CTX: dict[str, Any] = {
+    "province_code": "06",
+    "source_year": 2025,
+    "source_id": "tuik_pkg:households_size_and_types",
+    "households_total": 1_987_216.0,
+    "average_household_size": 2.8636,
+    "composition_counts": {
+        "one_person": 400_484.0,
+        "nuclear_couple_only": 292_350.0,
+        "nuclear_couple_with_children": 785_228.0,
+        "nuclear_lone_parent": 234_842.0,
+        "extended_family": 205_415.0,
+        "multi_person_no_family": 68_897.0,
+    },
+    "lone_father_share": 0.2137,
+}
 
 
 def _build_household_unit(
     hh_id: str,
-    hh_type: str,
+    hh_composition: str,
     member_entries: list[tuple[dict[str, Any], dict[str, Any], str]],
 ) -> dict[str, Any]:
-    """Construct one reconciled linked household with shared dwelling, car, and pooled income."""
-    # Head / anchor is the first adult member (highest age or primary earner)
+    """Construct one reconciled linked household with shared dwelling, car, kinship pointers, and pooled income."""
     adults = [e for e in member_entries if int(e[0].get("age") or 0) >= 18]
     minors = [e for e in member_entries if int(e[0].get("age") or 0) < 18]
     anchor_rec, anchor_mp, _ = adults[0] if adults else member_entries[0]
     av = anchor_mp["values"]
+    head_id = str(anchor_rec["synthetic_id"])
 
-    # Pool adult personal income contributions realistically (primary 100%, secondary earners/pensioners 55%)
+    # Identify spouse & parent pointers for explicit intra-household kinship graph
+    spouse_ids = [str(rec["synthetic_id"]) for rec, _, role in member_entries if role == "spouse_or_partner"]
+    parent_ids = [
+        str(rec["synthetic_id"])
+        for rec, _, role in member_entries
+        if role in ("spouse_or_partner", "lone_parent")
+    ]
+
+    # Pool adult personal income contributions realistically (primary 100%, secondary earners/pensioners 52%)
     adult_incomes = sorted(
         [float(mp["values"].get("estimated_monthly_disposable_income_try") or 24_000.0) for _, mp, _ in adults],
         reverse=True,
@@ -50,27 +87,55 @@ def _build_household_unit(
     equivalised_try = round(pooled_try / oecd_scale, 0)
 
     shared_car = any(bool(mp["values"].get("car_ownership")) for _, mp, _ in adults) if adults else False
+    canonical_type = COMPOSITION_TO_CANONICAL_TYPE.get(hh_composition, "nuclear_family")
+
+    # Detailed 7-leaf TÜİK composition (distinguishing lone_father vs lone_mother)
+    detailed_leaf = hh_composition
+    if hh_composition == "nuclear_lone_parent":
+        lp_sex = next((str(rec.get("sex") or "").lower() for rec, _, r in member_entries if r == "lone_parent"), "female")
+        detailed_leaf = "lone_father" if lp_sex == "male" else "lone_mother"
+
     roster = []
     for rec, mp, role in member_entries:
         mv = mp["values"]
+        sid = str(rec["synthetic_id"])
+        sp_ptr = (
+            next((other for other in spouse_ids if other != sid), None)
+            if role == "spouse_or_partner" and len(spouse_ids) >= 2
+            else None
+        )
+        par_ptrs = (
+            [pid for pid in parent_ids if pid != sid]
+            if role in ("dependent_minor", "adult_child_or_student")
+            else []
+        )
         roster.append({
-            "synthetic_id": str(rec["synthetic_id"]),
+            "synthetic_id": sid,
             "age": int(rec.get("age") or 0),
             "age_group": str(rec.get("age_group") or ""),
             "sex": str(rec.get("sex") or ""),
             "marital_status": str(mv.get("marital_status") or ""),
             "household_role": role,
+            "head_id": head_id,
+            "spouse_id": sp_ptr,
+            "parent_ids": par_ptrs,
             "labour_status": str(mv.get("labour_status") or ""),
             "student_status": str(mv.get("student_status") or ""),
         })
 
+    sz = len(member_entries)
     return {
         "household_id": hh_id,
         "province_code": str(anchor_rec.get("province_code") or "06").zfill(2),
         "province_name": str(anchor_rec.get("province_name") or av.get("province_name") or ""),
         "district_name": av.get("district_name"),
-        "household_type": hh_type,
-        "household_size": len(member_entries),
+        "household_type": hh_composition,
+        "canonical_household_type": canonical_type,
+        "household_composition_leaf": detailed_leaf,
+        "household_size": sz,
+        "household_size_class": size_to_class(sz),
+        "household_weight": 1.0,
+        "household_design_weight": 1.0,
         "adult_count": len(adults),
         "minor_count": n_minors,
         "shared_dwelling_tenure": str(av.get("dwelling_tenure") or "owner_occupied"),
@@ -93,7 +158,11 @@ def synthesize_linked_households(
     reference_year: int | None = None,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Deterministically group synthetic resident records into linked multi-member households."""
+    """Deterministically group synthetic resident records into IPU-calibrated linked multi-member households."""
+    ref_yr = int(reference_year or 2025)
+    resolved_tuik = resolve_tuik_data_dir(tuik_package_dir, repo_root)
+    prov_hh_table = load_provincial_household_csv_table(str(resolved_tuik) if resolved_tuik else "", reference_year=ref_yr)
+
     by_province: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     for raw in records:
         rec = dict(raw)
@@ -110,151 +179,49 @@ def synthesize_linked_households(
     households: list[dict[str, Any]] = []
     by_member: dict[str, dict[str, Any]] = {}
     counters: dict[str, int] = {}
+    province_ipu_reports: dict[str, dict[str, Any]] = {}
 
     for pcode, items in sorted(by_province.items()):
-        stream = Stream(f"linked_hh:v1:{pcode}", int(seed))
-        ordered = stream.shuffle(sorted(items, key=lambda x: str(x[0]["synthetic_id"])))
-
-        minors: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        married_m: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        married_f: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        elders_unmarried: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        unmarried_adults: list[tuple[dict[str, Any], dict[str, Any]]] = []
-
-        for rec, mp in ordered:
-            age = int(rec.get("age") or 30)
-            sex = str(rec.get("sex") or "female").lower()
-            mar = str(mp["values"].get("marital_status") or "")
-            if age < 18:
-                minors.append((rec, mp))
-            elif mar == "married":
-                if sex == "male":
-                    married_m.append((rec, mp))
-                else:
-                    married_f.append((rec, mp))
-            elif age >= 62:
-                elders_unmarried.append((rec, mp))
-            else:
-                unmarried_adults.append((rec, mp))
-
-        # Sort by district/settlement then age so co-located age-compatible spouses match preferentially
-        married_m.sort(key=lambda x: (str(x[1]["values"].get("district_name") or ""), int(x[0].get("age") or 35)))
-        married_f.sort(key=lambda x: (str(x[1]["values"].get("district_name") or ""), int(x[0].get("age") or 35)))
-
-        def _next_id(pc: str = pcode) -> str:
-            counters[pc] = counters.get(pc, 0) + 1
-            return f"LHH-{pc}-{counters[pc]:05d}"
-
-        family_cores: list[list[tuple[dict[str, Any], dict[str, Any], str]]] = []
-        n_couples = min(len(married_m), len(married_f))
-        for idx in range(n_couples):
-            m_pair = married_m[idx]
-            f_pair = married_f[idx]
-            family_cores.append([
-                (m_pair[0], m_pair[1], "spouse_or_partner"),
-                (f_pair[0], f_pair[1], "spouse_or_partner"),
-            ])
-
-        leftover_married = married_m[n_couples:] + married_f[n_couples:]
-        lone_parent_candidates = [x for x in (leftover_married + unmarried_adults) if int(x[0].get("age") or 0) >= 24]
-        young_unmarried = [x for x in (leftover_married + unmarried_adults) if int(x[0].get("age") or 0) < 24]
-
-        # Attach every minor (<18) to a couple core first, then to lone-parent adults so 0 minors ever live alone
-        lone_units: dict[str, list[tuple[dict[str, Any], dict[str, Any], str]]] = {}
-        used_lone_ids: set[str] = set()
-
-        for m_rec, m_mp in minors:
-            m_age = int(m_rec.get("age") or 10)
-            eligible_cores = [
-                core for core in family_cores
-                if len(core) < 6 and max(int(c[0].get("age") or 30) for c in core[:2]) >= m_age + 15
-            ]
-            if eligible_cores:
-                chosen_core = eligible_cores[stream.below(len(eligible_cores))]
-                chosen_core.append((m_rec, m_mp, "dependent_minor"))
-            elif lone_parent_candidates:
-                parent_rec, parent_mp = lone_parent_candidates[stream.below(len(lone_parent_candidates))]
-                pid = str(parent_rec["synthetic_id"])
-                if pid not in lone_units:
-                    lone_units[pid] = [(parent_rec, parent_mp, "lone_parent")]
-                    used_lone_ids.add(pid)
-                lone_units[pid].append((m_rec, m_mp, "dependent_minor"))
-            elif family_cores:
-                family_cores[stream.below(len(family_cores))].append((m_rec, m_mp, "dependent_minor"))
-            elif elders_unmarried:
-                e_rec, e_mp = elders_unmarried[0]
-                eid = str(e_rec["synthetic_id"])
-                if eid not in lone_units:
-                    lone_units[eid] = [(e_rec, e_mp, "elder_relative")]
-                    used_lone_ids.add(eid)
-                lone_units[eid].append((m_rec, m_mp, "dependent_minor"))
-            elif young_unmarried:
-                y_rec, y_mp = young_unmarried[0]
-                yid = str(y_rec["synthetic_id"])
-                if yid not in lone_units:
-                    lone_units[yid] = [(y_rec, y_mp, "lone_parent")]
-                    used_lone_ids.add(yid)
-                lone_units[yid].append((m_rec, m_mp, "dependent_minor"))
-            else:
-                # Edge case if filtered cohort consists ONLY of minors (no adults in slice)
-                lone_units[str(m_rec["synthetic_id"])] = [(m_rec, m_mp, "dependent_minor")]
-
-        # Attach ~45% of unmarried elders into extended family cores when available
-        remaining_elders: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        for e_rec, e_mp in elders_unmarried:
-            if str(e_rec["synthetic_id"]) in used_lone_ids:
-                continue
-            if family_cores and stream.random() < 0.45:
-                core = family_cores[stream.below(len(family_cores))]
-                core.append((e_rec, e_mp, "elder_relative"))
-            else:
-                remaining_elders.append((e_rec, e_mp))
-
-        # Attach ~45% of young unmarried adults (18-23) to family cores as resident adult children/students
-        remaining_young: list[tuple[dict[str, Any], dict[str, Any]]] = []
-        for y_rec, y_mp in young_unmarried:
-            if str(y_rec["synthetic_id"]) in used_lone_ids:
-                continue
-            if family_cores and stream.random() < 0.48:
-                core = family_cores[stream.below(len(family_cores))]
-                core.append((y_rec, y_mp, "adult_child_or_student"))
-            else:
-                remaining_young.append((y_rec, y_mp))
-
-        # Emit couple/extended households
-        for core in family_cores:
-            has_elder = any(r == "elder_relative" for _, _, r in core)
-            has_child = any(r in ("dependent_minor", "adult_child_or_student") for _, _, r in core)
-            htype = "extended_family" if has_elder else ("nuclear_couple_with_children" if has_child else "nuclear_couple_only")
-            unit = _build_household_unit(_next_id(), htype, core)
-            households.append(unit)
-            for m in unit["members"]:
-                by_member[m["synthetic_id"]] = unit
-
-        # Emit lone-parent households
-        for unit_members in lone_units.values():
-            htype = "nuclear_lone_parent" if len(unit_members) >= 2 else "one_person"
-            unit = _build_household_unit(_next_id(), htype, unit_members)
-            households.append(unit)
-            for m in unit["members"]:
-                by_member[m["synthetic_id"]] = unit
-
-        # Remaining unpartnered adults -> mix of one_person and 2-3 person shared households
-        pool_unpartnered = [
-            x for x in (lone_parent_candidates + remaining_young + remaining_elders)
-            if str(x[0]["synthetic_id"]) not in used_lone_ids
+        sorted_items = sorted(items, key=lambda x: str(x[0]["synthetic_id"]))
+        hh_ctx = prov_hh_table.get(pcode) or {**_DEFAULT_PROVINCE_HH_CTX, "province_code": pcode}
+        res_inputs = [
+            {
+                "synthetic_id": str(rec["synthetic_id"]),
+                "age": int(rec.get("age") or 30),
+                "sex": str(rec.get("sex") or "female").lower(),
+                "marital_status": str(mp["values"].get("marital_status") or ""),
+                "labour_status": str(mp["values"].get("labour_status") or ""),
+                "district_name": mp["values"].get("district_name"),
+                "urbanicity": str(rec.get("urbanicity") or ""),
+                "population_weight": float(rec.get("population_weight") or 1.0),
+            }
+            for rec, mp in sorted_items
         ]
-        idx = 0
-        while idx < len(pool_unpartnered):
-            rec_i, mp_i = pool_unpartnered[idx]
-            if idx + 1 < len(pool_unpartnered) and int(rec_i.get("age") or 30) < 35 and stream.random() < 0.34:
-                span = 3 if (idx + 2 < len(pool_unpartnered) and stream.random() < 0.3) else 2
-                grp = [(pool_unpartnered[j][0], pool_unpartnered[j][1], "housemate") for j in range(idx, idx + span)]
-                unit = _build_household_unit(_next_id(), "multi_person_no_family", grp)
-                idx += span
-            else:
-                unit = _build_household_unit(_next_id(), "one_person", [(rec_i, mp_i, "single_adult")])
-                idx += 1
+        stream = Stream(f"linked_hh:ipu:v2:{pcode}", int(seed))
+        specs, meta = partition_province_residents(res_inputs, hh_ctx, stream)
+        targets = meta.get("targets") or reconstruct_provincial_household_targets(hh_ctx)
+
+        prov_units: list[dict[str, Any]] = []
+        person_weights: dict[str, float] = {r["synthetic_id"]: r["population_weight"] for r in res_inputs}
+        for sp in specs:
+            counters[pcode] = counters.get(pcode, 0) + 1
+            hh_id = f"LHH-{pcode}-{counters[pcode]:05d}"
+            member_entries = [
+                (sorted_items[idx][0], sorted_items[idx][1], role)
+                for idx, role in sp["members"]
+            ]
+            unit = _build_household_unit(hh_id, sp["composition"], member_entries)
+            prov_units.append(unit)
+
+        ipu_rep = ipu_calibrate_household_weights(
+            prov_units,
+            target_type_shares=targets["type_shares"],
+            target_size_band_shares=targets["size_band_shares"],
+            person_weights_by_id=person_weights,
+        )
+        province_ipu_reports[pcode] = ipu_rep
+
+        for unit in prov_units:
             households.append(unit)
             for m in unit["members"]:
                 by_member[m["synthetic_id"]] = unit
@@ -269,27 +236,56 @@ def synthesize_linked_households(
             for idx_o, oh in enumerate(orphan_units):
                 target_hh = adult_households[idx_o % len(adult_households)]
                 for m in oh["members"]:
+                    m["household_role"] = "dependent_minor_sibling_or_ward"
+                    m["head_id"] = target_hh["members"][0]["head_id"]
                     target_hh["members"].append(m)
                     target_hh["household_size"] += 1
+                    target_hh["household_size_class"] = size_to_class(target_hh["household_size"])
                     target_hh["minor_count"] += 1
+                    if target_hh["household_type"] == "one_person":
+                        target_hh["household_type"] = "multi_person_no_family"
+                        target_hh["canonical_household_type"] = "non_family_multi_person"
                     by_member[m["synthetic_id"]] = target_hh
 
     total_persons = sum(h["household_size"] for h in households)
     n_hh = len(households)
     type_counts: dict[str, int] = {}
+    canonical_type_counts: dict[str, int] = {}
     minors_alone = 0
+    spousal_gap_over_25 = 0
+    parent_child_gap_under_15 = 0
+
     for h in households:
         type_counts[h["household_type"]] = type_counts.get(h["household_type"], 0) + 1
+        ct = h["canonical_household_type"]
+        canonical_type_counts[ct] = canonical_type_counts.get(ct, 0) + 1
         if h["minor_count"] > 0 and h["adult_count"] == 0:
             minors_alone += h["minor_count"]
+        spouses = [m["age"] for m in h["members"] if m["household_role"] == "spouse_or_partner"]
+        if len(spouses) == 2 and abs(spouses[0] - spouses[1]) > 25:
+            spousal_gap_over_25 += 1
+        parents = [m["age"] for m in h["members"] if m["household_role"] in ("spouse_or_partner", "lone_parent")]
+        children = [m["age"] for m in h["members"] if m["household_role"] in ("dependent_minor", "adult_child_or_student")]
+        if parents and children and (max(parents) - max(children) < 15):
+            parent_child_gap_under_15 += 1
+
+    w_hh_sum = math.fsum(h["household_weight"] for h in households)
+    w_person_sum = math.fsum(h["household_size"] * h["household_weight"] for h in households)
+    weighted_mean_size = round(w_person_sum / w_hh_sum, 4) if w_hh_sum > 0 else 0.0
 
     return {
         "schema_version": "tr-linked-households-1.0",
+        "method_version": "tr-ipu-households-1.0",
         "total_residents": total_persons,
         "total_households": n_hh,
         "mean_household_size": round(total_persons / n_hh, 3) if n_hh else 0.0,
+        "weighted_mean_household_size": weighted_mean_size,
         "minors_living_alone": minors_alone,
+        "spousal_age_gap_violations_over_25y": spousal_gap_over_25,
+        "parent_child_age_gap_violations_under_15y": parent_child_gap_under_15,
         "type_distribution": dict(sorted(type_counts.items())),
+        "canonical_type_distribution": dict(sorted(canonical_type_counts.items())),
+        "ipu_diagnostics": province_ipu_reports,
         "households": households,
         "by_member": by_member,
     }
@@ -321,7 +317,7 @@ def get_population_linked_households(
     tuik_package_dir: Path | None = None,
     repo_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Return cached linked household synthesis for a loaded population."""
+    """Return cached IPU-calibrated linked household synthesis for a loaded population."""
     rows = loaded.table.to_pylist()
     frozen_rows = tuple(tuple(sorted(r.items())) for r in rows)
     return _cached_population_households(
